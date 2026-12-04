@@ -75,17 +75,21 @@ def test_unrelated_custom_id_is_not_ours(relay):
 
 # ---- edit-grant asks: the relay records an approved press ---------------------------
 
-def _grant_ask(relay, kind="edit-grant", asked_by="marvin"):
+QUESTION = ("helper asks to edit protected paths: config/*. Reason: r. "
+            "Valid for 10 min after approval.")
+
+
+def _grant_ask(relay, kind="edit-grant", asked_by="helper"):
     import json
     d = relay._ws / "data" / "asks"
     d.mkdir(parents=True, exist_ok=True)
     (d / "ask-x.json").write_text(json.dumps({
         "id": "ask-x", "kind": kind, "asked_by": asked_by,
-        "grant": {"agent": "marvin", "paths": ["config/*"], "ttl_min": 10}}))
+        "grant": {"agent": "helper", "paths": ["config/*"], "ttl_min": 10}}))
     return relay._ws / ".karakos" / "edit-grants.jsonl"
 
 
-def _press_idx(relay, outcome, idx):
+def _press_idx(relay, outcome, idx, shown=QUESTION):
     cls = next(v for v in vars(relay).values()
                if isinstance(v, type) and hasattr(v, "_route_ask2"))
     (relay._ws / "bin" / "ask.py").write_text(f"print({outcome!r})\n")
@@ -99,11 +103,12 @@ def _press_idx(relay, outcome, idx):
 
     me = SimpleNamespace()
     me._ask2_note = lambda i, n: cls._ask2_note(me, i, n)
-    interaction = SimpleNamespace(user=SimpleNamespace(id=1001), response=Resp())
+    message = SimpleNamespace(embeds=[SimpleNamespace(description=shown)])
+    interaction = SimpleNamespace(user=SimpleNamespace(id=1001), response=Resp(), message=message)
     asyncio.run(cls._route_ask2(me, interaction, f"kask2:ask-x:{idx}"))
 
 
-def test_approve_press_appends_one_grant(relay):
+def test_relay_ask_edit_grant_approve_press_appends_one_grant(relay):
     import json
     import stat
     import time
@@ -112,7 +117,7 @@ def test_approve_press_appends_one_grant(relay):
     (line,) = f.read_text().splitlines()
     g = json.loads(line)
     assert (g["agent"], g["paths"], g["approved_by"], g["ask_id"]) == \
-        ("marvin", ["config/*"], "1001", "ask-x")
+        ("helper", ["config/*"], "1001", "ask-x")
     assert g["expires_at"] == g["granted_at"] + 600
     assert abs(g["granted_at"] - time.time()) < 30
     assert stat.S_IMODE(f.stat().st_mode) == 0o600
@@ -120,20 +125,43 @@ def test_approve_press_appends_one_grant(relay):
 
 @pytest.mark.parametrize("outcome,idx", [("answered", 1), ("ignored", 0), ("already", 0),
                                          ("closed", 0)])
-def test_other_presses_append_nothing(relay, outcome, idx):
+def test_relay_ask_edit_grant_other_presses_append_nothing(relay, outcome, idx):
     f = _grant_ask(relay)
     _press_idx(relay, outcome, idx)
     assert not f.exists()
 
 
-def test_plain_ask_and_mismatched_agent_append_nothing(relay):
+def test_relay_ask_edit_grant_plain_ask_appends_nothing(relay):
     f = _grant_ask(relay, kind="question")
     _press_idx(relay, "answered", 0)
     assert not f.exists()
-    _grant_ask(relay, asked_by="someone-else")
-    _press_idx(relay, "answered", 0)
+
+
+@pytest.mark.parametrize("shown", ["Lunch?", "", QUESTION.replace("config/*", "system/*"),
+                                   QUESTION.replace("10 min", "1440 min")])
+def test_relay_ask_edit_grant_rewritten_ask_file_appends_nothing(relay, shown):
+    """The ask file is agent-writable: the grant must match the message the owner pressed."""
+    f = _grant_ask(relay)
+    _press_idx(relay, "answered", 0, shown=shown)
     assert not f.exists()
 
 
-def test_missing_ask_file_is_swallowed(relay):
+def test_relay_ask_edit_grant_out_of_range_ttl_appends_nothing(relay):
+    import json
+    f = _grant_ask(relay)
+    ask = relay._ws / "data" / "asks" / "ask-x.json"
+    d = json.loads(ask.read_text())
+    d["grant"]["ttl_min"] = 99999
+    ask.write_text(json.dumps(d))
+    _press_idx(relay, "answered", 0, shown=QUESTION.replace("10 min", "99999 min"))
+    assert not f.exists()
+
+
+def test_relay_ask_edit_grant_shard_id_differs_from_agent(relay):
+    f = _grant_ask(relay, asked_by="helper-2")
+    _press_idx(relay, "answered", 0)
+    assert len(f.read_text().splitlines()) == 1
+
+
+def test_relay_ask_edit_grant_missing_ask_file_is_swallowed(relay):
     _press_idx(relay, "answered", 0)      # no data/asks/ask-x.json: logged, no raise

@@ -289,7 +289,8 @@ reviewed, merge, upgrade. The agent does not widen its own permissions to do thi
 - **Work in a separate clone outside the install**, for example `~/karakos-dev`, made
   from your fork. The protected-path edit guard (`system/hooks/protected-paths-edit.py`)
   only checks paths under the install's `WORKSPACE_ROOT`, so a clone outside it is
-  free to edit. The live install stays protected: do not edit the live checkout.
+  free to edit. The live install stays protected: do not edit the live checkout, except under an
+  approved grant (see [Editing your live install](#editing-your-live-install)).
 - **Open PRs against `develop`.** If a PR touches a tier-1 path (listed in
   `config/protected-paths.json`), say so in the first line of the PR body:
   `Tier-1: <paths>`.

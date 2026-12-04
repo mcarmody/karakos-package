@@ -109,7 +109,7 @@ class TestEditGrants:
         return subprocess.run([sys.executable, str(PACKAGE_ROOT / "system" / "check-protected-paths.py"),
                                "--staged"], capture_output=True, text=True, env=env, cwd=repo)
 
-    def _grant(self, repo, agent="marvin", expires_at=None):
+    def _grant(self, repo, agent="helper", expires_at=None):
         import time
         (repo / ".karakos").mkdir(exist_ok=True)
         (repo / ".karakos" / "edit-grants.jsonl").write_text(json.dumps({
@@ -117,20 +117,20 @@ class TestEditGrants:
             "expires_at": expires_at or time.time() + 600}) + "\n")
 
     def test_fails_without_grant(self, repo):
-        r = self._run(repo, "marvin")
+        r = self._run(repo, "helper")
         assert r.returncode == 1 and "BLOCKED" in r.stdout
 
     def test_passes_with_active_grant(self, repo):
         self._grant(repo)
-        r = self._run(repo, "marvin")
+        r = self._run(repo, "helper")
         assert r.returncode == 0, r.stdout
         assert "granted by ask-xyz" in r.stdout
 
     def test_other_agent_or_expired_still_fails(self, repo):
         self._grant(repo, agent="other")
-        assert self._run(repo, "marvin").returncode == 1
+        assert self._run(repo, "helper").returncode == 1
         self._grant(repo, expires_at=1)
-        assert self._run(repo, "marvin").returncode == 1
+        assert self._run(repo, "helper").returncode == 1
 
     def test_operator_commit_unchanged(self, repo):
         self._grant(repo)
@@ -139,7 +139,7 @@ class TestEditGrants:
     def test_active_grant_function(self, repo):
         cpp = import_script("check-protected-paths")
         self._grant(repo)
-        assert cpp.active_grant("marvin", "config/x.json", root=repo)["ask_id"] == "ask-xyz"
-        assert cpp.active_grant("marvin", "config/x.json", now=4e9, root=repo) is None
-        assert cpp.active_grant("marvin", ".karakos/edit-grants.jsonl", root=repo) is None
-        assert cpp.active_grant("marvin", "config/x.json", root=repo / "nowhere") is None
+        assert cpp.active_grant("helper", "config/x.json", root=repo)["ask_id"] == "ask-xyz"
+        assert cpp.active_grant("helper", "config/x.json", now=4e9, root=repo) is None
+        assert cpp.active_grant("helper", ".karakos/edit-grants.jsonl", root=repo) is None
+        assert cpp.active_grant("helper", "config/x.json", root=repo / "nowhere") is None

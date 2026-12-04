@@ -192,7 +192,7 @@ def _validate_grant(spec):
     g = spec.get("grant")
     if not isinstance(g, dict):
         raise AskError("edit-grant ask needs a grant object")
-    agent = os.environ.get("KARAKOS_AGENT") or os.environ.get("KARAKOS_SHARD") or ""
+    agent = os.environ.get("KARAKOS_AGENT", "")   # the id the gate matches
     if not isinstance(g.get("agent"), str) or not g["agent"] or g["agent"] != agent:
         raise AskError("grant.agent must be the asking agent")
     globs = g.get("paths")
