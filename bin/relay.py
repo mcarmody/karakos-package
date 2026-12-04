@@ -909,6 +909,35 @@ def _own_bot_ids(agent, user=None) -> set:
     return ids
 
 
+def _record_edit_grant(ask_id: str, user_id: str) -> None:
+    """Append the grant of an approved `edit-grant` ask to .karakos/edit-grants.jsonl.
+
+    Only this relay writes that file, and only from an owner's Approve press
+    (ask.py has already checked the owner and recorded the answer). Errors are
+    logged and swallowed: the answer itself already stands.
+    """
+    try:
+        ask = json.loads((WORKSPACE_ROOT / "data" / "asks" / f"{ask_id}.json").read_text())
+        if ask.get("kind") != "edit-grant":
+            return
+        grant = ask["grant"]
+        agent, globs = grant["agent"], grant["paths"]
+        if agent != ask.get("asked_by") or not isinstance(globs, list):
+            raise ValueError("grant does not match the asking agent")
+        now = int(time.time())
+        entry = {"agent": agent, "paths": globs, "approved_by": user_id,
+                 "ask_id": ask_id, "granted_at": now,
+                 "expires_at": now + int(grant["ttl_min"]) * 60}
+        path = WORKSPACE_ROOT / ".karakos" / "edit-grants.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+        log.info(f"edit-grant {ask_id} approved by {user_id} for {agent}: {globs}")
+    except Exception as e:
+        log.error(f"edit-grant {ask_id} not recorded: {e}")
+
+
 class DiscordAdapter(discord.Client):
     """Discord message routing to agent server"""
 
@@ -1777,6 +1806,8 @@ class DiscordAdapter(discord.Client):
             await self._ask2_note(interaction, "Could not record that answer. Try again.")
             return True
         log.info(f"ask2 {parts[1]} press by {getattr(interaction.user, 'id', '?')} -> {outcome}")
+        if outcome == "answered" and parts[2] == "0":
+            _record_edit_grant(parts[1], str(getattr(interaction.user, "id", "")))
         if outcome in ("answered", "already", "closed"):
             try:
                 await interaction.response.defer()

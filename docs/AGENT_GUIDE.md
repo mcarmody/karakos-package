@@ -298,5 +298,27 @@ reviewed, merge, upgrade. The agent does not widen its own permissions to do thi
   runs 20 s later, outside your session. If the agent server is not healthy within
   120 s, it rolls back to the previous commit and leaves a note in your inbox. The log
   is `logs/self-upgrade.log`.
-- **Never edit `config/protected-paths.json`, the safety hooks, or secrets** as part of
-  self-improvement. A change to them reaches the install only through a reviewed PR.
+- **Edit `config/protected-paths.json`, the safety hooks and secrets only under an
+  approved grant** (below), never otherwise. A change to them still reaches upstream only
+  through a reviewed PR.
+
+### Editing your live install
+
+An owner can let you edit protected paths in the live install for a short time with one
+button press. Only the relay writes the grant, from a real Discord press by an owner, so
+you cannot grant yourself anything.
+
+1. Ask: `bin/edit-grant.py request --paths 'config/*' --reason "why" [--ttl-min 60]`.
+   Paths are fnmatch globs against the install root, where `*` also matches `/`. The
+   command prints the ask id, and an Approve / Deny question goes to the owner (default
+   channel `general`, `--channel` to change it). Then end your turn; the answer wakes you.
+2. When an owner presses Approve, edit and commit those paths for the grant's lifetime
+   (default 60 min, at most 1440). The edit-time hook and the pre-commit check both
+   honour it for your agent only, and log it as `granted` in `logs/protected-edits.jsonl`.
+   `bin/edit-grant.py list` shows your active grants.
+3. Run `bin/self-reload.sh` to load config changes. It reloads you 15 s later, after the
+   turn ends.
+4. Run `bin/native-self-upgrade.sh <ref>` for code that comes from upstream.
+
+`.karakos/edit-grants.jsonl`, the grant file, is never grantable: `bin/edit-grant.py`
+refuses a glob that covers it and the gate ignores it whatever a grant lists.
