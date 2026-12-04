@@ -909,6 +909,9 @@ def _own_bot_ids(agent, user=None) -> set:
     return ids
 
 
+_GRANT_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?/\[\]-]+")
+
+
 def _record_edit_grant(ask_id: str, user_id: str, shown: str = "") -> None:
     """Append the grant of an approved `edit-grant` ask to .karakos/edit-grants.jsonl.
 
@@ -927,10 +930,13 @@ def _record_edit_grant(ask_id: str, user_id: str, shown: str = "") -> None:
         if not isinstance(agent, str) or not agent or isinstance(ttl, bool) \
                 or not isinstance(ttl, int) or not (1 <= ttl <= 1440) \
                 or not isinstance(globs, list) or not globs \
-                or not all(isinstance(g, str) and g for g in globs):
+                or not all(isinstance(g, str) and _GRANT_GLOB_RE.fullmatch(g) for g in globs):
             raise ValueError("malformed grant")
+        # Globs carry no spaces or commas, so the glob list in the shown text ends at
+        # the first ". " and cannot borrow words from the agent-written reason; the ttl
+        # is read from the fixed ending, never from anywhere in the reason.
         if not shown.startswith(f"{agent} asks to edit protected paths: {', '.join(globs)}. ") \
-                or f"Valid for {ttl} min" not in shown:
+                or not shown.endswith(f". Valid for {ttl} min after approval."):
             raise ValueError("grant does not match the question the owner saw")
         now = int(time.time())
         entry = {"agent": agent, "paths": globs, "approved_by": user_id,

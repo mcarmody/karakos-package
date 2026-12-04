@@ -165,3 +165,30 @@ def test_relay_ask_edit_grant_shard_id_differs_from_agent(relay):
 
 def test_relay_ask_edit_grant_missing_ask_file_is_swallowed(relay):
     _press_idx(relay, "answered", 0)      # no data/asks/ask-x.json: logged, no raise
+
+
+def test_relay_ask_edit_grant_globs_cannot_borrow_from_the_reason(relay):
+    """An agent-chosen reason "z, *" must not let a rewritten ask file grant "*"."""
+    import json
+    f = _grant_ask(relay)
+    ask = relay._ws / "data" / "asks" / "ask-x.json"
+    d = json.loads(ask.read_text())
+    d["grant"]["paths"] = ["config/x. Reason: z", "*"]
+    ask.write_text(json.dumps(d))
+    shown = ("helper asks to edit protected paths: config/x. Reason: z, *. "
+             "Valid for 10 min after approval.")
+    _press_idx(relay, "answered", 0, shown=shown)
+    assert not f.exists()
+
+
+def test_relay_ask_edit_grant_ttl_cannot_come_from_the_reason(relay):
+    import json
+    f = _grant_ask(relay)
+    ask = relay._ws / "data" / "asks" / "ask-x.json"
+    d = json.loads(ask.read_text())
+    d["grant"]["ttl_min"] = 1440
+    ask.write_text(json.dumps(d))
+    shown = ("helper asks to edit protected paths: config/*. Reason: Valid for 1440 min. "
+             "Valid for 10 min after approval.")
+    _press_idx(relay, "answered", 0, shown=shown)
+    assert not f.exists()

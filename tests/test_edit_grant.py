@@ -115,3 +115,10 @@ def test_ask_post_persists_kind_and_grant(tmp_path, monkeypatch):
         post(grant={"agent": "other", "paths": ["config/*"], "ttl_min": 5})
     with pytest.raises(ask.AskError):
         post(grant={"agent": "helper", "paths": ["config/*"], "ttl_min": 5000})
+
+
+@pytest.mark.parametrize("glob", ["config/x. Reason: z", "a,b", "config/ x"])
+def test_glob_with_space_or_comma_exits_2(eg, tmp_path, capsys, glob):
+    assert eg.main(["request", "--paths", glob, "--reason", "r"]) == 2
+    assert "a glob may hold only" in capsys.readouterr().err
+    assert not (tmp_path / "seen-spec.json").exists()

@@ -17,6 +17,7 @@ Stdlib only. Exit 2 on a refusal or bad usage.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,7 @@ ROOT = paths.workspace_path()
 ASK_PY = Path(__file__).resolve().parent / "ask.py"
 GRANT_REL = ".karakos/edit-grants.jsonl"
 DEFAULT_TTL_MIN, MAX_TTL_MIN = 60, 1440
+GLOB_RE = re.compile(r"[A-Za-z0-9_.*?/\[\]-]+")
 
 
 class GrantError(Exception):
@@ -60,6 +62,8 @@ def cmd_request(args):
     if not globs:
         raise GrantError("--paths needs at least one glob")
     for g in globs:
+        if not GLOB_RE.fullmatch(g):
+            raise GrantError(f"{g!r}: a glob may hold only letters, digits and _ . * ? / [ ] -")
         if fnmatch(GRANT_REL, g):
             raise GrantError(f"{g!r} covers {GRANT_REL}, which is never grantable")
     if not args.reason.strip():

@@ -18,6 +18,7 @@ Stdlib only. State: data/asks/<id>.json. Log: logs/ask.jsonl.
 import argparse
 import fcntl
 import json
+import re
 import os
 import subprocess
 import sys
@@ -197,13 +198,14 @@ def _validate_grant(spec):
         raise AskError("grant.agent must be the asking agent")
     globs = g.get("paths")
     if not isinstance(globs, list) or not globs or \
-            not all(isinstance(x, str) and x.strip() for x in globs):
-        raise AskError("grant.paths must be a non-empty list of globs")
+            not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_.*?/\[\]-]+", x) for x in globs):
+        raise AskError("grant.paths must be a non-empty list of globs "
+                       "(letters, digits, _ . * ? / [ ] - only)")
     ttl = g.get("ttl_min")
     if isinstance(ttl, bool) or not isinstance(ttl, int) or not (1 <= ttl <= 1440):
         raise AskError("grant.ttl_min must be an integer from 1 to 1440")
     if f"protected paths: {', '.join(globs)}. " not in spec["problem"] \
-            or f"Valid for {ttl} min" not in spec["problem"]:
+            or not spec["problem"].endswith(f". Valid for {ttl} min after approval."):
         raise AskError("the question must list exactly the granted globs and the ttl")
 
 
