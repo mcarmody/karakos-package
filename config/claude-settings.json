@@ -107,6 +107,10 @@
           {
             "type": "command",
             "command": "$WORKSPACE_ROOT/system/hooks/stop-count-check.py"
+          },
+          {
+            "type": "command",
+            "command": "$WORKSPACE_ROOT/system/hooks/stop-record-claim.py"
           }
         ]
       }
