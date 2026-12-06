@@ -95,6 +95,10 @@
           {
             "type": "command",
             "command": "$WORKSPACE_ROOT/system/hooks/stop-tool-unavailable.py"
+          },
+          {
+            "type": "command",
+            "command": "$WORKSPACE_ROOT/system/hooks/stop-repo-state-claim.py"
           }
         ]
       }
