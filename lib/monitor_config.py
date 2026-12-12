@@ -14,6 +14,7 @@ DEFAULTS = {
                "max_repeats": 3, "max_posts_per_10min": 6},
     "thresholds": {"stall_s": 120, "tool_stall_s": 900},
     "reap_orphans": False,
+    "delivery_readback": False,
 }
 
 
@@ -41,6 +42,10 @@ def load(workspace):
             if not isinstance(data["reap_orphans"], bool):
                 raise ValueError("reap_orphans must be a boolean")
             cfg["reap_orphans"] = data["reap_orphans"]
+        if "delivery_readback" in data:
+            if not isinstance(data["delivery_readback"], bool):
+                raise ValueError("delivery_readback must be a boolean")
+            cfg["delivery_readback"] = data["delivery_readback"]
         return cfg, []
     except Exception as e:
         return copy.deepcopy(DEFAULTS), [make(
