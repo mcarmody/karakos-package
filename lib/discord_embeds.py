@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from paths import workspace_root
+import sys as _sys
+_sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".")))
+from paths import workspace_root  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -341,7 +343,11 @@ def extract_embed_blocks(text: Any) -> Tuple[str, List[Dict[str, Any]]]:
 
     pieces, last = [], 0
     for start, end in sorted(removed):
-        pieces.append(text[last:start])
+        piece = text[last:start]
+        # An inline tag between two spaces would leave a double space behind.
+        if piece.endswith(" ") and text[end:end + 1] == " ":
+            piece = piece[:-1]
+        pieces.append(piece)
         last = end
     pieces.append(text[last:])
     content = re.sub(r"\n{3,}", "\n\n", "".join(pieces)).strip()

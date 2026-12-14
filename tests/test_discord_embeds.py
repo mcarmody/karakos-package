@@ -430,3 +430,9 @@ def test_direct_path_never_extracts(ags):
     text = "tool line\n" + block({"title": "x"})
     asyncio.run(ags.post_to_discord("amos", CHANNEL, text))
     assert rest.bodies[0]["content"] == text and "embeds" not in rest.bodies[0]
+
+
+def test_inline_gif_leaves_single_space():
+    text, embeds = de.extract_embed_blocks("well <gif>https://e.com/a.gif</gif> done")
+    assert text == "well done"
+    assert embeds == [{"image": {"url": "https://e.com/a.gif"}}]
