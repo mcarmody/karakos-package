@@ -50,7 +50,6 @@ def test_block_mixed_with_prose_splits_content_and_embeds():
 
 @pytest.mark.parametrize("text", [
     "```embed\n{not json}\n```",                       # bad JSON: whole reply stays text
-    "Done.\n```embed\n{\"title\": \"ok\"}\n```\n```embed\n[oops\n```",   # one bad block spoils all
     "```embed\n{}\n```",                               # empty object
     "```embed\n{\"unknown\": 1}\n```",                 # no supported field
     "```embed\n[]\n```",                               # empty array
@@ -139,7 +138,7 @@ def test_footer_string_converts_to_text_object():
 
 
 def test_unknown_keys_drop():
-    out = de.clip_embed({"title": "x", "author": {"name": "a"}, "thumbnail": {"url": "u"},
+    out = de.clip_embed({"title": "x", "provider": {"name": "a"}, "video": {"url": "https://example.com/v"},
                          "color": 1, "bogus": True})
     assert set(out) == {"title", "color"}
 
@@ -162,6 +161,161 @@ def test_bad_timestamp_and_url_drop_but_good_ones_keep():
 def test_field_missing_name_or_value_is_dropped():
     out = de.clip_embed({"fields": [{"name": "a"}, {"value": "b"}, {"name": "c", "value": "d"}]})
     assert out["fields"] == [{"name": "c", "value": "d"}]
+
+
+# -- author, image, thumbnail ------------------------------------------------------
+
+def test_image_and_thumbnail_as_object_or_bare_string():
+    out = de.clip_embed({"title": "x", "image": {"url": "https://example.com/a.png"},
+                         "thumbnail": "https://example.com/t.png"})
+    assert out["image"] == {"url": "https://example.com/a.png"}
+    assert out["thumbnail"] == {"url": "https://example.com/t.png"}
+
+
+def test_non_http_image_and_thumbnail_dropped():
+    out = de.clip_embed({"title": "x", "image": "javascript:alert(1)",
+                         "thumbnail": {"url": "ftp://example.com/t.png"}})
+    assert out == {"title": "x"}
+
+
+def test_author_as_object_or_string_with_http_links_only():
+    out = de.clip_embed({"title": "x", "author": {"name": "Build bot",
+                                                  "url": "https://example.com/bot",
+                                                  "icon_url": "javascript:alert(1)"}})
+    assert out["author"] == {"name": "Build bot", "url": "https://example.com/bot"}
+    assert de.clip_embed({"title": "x", "author": "Build bot"})["author"] == {"name": "Build bot"}
+
+
+def test_author_name_clipped_to_256_and_blank_author_dropped():
+    assert len(de.clip_embed({"author": {"name": "a" * 300}})["author"]["name"]) == de.AUTHOR_NAME_MAX == 256
+    assert "author" not in de.clip_embed({"title": "x", "author": {"name": "   "}})
+    assert "author" not in de.clip_embed({"title": "x", "author": {"url": "https://example.com"}})
+
+
+def test_image_only_embed_is_accepted():
+    content, embeds = de.extract_embed_blocks(block({"image": {"url": "https://example.com/a.png"}}))
+    assert content == ""
+    assert embeds == [{"image": {"url": "https://example.com/a.png"}}]
+
+
+def test_author_name_counts_toward_the_6000_total():
+    # The author name (256) comes before the description: 256 + 4096 + 1648 = 6000.
+    _, embeds = de.extract_embed_blocks(block([
+        {"author": {"name": "a" * 256}, "description": "d" * 4096},
+        {"description": "d" * 4096}]))
+    assert [len(e.get("description", "")) for e in embeds] == [4096, 1648]
+    assert len(embeds[0]["author"]["name"]) == 256
+
+
+# -- malformed blocks stay in the text ----------------------------------------------
+
+def test_malformed_block_stays_in_text_and_valid_block_becomes_embed(caplog):
+    malformed = "```embed\n[oops\n```"
+    text = "Before.\n" + malformed + "\n" + block({"title": "ok"}) + "\nAfter."
+    with caplog.at_level("WARNING", logger="discord_embeds"):
+        content, embeds = de.extract_embed_blocks(text)
+    assert embeds == [{"title": "ok"}]
+    assert content == "Before.\n" + malformed + "\n\nAfter."
+    assert any("malformed embed block left in text" in r.getMessage() for r in caplog.records)
+
+
+def test_block_with_non_object_item_is_malformed():
+    bad = block([{"title": "a"}, "b"])
+    content, embeds = de.extract_embed_blocks("x\n" + bad + "\n" + block({"title": "ok"}))
+    assert content == "x\n" + bad
+    assert embeds == [{"title": "ok"}]
+
+
+# -- <gif> tags ------------------------------------------------------------------
+
+@pytest.fixture
+def no_gif_library(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAKOS_GIFS_PATH", str(tmp_path / "absent.json"))
+
+
+def test_direct_gif_url_becomes_image_embed(no_gif_library):
+    content, embeds = de.extract_embed_blocks("Look <gif>https://example.com/cat.gif</gif>")
+    assert content == "Look"
+    assert embeds == [{"image": {"url": "https://example.com/cat.gif"}}]
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com/cat.mp4",
+    "https://example.com/cat.webm",
+    "http://example.com/cat.gif",                  # not https
+    "https://example.com/cat",                     # no gif extension, not a gif host
+])
+def test_refused_gif_url_stays_in_text(no_gif_library, url):
+    text = f"Look <gif>{url}</gif> <gif>https://example.com/ok.gif</gif>"
+    assert de.extract_embed_blocks(text) == (f"Look <gif>{url}</gif>",
+                                             [{"image": {"url": "https://example.com/ok.gif"}}])
+
+
+def test_giphy_page_url_resolves_to_media_url(no_gif_library):
+    _, embeds = de.extract_embed_blocks("<gif>https://giphy.com/gifs/funny-cat-abc123XYZ</gif>")
+    assert embeds == [{"image": {"url": "https://media.giphy.com/media/abc123XYZ/giphy.gif"}}]
+
+
+def test_gif_library_key_via_env_path(tmp_path, monkeypatch):
+    lib = tmp_path / "gifs.json"
+    lib.write_text(json.dumps({"gifs": {"wave": "https://example.com/wave.webp"}}), encoding="utf-8")
+    monkeypatch.setenv("KARAKOS_GIFS_PATH", str(lib))
+    content, embeds = de.extract_embed_blocks("Hi <gif>wave</gif>")
+    assert content == "Hi"
+    assert embeds == [{"image": {"url": "https://example.com/wave.webp"}}]
+
+
+def test_unknown_gif_key_stays_in_text_and_warns(no_gif_library, caplog):
+    text = "Hi <gif>nope</gif>"
+    with caplog.at_level("WARNING", logger="discord_embeds"):
+        assert de.extract_embed_blocks(text) == (text, [])
+    assert any("unresolved gif tag" in r.getMessage() for r in caplog.records)
+
+
+def test_bad_gif_library_is_empty(tmp_path, monkeypatch):
+    lib = tmp_path / "gifs.json"
+    lib.write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("KARAKOS_GIFS_PATH", str(lib))
+    text = "<gif>wave</gif> <gif>https://example.com/ok.gif</gif>"
+    assert de.extract_embed_blocks(text) == ("<gif>wave</gif>",
+                                             [{"image": {"url": "https://example.com/ok.gif"}}])
+
+
+def test_gif_tag_in_code_span_or_fence_is_left_alone(no_gif_library):
+    real = "<gif>https://example.com/real.gif</gif>"
+    span = "<gif>https://example.com/a.gif</gif>"
+    content, embeds = de.extract_embed_blocks(f"Use `{span}` for gifs. {real}")
+    assert content == f"Use `{span}` for gifs."
+    assert embeds == [{"image": {"url": "https://example.com/real.gif"}}]
+    content, embeds = de.extract_embed_blocks(f"Example:\n```\n{span}\n```\n{real}")
+    assert content == f"Example:\n```\n{span}\n```"
+    assert embeds == [{"image": {"url": "https://example.com/real.gif"}}]
+
+
+def test_gif_without_any_embed_block_still_works(no_gif_library):
+    content, embeds = de.extract_embed_blocks("Here.\n\n<gif>https://example.com/a.gif</gif>\n")
+    assert content == "Here."
+    assert embeds == [{"image": {"url": "https://example.com/a.gif"}}]
+
+
+def test_gif_embeds_follow_block_embeds_in_text_order(no_gif_library):
+    text = ("<gif>https://example.com/first.gif</gif>\n" + block({"title": "Status"})
+            + "\n<gif>https://example.com/second.gif</gif>")
+    content, embeds = de.extract_embed_blocks(text)
+    assert content == ""
+    assert embeds == [{"title": "Status"},
+                      {"image": {"url": "https://example.com/first.gif"}},
+                      {"image": {"url": "https://example.com/second.gif"}}]
+
+
+# -- public aliases ---------------------------------------------------------------------
+
+def test_extract_embeds_and_normalize_embeds_aliases():
+    assert de.extract_embeds is de.extract_embed_blocks
+    assert de.normalize_embeds({"title": "a"}) == [{"title": "a"}]
+    assert de.normalize_embeds([{"title": str(i)} for i in range(12)])[-1] == {"title": "9"}
+    assert len(de.normalize_embeds([{"title": str(i)} for i in range(12)])) == de.EMBEDS_MAX
+    assert de.normalize_embeds([{"unknown": 1}, {}]) == []
 
 
 # -- agent-server reply path -------------------------------------------------------
