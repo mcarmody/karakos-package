@@ -18,7 +18,7 @@ These rules apply to every agent in {{SYSTEM_NAME}}.
 {"title": "Deploy stage", "color": 3066993, "fields": [{"name": "Tests", "value": "42 pass", "inline": true}], "footer": {"text": "stage"}}
 ```
 
-- Fields: `title`, `description`, `color` (int), `fields` (`name`, `value`, `inline`), `footer`, `timestamp`, `url`. Other keys are ignored. Invalid JSON makes the whole reply plain text.
+- Fields: `title`, `description`, `color` (int), `fields` (`name`, `value`, `inline`), `footer`, `author`, `image`, `thumbnail`, `timestamp`, `url`. Other keys are ignored. A block with invalid JSON, or with an item that is not an object, stays in the text as written; the other blocks still post as embeds.
 
 ### Tool Guidelines
 

@@ -16,6 +16,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `lib/discord_embeds.py` embeds keep `author`, `image` and `thumbnail`, count the author name toward the 6000-character total, leave malformed blocks in the text while the valid ones still post, and turn `<gif>` tags into image embeds (gif library at `KARAKOS_GIFS_PATH`, example in `config/gifs.example.json`); adds `extract_embeds` and `normalize_embeds` aliases.
 - The edit gate denies and logs any Bash command that names the grant file `.karakos/edit-grants.jsonl`, so a redirect or interpreter one-liner cannot forge a grant. Best effort, not a boundary: the guide now says so, and names a separate agent user as the step that would make it one. Tier 1: `system/hooks/protected-paths-edit.py`.
 
 - Native units load an optional, git-ignored `config/agent-ids.conf` for non-secret ids that an agent may edit under an approved grant, while `.env` stays off limits. `lib/env_ids.py` filters it by name (allowlist plus a secret-word denylist) and value (plain, not token-shaped) into `config/agent-ids.filtered`, loaded before `.env` so credentials win. Docker compose is unchanged. Tier 1: `lib/native_units.py`.
