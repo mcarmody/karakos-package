@@ -1,4 +1,4 @@
-"""Fenced `embed` blocks and `<gif>` tags in agent replies become Discord embeds. Pure and stdlib only.
+"""Fenced `embed` blocks and `<gif>` tags in agent replies become Discord embeds. Stdlib only; the gif library is read at call time.
 
 An agent reply may contain a fenced block tagged `embed`. The block holds one
 embed object, or a JSON array of them:
@@ -355,7 +355,7 @@ def normalize_embeds(value: Any) -> List[Dict[str, Any]]:
     """One embed object or a list of them, clipped. Empty ones are dropped; at most EMBEDS_MAX."""
     items = value if isinstance(value, list) else [value]
     clipped = [c for c in (clip_embed(i) for i in items) if c]
-    return _fit(clipped)
+    return clipped[:EMBEDS_MAX]
 
 
 def split_reply(text: Any, enabled: bool = True) -> Tuple[str, List[Dict[str, Any]]]:

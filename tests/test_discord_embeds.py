@@ -385,6 +385,16 @@ def test_embed_only_reply_posts_embeds_without_content(ags):
     assert body["embeds"] == [{"title": "Status", "fields": [{"name": "Tests", "value": "pass"}]}]
 
 
+def test_gif_only_reply_posts_image_embed_without_content(ags, tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAKOS_GIFS_PATH", str(tmp_path / "absent.json"))
+    rest = reply_setup(ags)
+    asyncio.run(ags.post_to_discord("amos", CHANNEL, "<gif>https://example.com/a.gif</gif>",
+                                    dead_letter=True))
+    assert len(rest.bodies) == 1
+    assert "content" not in rest.bodies[0]
+    assert rest.bodies[0]["embeds"] == [{"image": {"url": "https://example.com/a.gif"}}]
+
+
 def test_mixed_reply_posts_prose_as_content_with_embeds(ags):
     rest = reply_setup(ags)
     text = "Deploy finished.\n" + block({"title": "stage", "color": 3066993})
