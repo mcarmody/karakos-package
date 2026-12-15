@@ -23,7 +23,7 @@ needs the [drain checklist](#drain-checklist), a backup and
 - [Later upgrades within 2.x](#later-upgrades-within-2x)
 
 `latest` always tracks the newest release. To control when you upgrade, pin
-`KARAKOS_VERSION` in `config/.env` (e.g. `KARAKOS_VERSION=v1.3`). Remove the
+`KARAKOS_VERSION` in `config/.env` (e.g. `KARAKOS_VERSION=v2.3`). Remove the
 pin or update it when you are ready to move.
 
 ## A note on the Docker commands below
@@ -45,9 +45,9 @@ compose exec karakos …`, not by a guessed container name.
 `bin/check-updates.sh` runs weekly (Mondays 05:00) and pokes your signals
 channel when a newer release exists, once per release. It compares against
 `KARAKOS_VERSION` — the same value `config/docker-compose.yml` uses to pick the
-image — so it reports at whatever precision you pinned: on `v1.3` it tells you
-about `v1.4`, not about the `v1.3.1` build that is already published under the
-`v1.3` tag you are tracking. On the default `latest` it names the new release
+image — so it reports at whatever precision you pinned: on `v2.3` it tells you
+about `v2.4`, not about the `v2.3.1` build that is already published under the
+`v2.3` tag you are tracking. On the default `latest` it names the new release
 and tells you to pull, since there is no version to compare against.
 
 To check on demand:
@@ -594,5 +594,4 @@ which pokes the requesting agent with the result once.
 
 ## Version history
 
-The full changelog is on the GitHub releases page and in
-[CHANGELOG.md](../CHANGELOG.md).
+The full changelog is [CHANGELOG.md](../CHANGELOG.md). The GitHub Releases page does not list every tag, so use the changelog and the tag list for what changed.

@@ -28,7 +28,7 @@ Set in `config/.env` (the container reads it) or `.env.local` for local dev.
 | --- | --- | --- |
 | `SESSION_SECRET` | yes | HMAC key signing the `karakos_session` cookie. Do not rotate casually: it logs everyone out. |
 | `DASHBOARD_USER` | no (default `admin`) | Owner login name. |
-| `DASHBOARD_PASSWORD` | yes | Owner password. Empty disables login. |
+| `DASHBOARD_PASSWORD` | yes | Owner password. Empty means nobody can log in (login fails closed). |
 | `DASHBOARD_USERS` | no | Extra logins, `user:pass,user:pass`. |
 | `DASHBOARD_PERMISSIONS` | no | JSON map of username to `{pages, agents, home}` allowlists. Unset: every account is unrestricted. |
 | `DASHBOARD_PORT` | no (default 3000) | Port `next start` listens on. |
