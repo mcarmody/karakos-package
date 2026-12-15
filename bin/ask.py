@@ -252,7 +252,8 @@ def components(ask):
 
 def discord(method, path, body=None):
     """One REST call. Returns (status, json). Honours one 429 Retry-After.
-    A connection-phase failure (URLError) is retried once; the request never reached Discord, so a retry cannot double-post."""
+    A connection-phase failure (URLError) is retried once; the request never reached Discord, so a retry cannot double-post.
+    Any other network failure returns (0, {"error": ...}) without a retry, as callers expect."""
     token = bot_token()
     if not token:
         raise AskError("no Discord bot token in the environment")
@@ -276,11 +277,15 @@ def discord(method, path, body=None):
                 time.sleep(min(float(data.get("retry_after", 1)), 10))
                 continue
             return e.code, data
-        except urllib.error.URLError:
+        except urllib.error.URLError as e:
             if attempt == 0:
                 time.sleep(CONNECT_RETRY_SLEEP_S)
                 continue
-            raise
+            return 0, {"error": str(e)}
+        except OSError as e:
+            # A read-phase failure (TimeoutError, reset): the request may have landed,
+            # so no retry. Return status 0 as before; callers treat it as a failed call.
+            return 0, {"error": str(e)}
     return 0, {}
 
 
