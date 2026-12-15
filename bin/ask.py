@@ -276,14 +276,11 @@ def discord(method, path, body=None):
                 time.sleep(min(float(data.get("retry_after", 1)), 10))
                 continue
             return e.code, data
-        except urllib.error.URLError as e:
+        except urllib.error.URLError:
             if attempt == 0:
                 time.sleep(CONNECT_RETRY_SLEEP_S)
                 continue
-            return 0, {"error": str(e)}
-        except OSError as e:
-            # a read-phase timeout may follow a request that landed: never retried
-            return 0, {"error": str(e)}
+            raise
     return 0, {}
 
 

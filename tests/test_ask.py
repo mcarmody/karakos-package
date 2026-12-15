@@ -312,7 +312,7 @@ def test_discord_retries_connect_once(ask, monkeypatch):
     assert ask.CONNECT_RETRY_SLEEP_S in sleeps
 
 
-def test_discord_connect_fails_twice_gives_up(ask, monkeypatch):
+def test_discord_connect_fails_twice_raises(ask, monkeypatch):
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
     opened = []
     monkeypatch.setattr(ask.time, "sleep", lambda s: None)
@@ -322,8 +322,8 @@ def test_discord_connect_fails_twice_gives_up(ask, monkeypatch):
         raise urllib.error.URLError("x")
 
     monkeypatch.setattr(urllib.request, "urlopen", always_down)
-    status, data = ask.real_discord("GET", "/channels/555/messages/1")
-    assert status == 0 and "error" in data
+    with pytest.raises(urllib.error.URLError):
+        ask.real_discord("GET", "/channels/555/messages/1")
     assert len(opened) == 2
 
 
@@ -337,6 +337,6 @@ def test_discord_timeout_not_retried(ask, monkeypatch):
         raise TimeoutError("read timed out")
 
     monkeypatch.setattr(urllib.request, "urlopen", slow)
-    status, data = ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
-    assert status == 0 and "error" in data
+    with pytest.raises(TimeoutError):
+        ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
     assert len(opened) == 1
