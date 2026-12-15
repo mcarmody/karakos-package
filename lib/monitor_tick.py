@@ -22,6 +22,7 @@ import heartbeats
 import job_registry
 import monitor_config
 import outbox_audit
+import delivery_readback
 import procinfo
 import procreap
 import stall
@@ -31,7 +32,7 @@ from findings import make
 EXTRA_STAGES: list = []
 
 SLOW_EVERY = 5      # the outbox audit and the orphan sweep run every fifth tick
-SLOW_KINDS = ("outbox-dead", "outbox-stuck", "inbound-deferred", "inbound-invalid",
+SLOW_KINDS = ("outbox-unlanded", "outbox-dead", "outbox-stuck", "inbound-deferred", "inbound-invalid",
               "orphan-process")
 
 
@@ -122,6 +123,7 @@ def tick(workspace, now=None, send=None):
     slow = _next_count(workspace) % SLOW_EVERY == 0
     if slow:
         stage("outbox", lambda: outbox_stage(workspace, now, config))
+        stage("readback", lambda: delivery_readback.readback_stage(workspace, now, config))
         stage("orphans", lambda: orphan_stage(workspace, now, config))
     else:   # keep the last slow-stage findings until the next pass re-checks them
         found.extend(f for f in findings_mod.read(workspace) if f.kind in SLOW_KINDS)
