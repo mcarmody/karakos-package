@@ -1,7 +1,11 @@
 """bin/ask.py: non-blocking asks. Discord REST and the wake route are stubbed."""
 import importlib.util
+import io
 import json
+import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,7 @@ def ask(tmp_path, monkeypatch):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m.calls, m.wakes, m.reactions = [], [], {}
+    m.real_discord = m.discord            # the tests for discord() itself call the real one
 
     def fake_discord(method, path, body=None):
         m.calls.append((method, path, body))
@@ -200,3 +205,138 @@ def test_numeric_channel_id_keeps_its_channel_name_for_the_wake(ask, tmp_path):
         assert _stored(ask, ask.cmd_post(str(f)))["channel_name"] == "main"
     f.write_text(json.dumps({**spec(), "channel": "999"}))
     assert _stored(ask, ask.cmd_post(str(f)))["channel_name"] == ""
+
+
+# ---- watch -----------------------------------------------------------------------
+
+def test_watch_polls_when_open(ask, tmp_path, monkeypatch):
+    post(ask, tmp_path)
+    polls = []
+    monkeypatch.setattr(ask, "cmd_poll", lambda: polls.append(1))
+    ask.cmd_watch(max_loops=2)
+    assert len(polls) == 2
+
+
+def test_watch_idles_when_none_open(ask, monkeypatch):
+    polls, sleeps = [], []
+    monkeypatch.setattr(ask, "cmd_poll", lambda: polls.append(1))
+    monkeypatch.setattr(ask.time, "sleep", sleeps.append)
+    ask.cmd_watch(fast=0.5, idle=7.0, max_loops=2)
+    assert polls == []
+    assert sleeps == [7.0, 7.0]
+
+
+def test_watch_survives_error(ask, tmp_path, monkeypatch):
+    post(ask, tmp_path)
+    calls = []
+
+    def boom():
+        calls.append(1)
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(ask, "cmd_poll", boom)
+    ask.cmd_watch(max_loops=2)
+    assert len(calls) == 2
+    assert "watch-error" in ask.LOG.read_text() and "RuntimeError: down" in ask.LOG.read_text()
+
+
+# ---- notes from a file or stdin ----------------------------------------------------
+
+def test_resolve_note_file(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    note = tmp_path / "note.txt"
+    note.write_text("  settled elsewhere\n", encoding="utf-8")
+    assert ask.main(["resolve", aid, "--note-file", str(note)]) == 0
+    a = ask.load(aid)
+    assert a["status"] == "resolved" and a["note"] == "settled elsewhere"
+
+
+def test_resolve_note_stdin(ask, tmp_path, monkeypatch):
+    aid = post(ask, tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("  from stdin \n"))
+    assert ask.main(["resolve", aid, "--note-file", "-"]) == 0
+    a = ask.load(aid)
+    assert a["status"] == "resolved" and a["note"] == "from stdin"
+
+
+def test_resolve_empty_note_refused(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    note = tmp_path / "empty.txt"
+    note.write_text("  \n", encoding="utf-8")
+    assert ask.main(["resolve", aid, "--note-file", str(note)]) == 1
+    assert ask.load(aid)["status"] == "open"
+
+
+def test_cancel_note_file(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    note = tmp_path / "why.txt"
+    note.write_text("no longer needed\n", encoding="utf-8")
+    assert ask.main(["cancel", aid, "--note-file", str(note)]) == 0
+    a = ask.load(aid)
+    assert a["status"] == "cancelled" and a["note"] == "no longer needed"
+
+
+# ---- one connect retry in discord() ----------------------------------------------
+
+class _Resp:
+    status = 200
+
+    def __init__(self, body=b'{"id": "1"}'):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_discord_retries_connect_once(ask, monkeypatch):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+    sleeps, opened = [], []
+    monkeypatch.setattr(ask.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=None):
+        opened.append(req)
+        if len(opened) == 1:
+            raise urllib.error.URLError("x")
+        return _Resp(b'{"id": "1"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    status, data = ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
+    assert (status, data) == (200, {"id": "1"})
+    assert len(opened) == 2
+    assert ask.CONNECT_RETRY_SLEEP_S in sleeps
+
+
+def test_discord_connect_fails_twice_gives_up(ask, monkeypatch):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+    opened = []
+    monkeypatch.setattr(ask.time, "sleep", lambda s: None)
+
+    def always_down(req, timeout=None):
+        opened.append(req)
+        raise urllib.error.URLError("x")
+
+    monkeypatch.setattr(urllib.request, "urlopen", always_down)
+    status, data = ask.real_discord("GET", "/channels/555/messages/1")
+    assert status == 0 and "error" in data
+    assert len(opened) == 2
+
+
+def test_discord_timeout_not_retried(ask, monkeypatch):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+    opened = []
+    monkeypatch.setattr(ask.time, "sleep", lambda s: None)
+
+    def slow(req, timeout=None):
+        opened.append(req)
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    status, data = ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
+    assert status == 0 and "error" in data
+    assert len(opened) == 1
