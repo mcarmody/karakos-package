@@ -9,7 +9,10 @@ reactions as a fallback) in Discord, and a wake message when the first owner ans
     ask.py post --spec FILE      post an ask, print its id
     ask.py poll                  reactions and expiry (run every minute by the scheduler)
     ask.py watch [--fast S] [--idle S]   poll in a loop (a service, instead of the per-minute poll)
-    ask.py answer ID INDEX USER  record a button press (called by the relay)
+    ask.py answer ID [INDEX] [USER] [--index N] [--by USER] [--via NAME] [--device ID]
+                 [--signed-file PATH] [--interaction-id ID]
+                                 record an answer (the relay calls it for a button press);
+                                 prints one outcome word: answered, already, closed, ignored, missing
     ask.py list [--all]          one line per pending ask; --all: every ask, with its status
     ask.py cancel ID [--note-file PATH|-]
     ask.py resolve ID --note-file PATH|-   close an ask that was settled elsewhere
@@ -81,6 +84,10 @@ class SpecError(AskError):
     """The spec was refused. The CLI exits 2 for this, 1 for other errors."""
 
 
+class AnswerRefused(AskError):
+    """A signed answer was refused. The verify_answer hook raises it; the message is the reason."""
+
+
 def ask_dir():
     if ASK_DIR is not None:
         return ASK_DIR
@@ -106,6 +113,11 @@ def _env(name):
 
 
 def owner_ids():
+    """Who may answer: the owner_ids() hook when the install defines one, else the owner id
+    and ASK_EXTRA_OWNER_IDS from the environment or config/.env."""
+    hooked = ask_config.call("owner_ids")
+    if hooked is not None:
+        return {str(i) for i in hooked}
     ids = {_env("OWNER_DISCORD_ID")}
     ids.update(x.strip() for x in _env("ASK_EXTRA_OWNER_IDS").split(","))
     return {i for i in ids if i.isdigit() and int(i) > 0}
@@ -601,7 +613,9 @@ def _closed(ask):
     if s == "answered":
         at = ask.get("answered_at")
         when = f" <t:{int(at)}:R>" if at else ""
-        return (GREEN, "Answered", f"{ask['answer']['label']} by <@{ask['answer']['by']}>{when}",
+        ans = ask["answer"]
+        who = ans["by"] if "by_id" in ans else f"<@{ans['by']}>"   # records from before `by_id`
+        return (GREEN, "Answered", f"{ans['label']} by {who}{when}",
                 f"Answered · ask {i}")
     if s == "resolved":
         return GREEN, "Resolved", ask.get("note") or "Resolved.", f"Resolved · ask {i}"
@@ -978,25 +992,94 @@ def cmd_post(spec_file):
     return _post_file(spec_file)["id"]
 
 
-def cmd_answer(ask_id, index, user_id):
-    """Record an answer. Returns outcome: answered, already, closed, ignored."""
-    if str(user_id) not in owner_ids():
+def _by_name(user_id):
+    """The name an answer is credited to: the display_name hook's, else a mention."""
+    try:
+        name = ask_config.call("display_name", str(user_id))
+    except Exception as e:  # the hook is install code: a raise falls back to the mention
+        log("display-name-error", error=f"{type(e).__name__}: {e}")
+        name = None
+    return str(name) if name else f"<@{user_id}>"
+
+
+def _ignored(msg):
+    print(f"ask: {msg}", file=sys.stderr)
+    return "ignored"
+
+
+def _signed_refused(reason):
+    print(f"ask: signed answer refused: {reason}", file=sys.stderr)
+    return "ignored"
+
+
+def cmd_answer(ask_id, index, user_id, via="button", interaction_id=None, device=None,
+               signed=None, now=None, kind="option"):
+    """Record an answer. Returns the outcome word: answered, already, closed, ignored or missing.
+
+    `via` "button" and "reaction" are the built-in answers. Any other via is a signed answer:
+    it needs `device` and `signed`, and the verify_answer hook must accept it. Only the
+    "option" kind is recorded so far; text and dismiss answers are refused here.
+    """
+    now = time.time() if now is None else now
+    user_id = str(user_id or "")
+    if user_id not in owner_ids():
+        log("answer-refused", id=ask_id, by_id=user_id)
         return "ignored"
+    try:
+        exists = _path(ask_id).exists()
+    except AskError:
+        return "missing"
+    if not exists:
+        return "missing"
     with locked(ask_id):
-        ask = load(ask_id)
+        try:
+            ask = load(ask_id)
+        except AskError:                # removed since the check above
+            return "missing"
         if ask["status"] == "answered":
             return "already"
         if ask["status"] != "pending" or time.time() > ask["expires_at"]:
             return "closed"
-        if not (0 <= index < len(ask["options"])):
+        if kind != "option":
+            return _ignored(f"{kind} answers are not supported yet")
+        signed_via = via not in ("button", "reaction")
+        if not signed_via and (device is not None or signed is not None):
+            return _ignored(f"--device and --signed-file are only for a signed answer, not {via}")
+        if via == "button" and not _has_buttons(ask):
+            return _ignored("this ask has no buttons")
+        if via == "reaction" and not _has_reactions(ask):
+            return _ignored("this ask has no reactions")
+        if index is None or not (0 <= index < len(ask["options"])):
             return "ignored"
         if ask["options"][index].get("url"):
             return "ignored"            # a link button is not an answer
-        ask["status"], ask["answer"] = "answered", {
-            "index": index, "label": ask["options"][index]["label"], "by": str(user_id)}
+        if signed_via:
+            if device is None or not isinstance(signed, dict):
+                return _signed_refused("needs --device and a signed payload")
+            if str(signed.get("device_id")) != str(device):
+                return _signed_refused("device does not match the signed payload")
+            verify = ask_config.hook("verify_answer")
+            if verify is None:
+                return _signed_refused(f"no verify_answer hook for via {via}")
+            try:
+                verify(via, ask, index, user_id, signed, now)
+            except Exception as e:      # the hook is install code: any failure refuses, fail closed
+                # A hooks file loads this module under its own name, so its AnswerRefused is not
+                # the class above: a refusal is matched by name too, and keeps its reason.
+                if isinstance(e, AnswerRefused) or type(e).__name__ == "AnswerRefused":
+                    return _signed_refused(str(e))
+                log("verify-error", id=ask_id, error=f"{type(e).__name__}: {e}")
+                return _signed_refused(f"verify_answer raised {type(e).__name__}")
+        answer = {"index": index, "label": ask["options"][index]["label"],
+                  "by": _by_name(user_id), "by_id": user_id, "via": via}
+        if interaction_id is not None:
+            answer["interaction_id"] = str(interaction_id)
+        if signed_via:
+            answer["device_id"], answer["signed"] = str(device), signed
+        ask["status"], ask["answer"] = "answered", answer
         ask["answered_at"] = time.time()
         save(ask)                      # state first: a failed wake must not allow a second answer
-    log("answered", id=ask_id, index=index)
+    log("answered", id=ask_id, index=index, via=via)
     finish_answer(ask_id)
     return "answered"
 
@@ -1084,7 +1167,7 @@ def poll():
             if status != 200 or not isinstance(users, list):
                 continue
             hit = next((u["id"] for u in users if str(u.get("id")) in owner_ids()), None)
-            if hit and cmd_answer(ask["id"], i, hit) == "answered":
+            if hit and cmd_answer(ask["id"], i, hit, via="reaction") == "answered":
                 break
     return {"expired": expired, "pending": sum(1 for a in all_asks() if a["status"] == "pending")}
 
@@ -1113,6 +1196,27 @@ def read_note_file(path):
         raise AskError(f"cannot read note file {path}: {e}")
 
 
+def read_signed_file(path):
+    """A signed answer's payload: a JSON object read from PATH."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise AskError(f"cannot read signed payload {path}: {e}")
+    if not isinstance(data, dict):
+        raise AskError(f"signed payload {path} is not a JSON object")
+    return data
+
+
+def _one_of(flag, positional, name):
+    """A value given as the flag or the positional form, never both with different values."""
+    if flag is not None and positional is not None and str(flag) != str(positional):
+        raise AskError(f"conflicting {name}: {flag} and {positional}")
+    return flag if flag is not None else positional
+
+
+_ANSWER_EXIT = {"answered": 0, "missing": 3}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1122,7 +1226,17 @@ def main(argv=None):
     w.add_argument("--fast", type=float, default=3.0)
     w.add_argument("--idle", type=float, default=15.0)
     p = sub.add_parser("answer")
-    p.add_argument("id"), p.add_argument("index", type=int), p.add_argument("user")
+    p.add_argument("id")
+    p.add_argument("index_pos", nargs="?", type=int, metavar="INDEX")
+    p.add_argument("user_pos", nargs="?", metavar="USER")
+    p.add_argument("--index", type=int)
+    p.add_argument("--by")
+    p.add_argument("--via", default="button", help="button, reaction, or a signed answer's name")
+    p.add_argument("--interaction-id")
+    p.add_argument("--device")
+    p.add_argument("--signed-file", metavar="PATH")
+    p.add_argument("--kind", default="option", choices=("option", "text", "dismiss"))
+    p.add_argument("--text-file", metavar="PATH", help="a text answer's words (text kind, not yet built)")
     p = sub.add_parser("list")
     p.add_argument("--all", action="store_true")
     for name in ("cancel", "resolve"):
@@ -1146,7 +1260,13 @@ def main(argv=None):
         elif a.cmd == "watch":
             cmd_watch(a.fast, a.idle)
         elif a.cmd == "answer":
-            print(cmd_answer(a.id, a.index, a.user))
+            index = _one_of(a.index, a.index_pos, "index")
+            user = _one_of(a.by, a.user_pos, "user") or ""
+            signed = read_signed_file(a.signed_file) if a.signed_file else None
+            outcome = cmd_answer(a.id, index, user, via=a.via, interaction_id=a.interaction_id,
+                                 device=a.device, signed=signed, kind=a.kind)
+            print(outcome)
+            return _ANSWER_EXIT.get(outcome, 1)
         elif a.cmd == "list":
             for k in all_asks():
                 if a.all or k["status"] == "pending":

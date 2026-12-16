@@ -1183,3 +1183,231 @@ def test_an_answer_with_no_on_answer_and_no_action_stores_a_null_result(ask, tmp
     assert ask.cmd_answer(aid, 1, "1001") == "answered"
     assert ask.load(aid)["action_result"] == {"type": None, "exit": None}
     assert ask.load(aid)["wake"] == "sent" and ran == []
+
+
+# ---- answer command: outcomes, exit codes, answer record -----------------------------------------
+
+@pytest.fixture
+def hooks(ask, monkeypatch):
+    """Hook functions by name, in place of the install's hooks module. A name not set is absent."""
+    fns = {}
+    monkeypatch.setattr(ask.ask_config, "hook", lambda name, root=None: fns.get(name))
+    return fns
+
+
+def _signed(**over):
+    return {"sig": "good", "device_id": "dev_0001", "nonce": "n-0001", **over}
+
+
+def _accept_signed(ask, hooks):
+    """A verify_answer hook: accepts a payload whose sig is "good", refuses any other."""
+    def verify(via, a, index, by_id, signed, now):
+        if signed.get("sig") != "good":
+            raise ask.AnswerRefused("bad signature")
+    hooks["verify_answer"] = verify
+
+
+def test_button_answer_records_its_via_and_interaction(ask, tmp_path):
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 1, "1001", interaction_id="i9") == "answered"
+    saved = ask.load(a["id"])
+    assert saved["status"] == "answered" and ask.wakes == [a["id"]]
+    assert saved["answer"] == {"index": 1, "label": "B", "by": "<@1001>", "by_id": "1001",
+                               "via": "button", "interaction_id": "i9"}
+    patch = [c for c in ask.calls if c[0] == "PATCH"][-1]
+    assert patch[2]["components"] == []
+    assert "B by <@1001>" in patch[2]["embeds"][0]["fields"][-1]["value"]
+
+
+def test_reaction_answer_records_reaction_via(ask, tmp_path):
+    a = ask.post(spec(ui="reactions"))
+    ask.reactions = {0: [1001]}
+    assert ask.poll()["pending"] == 0
+    ans = ask.load(a["id"])["answer"]
+    assert ans["via"] == "reaction" and ans["by_id"] == "1001" and "interaction_id" not in ans
+
+
+def test_non_owner_is_ignored_logged_and_leaves_the_ask_pending(ask, tmp_path):
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "2002") == "ignored"
+    assert ask.cmd_answer(a["id"], 0, "") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending" and ask.wakes == []
+    assert "answer-refused" in (tmp_path / "logs" / "ask.jsonl").read_text()
+
+
+def test_missing_ask_is_outcome_missing_and_exit_3(ask, tmp_path, capsys):
+    assert ask.cmd_answer("ask-nothere", 0, "1001") == "missing"
+    assert ask.cmd_answer("../outside", 0, "1001") == "missing"
+    assert ask.main(["answer", "ask-nothere", "--index", "0", "--by", "1001"]) == 3
+    assert capsys.readouterr().out == "missing\n"
+
+
+def test_outcome_word_and_exit_code_for_each_outcome(ask, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ASK_EXTRA_OWNER_IDS", "1002")
+    a = ask.post(spec())
+    assert ask.main(["answer", a["id"], "0", "1001"]) == 0          # positional form
+    assert capsys.readouterr().out == "answered\n"
+    assert ask.main(["answer", a["id"], "1", "1002"]) == 1          # the first answer stands
+    assert capsys.readouterr().out == "already\n"
+    b = ask.post(spec())
+    assert ask.main(["answer", b["id"], "0", "2002"]) == 1          # not an owner
+    assert capsys.readouterr().out == "ignored\n"
+    ask.close(b["id"], "resolved", "settled elsewhere")
+    assert ask.main(["answer", b["id"], "0", "1001"]) == 1          # closed
+    assert capsys.readouterr().out == "closed\n"
+
+
+def test_second_answer_is_already_and_keeps_the_first(ask, tmp_path, monkeypatch):
+    monkeypatch.setenv("ASK_EXTRA_OWNER_IDS", "1002")
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001") == "answered"
+    assert ask.cmd_answer(a["id"], 1, "1002") == "already"
+    assert ask.load(a["id"])["answer"]["by_id"] == "1001"
+
+
+def test_closed_ask_outcome_is_closed(ask, tmp_path):
+    a = ask.post(spec())
+    ask.close(a["id"], "resolved", "settled elsewhere")
+    assert ask.cmd_answer(a["id"], 0, "1001") == "closed"
+
+
+def test_button_answer_index_rules(ask, tmp_path):
+    a = ask.post(spec(ui="buttons"))
+    assert ask.cmd_answer(a["id"], 9, "1001") == "ignored"
+    assert ask.cmd_answer(a["id"], -1, "1001") == "ignored"
+    assert ask.cmd_answer(a["id"], None, "1001") == "ignored"       # a button answer needs an index
+    assert ask.cmd_answer(a["id"], 0, "1001", via="reaction") == "ignored"   # no reactions on this ask
+    assert ask.load(a["id"])["status"] == "pending"
+    r = ask.post(spec(ui="reactions"))
+    assert ask.cmd_answer(r["id"], 0, "1001") == "ignored"          # a reaction ask takes no button press
+    assert ask.load(r["id"])["status"] == "pending"
+
+
+def test_url_option_is_never_answered_by_reaction(ask, tmp_path):
+    a = ask.post(spec(options=URL_OPTIONS, recommendation=1))
+    assert ask.cmd_answer(a["id"], 0, "1001", via="reaction") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending"
+    assert ask.cmd_answer(a["id"], 1, "1001", via="reaction") == "answered"
+
+
+def test_button_with_device_or_signed_is_refused(ask, tmp_path):
+    a = ask.post(spec(ui="buttons"))
+    assert ask.cmd_answer(a["id"], 0, "1001", device="dev_0001") == "ignored"
+    assert ask.cmd_answer(a["id"], 0, "1001", signed={}) == "ignored"
+    assert ask.load(a["id"])["status"] == "pending" and ask.wakes == []
+
+
+@pytest.mark.parametrize("ui", ["reactions", "buttons", "both"])
+def test_signed_answer_recorded_on_any_ui(ask, tmp_path, hooks, ui):
+    _accept_signed(ask, hooks)
+    a = ask.post(spec(ui=ui))
+    s = _signed()
+    assert ask.cmd_answer(a["id"], 1, "1001", via="app-signed", device="dev_0001", signed=s,
+                          now=1793500000) == "answered"
+    ans = ask.load(a["id"])["answer"]
+    assert ans["via"] == "app-signed" and ans["device_id"] == "dev_0001" and ans["signed"] == s
+    assert ans["by_id"] == "1001" and ans["label"] == "B" and ask.wakes == [a["id"]]
+
+
+def test_refused_signed_answers_leave_the_ask_pending(ask, tmp_path, hooks, capsys):
+    _accept_signed(ask, hooks)
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(sig="forged")) == "ignored"
+    assert "ask: signed answer refused: bad signature" in capsys.readouterr().err
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(device_id="dev_0002")) == "ignored"
+    assert "device does not match" in capsys.readouterr().err
+    assert ask.load(a["id"])["status"] == "pending" and ask.wakes == []
+
+
+def test_signed_answer_without_signed_or_device_is_refused(ask, tmp_path, hooks):
+    _accept_signed(ask, hooks)
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001") == "ignored"
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", signed=_signed()) == "ignored"
+    assert ask.load(a["id"])["status"] == "pending"
+
+
+def test_signed_via_with_no_hooks_module_is_refused(ask, tmp_path, capsys):
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed()) == "ignored"
+    assert "ask: signed answer refused: no verify_answer hook" in capsys.readouterr().err
+    assert ask.load(a["id"])["status"] == "pending"
+
+
+def test_failing_verify_hook_fails_closed(ask, tmp_path, hooks, capsys):
+    def boom(*args):
+        raise RuntimeError("detail that stays in the log")
+    hooks["verify_answer"] = boom
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed()) == "ignored"
+    assert "verify_answer raised RuntimeError" in capsys.readouterr().err
+    assert ask.load(a["id"])["status"] == "pending"
+
+
+def test_signed_answer_from_the_cli_reads_its_payload_file(ask, tmp_path, hooks, capsys):
+    _accept_signed(ask, hooks)
+    a = ask.post(spec())
+    f = tmp_path / "signed.json"
+    f.write_text(json.dumps(_signed()))
+    assert ask.main(["answer", a["id"], "1", "--by", "1001", "--via", "app-signed",
+                     "--device", "dev_0001", "--signed-file", str(f), "--interaction-id", "i7"]) == 0
+    assert capsys.readouterr().out == "answered\n"
+    assert ask.load(a["id"])["answer"]["interaction_id"] == "i7"
+
+
+def test_cli_index_and_user_flags_or_positionals_but_not_conflicting(ask, tmp_path):
+    a = ask.post(spec())
+    assert ask.main(["answer", a["id"], "0", "--by", "1001"]) == 0      # positional index, flag user
+    assert ask.load(a["id"])["answer"]["index"] == 0
+    b = ask.post(spec())
+    assert ask.main(["answer", b["id"], "0", "--index", "1", "--by", "1001"]) == 1   # 0 and 1 disagree
+    assert ask.load(b["id"])["status"] == "pending"
+    c = ask.post(spec())
+    assert ask.main(["answer", c["id"], "1", "1001"]) == 0               # both positional
+    assert ask.load(c["id"])["answer"]["index"] == 1
+    d = ask.post(spec())
+    assert ask.main(["answer", d["id"], "--index", "0", "--by", "1001"]) == 0   # both flags
+    assert ask.load(d["id"])["answer"]["index"] == 0
+
+
+def test_text_and_dismiss_kinds_are_refused_until_built(ask, tmp_path, capsys):
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], None, "1001", kind="text") == "ignored"
+    assert ask.cmd_answer(a["id"], None, "1001", kind="dismiss") == "ignored"
+    assert ask.main(["answer", a["id"], "--kind", "dismiss", "--by", "1001"]) == 1
+    assert ask.load(a["id"])["status"] == "pending"
+
+
+def test_owner_ids_hook_replaces_the_env_owners(ask, tmp_path, hooks):
+    hooks["owner_ids"] = lambda: ["1002"]
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001") == "ignored"
+    assert ask.cmd_answer(a["id"], 0, "1002") == "answered"
+
+
+def test_display_name_hook_credits_the_answer(ask, tmp_path, hooks):
+    hooks["display_name"] = lambda uid: {"1001": "alice"}.get(uid)
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001") == "answered"
+    ans = ask.load(a["id"])["answer"]
+    assert ans["by"] == "alice" and ans["by_id"] == "1001"
+    patch = [c for c in ask.calls if c[0] == "PATCH"][-1]
+    assert "A by alice" in patch[2]["embeds"][0]["fields"][-1]["value"]
+
+
+def test_refusal_from_a_hooks_own_class_keeps_its_reason(ask, tmp_path, hooks, capsys):
+    class AnswerRefused(Exception):     # a hooks file's own copy of the class, not ask.AnswerRefused
+        pass
+
+    def verify(*args):
+        raise AnswerRefused("bad signature")
+    hooks["verify_answer"] = verify
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed()) == "ignored"
+    assert "ask: signed answer refused: bad signature" in capsys.readouterr().err
+    assert ask.load(a["id"])["status"] == "pending"
