@@ -48,6 +48,9 @@ MIN_OPTIONS, MAX_OPTIONS = 2, 9
 DEFAULT_EXPIRES_S = 14 * 86400
 POLL_MAX_PER_RUN = 25
 CONNECT_RETRY_SLEEP_S = 3.0
+RATE_LIMIT_TRIES = 3
+RETRY_AFTER_CAP_S = 10
+SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
 BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x95A5A6
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                 "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
@@ -102,18 +105,44 @@ def default_route():
     return {"type": "poke", "agent": agent} if agent else None
 
 
-def bot_token():
-    return os.environ.get("DISCORD_BOT_TOKEN_PRIMARY") or os.environ.get("DISCORD_BOT_TOKEN") or ""
+def bot_tokens(path):
+    """Tokens to try for a REST path, best first. The hook's list when it returns one;
+    otherwise a single token: DISCORD_BOT_TOKEN_PRIMARY, then DISCORD_BOT_TOKEN from the
+    process env, then the same names from config/.env."""
+    hooked = ask_config.call("bot_tokens", path)
+    if isinstance(hooked, list):
+        return hooked
+    for name in ("DISCORD_BOT_TOKEN_PRIMARY", "DISCORD_BOT_TOKEN"):
+        if os.environ.get(name):
+            return [os.environ[name]]
+    for name in ("DISCORD_BOT_TOKEN_PRIMARY", "DISCORD_BOT_TOKEN"):
+        if _env(name):
+            return [_env(name)]
+    return []
+
+
+def server_id():
+    """The Discord server id from config/channels.json, or "" when it has none."""
+    try:
+        cfg = json.loads((ROOT / "config" / "channels.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    sid = str(cfg.get("server_id") or "") if isinstance(cfg, dict) else ""
+    return sid if sid.isdigit() else ""
 
 
 def channel_id(name_or_id):
     if str(name_or_id).isdigit():
         return str(name_or_id)
+    name = str(name_or_id).lstrip("#")
+    hooked = ask_config.call("resolve_channel", name)
+    if hooked:
+        return str(hooked)
     try:
         cfg = json.loads((ROOT / "config" / "channels.json").read_text())
     except (OSError, ValueError):
         cfg = {}
-    entry = (cfg.get("channels") or {}).get(str(name_or_id).lstrip("#"))
+    entry = (cfg.get("channels") or {}).get(name)
     if entry and str(entry.get("id", "")).isdigit():
         return str(entry["id"])
     raise AskError(f"unknown channel {name_or_id!r}")
@@ -339,43 +368,99 @@ def components(ask):
 
 # ---- Discord REST ----------------------------------------------------------------
 
-def discord(method, path, body=None):
-    """One REST call. Returns (status, json). Honours one 429 Retry-After.
-    A connection-phase failure (URLError) is retried once; the request never reached Discord, so a retry cannot double-post.
-    Any other network failure returns (0, {"error": ...}) without a retry, as callers expect."""
-    token = bot_token()
-    if not token:
-        raise AskError("no Discord bot token in the environment")
+def _retry_after(body):
+    """Seconds to wait after a 429: its retry_after, from 0 to RETRY_AFTER_CAP_S (1 when absent)."""
+    try:
+        wait = float((body or {}).get("retry_after", 1))
+    except (TypeError, ValueError, AttributeError):
+        wait = 1.0
+    return min(max(wait, 0.0), RETRY_AFTER_CAP_S)
+
+
+def _send_once(method, path, data, ctype, token):
+    """One request with one token -> (status, json). A connection-phase failure (URLError)
+    is retried once: the request never reached Discord, so the retry cannot double-post.
+    A read-phase failure (a timeout, a reset) is not retried: the request may have landed."""
     for attempt in (0, 1):
-        req = urllib.request.Request(API + path, method=method,
-                                     data=json.dumps(body).encode() if body is not None else None)
+        req = urllib.request.Request(API + path, method=method, data=data)
         req.add_header("Authorization", f"Bot {token}")
         req.add_header("User-Agent", "karakos-ask (local, 1)")
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
+        if ctype:
+            req.add_header("Content-Type", ctype)
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
-                raw = r.read().decode() or "{}"
-                return r.status, json.loads(raw)
+                return r.status, json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
             try:
-                data = json.loads(e.read().decode() or "{}")
+                parsed = json.loads(e.read().decode() or "{}")
             except (ValueError, OSError):
-                data = {}
-            if e.code == 429 and attempt == 0:
-                time.sleep(min(float(data.get("retry_after", 1)), 10))
-                continue
-            return e.code, data
+                parsed = {}
+            return e.code, parsed
         except urllib.error.URLError as e:
             if attempt == 0:
                 time.sleep(CONNECT_RETRY_SLEEP_S)
                 continue
             return 0, {"error": str(e)}
         except OSError as e:
-            # A read-phase failure (TimeoutError, reset): the request may have landed,
-            # so no retry. Return status 0 as before; callers treat it as a failed call.
+            # A read-phase failure (TimeoutError, reset): no retry. Callers treat status 0 as a failed call.
             return 0, {"error": str(e)}
     return 0, {}
+
+
+def _send(method, path, data, ctype):
+    """The shared REST path: -> (status, json). Up to RATE_LIMIT_TRIES tries on a 429, sleeping
+    retry_after (capped). A PATCH that 403s moves to the next token from bot_tokens(path)."""
+    tokens = bot_tokens(path)
+    if not tokens:
+        raise AskError("no Discord bot token in the environment")
+    for attempt in range(RATE_LIMIT_TRIES):
+        for n, token in enumerate(tokens):
+            status, parsed = _send_once(method, path, data, ctype, token)
+            # Only the author of a message can PATCH it, so a 403 may just mean the wrong bot.
+            if status == 403 and method == "PATCH" and n + 1 < len(tokens):
+                continue
+            break
+        if status != 429 or attempt == RATE_LIMIT_TRIES - 1:
+            return status, parsed
+        time.sleep(_retry_after(parsed))
+    return status, parsed
+
+
+def discord(method, path, body=None):
+    """One REST call, JSON body when given. Returns (status, json). A 429 is retried (see _send).
+    Any other network failure returns (0, {"error": ...}) without a retry, as callers expect."""
+    data = json.dumps(body).encode() if body is not None else None
+    return _send(method, path, data, "application/json" if body is not None else None)
+
+
+def _multipart_body(payload, files):
+    """multipart/form-data: part payload_json, then files[i] per file ({name, mime, data}).
+    The boundary is a fresh uuid4 hex. File names are limited to [A-Za-z0-9._-]."""
+    boundary = uuid.uuid4().hex
+    parts = [(f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+              f'Content-Type: application/json\r\n\r\n').encode() + json.dumps(payload).encode() + b"\r\n"]
+    for i, f in enumerate(files):
+        if not SAFE_FILE_NAME.fullmatch(f["name"]):
+            raise AskError(f"file name not allowed: {f['name']!r}")
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="files[{i}]"; '
+                      f'filename="{f["name"]}"\r\nContent-Type: {f["mime"]}\r\n\r\n').encode()
+                     + f["data"] + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def discord_multipart(method, path, payload, files):
+    """A REST call with attachments (multipart/form-data). Same retries as discord(). -> (status, json)."""
+    data, ctype = _multipart_body(payload, files)
+    return _send(method, path, data, ctype)
+
+
+def discord_url(ask):
+    """The message link for a posted ask, or "" when config/channels.json has no server_id."""
+    sid = server_id()
+    if not sid:
+        return ""
+    return f"https://discord.com/channels/{sid}/{ask['channel_id']}/{ask['message_id']}"
 
 
 def render(ask):
@@ -477,14 +562,17 @@ def post(spec):
     return ask
 
 
-def cmd_post(spec_file):
+def read_spec(spec_file):
     try:
-        spec = json.loads(Path(spec_file).read_text())
+        return json.loads(Path(spec_file).read_text())
     except ValueError as e:
         raise SpecError(f"spec is not JSON: {e}")
     except OSError as e:
         raise AskError(f"cannot read spec {spec_file}: {e}")
-    return post(spec)["id"]
+
+
+def cmd_post(spec_file):
+    return post(read_spec(spec_file))["id"]
 
 
 def cmd_answer(ask_id, index, user_id):
@@ -630,7 +718,11 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "post":
-            print(cmd_post(a.spec))
+            ask = post(read_spec(a.spec))
+            print(ask["id"])
+            url = discord_url(ask)
+            if url:
+                print(f"url: {url}", file=sys.stderr)
         elif a.cmd == "poll":
             cmd_poll()
         elif a.cmd == "watch":
