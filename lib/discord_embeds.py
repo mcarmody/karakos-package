@@ -17,6 +17,10 @@ fields: title, description, color (int), fields[{name, value, inline}], footer
 a string), image and thumbnail (object with url, or a string URL), timestamp
 (ISO 8601) and url (http or https). Unknown keys are dropped.
 
+image and thumbnail also accept `attachment://<name>`, a file attached to the
+message, where name is letters, digits, `.`, `_` or `-`. Every other link field
+(author url and icon_url, url) takes http or https only.
+
 A `<gif>REF</gif>` tag is one more image embed, appended after the block embeds
 in text order. REF is a direct https URL to a `.gif` or `.webp`, an https URL on
 a giphy or tenor media host, a `giphy.com/gifs/<slug>-<id>` page URL, or a key in
@@ -62,6 +66,7 @@ GIF_REFUSED_EXTENSIONS = (".mp4", ".webm")
 GIF_HOST_RE = re.compile(r"^(media[0-9]*\.giphy\.com|media[0-9]*\.tenor\.com|i\.giphy\.com)$")
 GIPHY_PAGE_HOSTS = ("giphy.com", "www.giphy.com")
 GIPHY_PAGE_RE = re.compile(r"^/gifs/(?:[^/]*-)?([A-Za-z0-9]+)/?$")
+ATTACHMENT_RE = re.compile(r"attachment://[A-Za-z0-9._-]+")
 
 
 def _text(value: Any, limit: int) -> str:
@@ -115,7 +120,11 @@ def _author(value: Any) -> Optional[Dict[str, str]]:
 
 def _image(value: Any) -> Optional[Dict[str, str]]:
     url = value.get("url") if isinstance(value, dict) else value
-    return {"url": url} if _http_url(url) else None
+    return {"url": url} if _http_url(url) or _attachment_url(url) else None
+
+
+def _attachment_url(value: Any) -> bool:
+    return isinstance(value, str) and ATTACHMENT_RE.fullmatch(value) is not None
 
 
 def _iso8601(value: str) -> bool:

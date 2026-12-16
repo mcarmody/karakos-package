@@ -178,6 +178,28 @@ def test_non_http_image_and_thumbnail_dropped():
     assert out == {"title": "x"}
 
 
+def test_attachment_image_survives_clip():
+    out = de.clip_embed({"title": "x", "image": {"url": "attachment://visual-0.png"}})
+    assert out["image"] == {"url": "attachment://visual-0.png"}
+
+
+def test_attachment_thumbnail_survives_clip():
+    out = de.clip_embed({"title": "x", "thumbnail": "attachment://visual-0.png"})
+    assert out["thumbnail"] == {"url": "attachment://visual-0.png"}
+
+
+def test_attachment_name_with_space_or_path_dropped():
+    out = de.clip_embed({"title": "x", "image": "attachment://a b.png",
+                         "thumbnail": {"url": "attachment://../x"}})
+    assert out == {"title": "x"}
+
+
+def test_file_scheme_still_dropped_and_attachment_refused_in_footer_icon():
+    out = de.clip_embed({"title": "x", "image": "file:///etc/passwd",
+                         "footer": {"text": "f", "icon_url": "attachment://x.png"}})
+    assert out == {"title": "x", "footer": {"text": "f"}}
+
+
 def test_author_as_object_or_string_with_http_links_only():
     out = de.clip_embed({"title": "x", "author": {"name": "Build bot",
                                                   "url": "https://example.com/bot",
@@ -393,6 +415,16 @@ def test_gif_only_reply_posts_image_embed_without_content(ags, tmp_path, monkeyp
     assert len(rest.bodies) == 1
     assert "content" not in rest.bodies[0]
     assert rest.bodies[0]["embeds"] == [{"image": {"url": "https://example.com/a.gif"}}]
+
+
+def test_attachment_image_block_still_posts_as_embed(ags):
+    rest = reply_setup(ags)
+    asyncio.run(ags.post_to_discord("amos", CHANNEL, block({"title": "Chart", "image": {
+        "url": "attachment://visual-0.png"}}), dead_letter=True))
+    assert len(rest.bodies) == 1
+    assert "content" not in rest.bodies[0]
+    assert rest.bodies[0]["embeds"] == [{"title": "Chart",
+                                         "image": {"url": "attachment://visual-0.png"}}]
 
 
 def test_mixed_reply_posts_prose_as_content_with_embeds(ags):
