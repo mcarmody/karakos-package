@@ -193,9 +193,21 @@ def test_one_bad_ask_does_not_stop_the_loop(ask, tmp_path, monkeypatch):
 def test_message_deleted_marks_expired(ask, tmp_path):
     aid = post(ask, tmp_path)
     ask.msg_status = 404
+    n = len(ask.calls)
     assert ask.poll()["expired"] == 1
     a = ask.load(aid)
     assert a["status"] == "expired" and a["note"] == "message deleted"
+    assert not [c for c in ask.calls[n:] if c[0] == "PATCH"]     # no embed edit to the gone message
+
+
+def test_poll_cli_prints_one_json_summary_line(ask, tmp_path, capsys):
+    aid = post(ask, tmp_path)
+    assert ask.main(["poll"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert list(json.loads(out)) == ["answered", "expired", "pending", "errors"]
+    assert json.loads(out) == {"answered": 0, "expired": 0, "pending": 1, "errors": 0}
+    assert ask.load(aid)["status"] == "pending"
 
 
 def test_bot_only_reactions_make_no_users_call(ask, tmp_path):
