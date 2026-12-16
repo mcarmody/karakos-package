@@ -105,6 +105,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `system/hooks/bash-safety-rails.py` now blocks `git push --force origin HEAD` while the current branch is main or master (it only checked a named branch).
 
+- Asks: `id_hex_len` in `asks.json` sets the hex digits in a new ask id (6 to 32, default 10); a clash with an existing ask file mints again. `answer --signed-file` takes the answer kind from the signed payload (a payload with no `v` key is an option answer), so a signed `dismiss` or `text` answer needs no `--kind`; a `--kind` that disagrees is refused. A deleted Discord message closes its ask as expired without an embed edit. `list` shows the age in hours to one decimal place. `poll` prints one JSON summary line.
+
 ## [2.5.0] - 2026-10-29
 
 ### Added

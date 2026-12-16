@@ -70,6 +70,8 @@ OPTION_EMOJIS = ("✅", "🚫")
 URL_OPTION = re.compile(r"https://\S+")
 # Statuses an ask can close with. `answered` is set by cmd_answer, not by close().
 CLOSE_STATUSES = ("cancelled", "resolved", "expired", "dismissed")
+ID_MINT_TRIES = 5
+ANSWER_KINDS = ("option", "text", "dismiss")
 # Visuals: up to 4 files attached to the post. Images (the first is the embed picture) and at most one pdf.
 VISUAL_MAX = 4
 VISUAL_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -953,6 +955,20 @@ def _stored_option(o, ask_id):
     return out
 
 
+def _mint_id():
+    """A new ask id: "ask-" and `id_hex_len` random hex digits. A clash with an existing ask
+    file mints again, at most ID_MINT_TRIES times."""
+    try:
+        hex_len = ask_config.id_hex_len()
+    except ValueError as e:
+        raise AskError(str(e))
+    for _ in range(ID_MINT_TRIES):
+        ask_id = "ask-" + uuid.uuid4().hex[:hex_len]
+        if not _path(ask_id).exists():
+            return ask_id
+    raise AskError("could not mint a unique id")
+
+
 def post(spec):
     """Validate, post and store an ask. Returns the stored ask; its `id` is the handle."""
     # prepare_spec runs first: a dict it returns replaces the spec (channel and keys may change).
@@ -964,7 +980,7 @@ def post(spec):
     visuals = visuals_from_spec(spec)
     cid = channel_id(spec["channel"])
     mention_ids = _mention_ids(spec)
-    ask_id = "ask-" + uuid.uuid4().hex[:10]
+    ask_id = _mint_id()
     now = time.time()
     rec = spec.get("recommendation")
     ask = {"id": ask_id, "status": "pending", "created_at": now,
@@ -1210,7 +1226,8 @@ def finish_dismissal(ask_id):
     render(ask)
 
 
-def close(ask_id, status, note):
+def close(ask_id, status, note, edit=True):
+    """Close a pending ask. `edit` False skips the embed edit: a message that is gone takes none."""
     if status not in CLOSE_STATUSES:
         raise AskError(f"cannot close an ask as {status}")
     note = (note or "").strip()
@@ -1229,7 +1246,8 @@ def close(ask_id, status, note):
         if status == "resolved":
             ask.pop("answer", None)          # a resolve is never an answer: no key, as a dismissal
         save(ask)
-    render(ask)
+    if edit:
+        render(ask)
     log(status, id=ask_id)
     if status == "resolved":
         try:
@@ -1317,7 +1335,7 @@ def _poll_one(ask, now):
     try:
         hit = _owner_reaction(ask)
     except MessageGone:
-        close(ask["id"], "expired", "message deleted")
+        close(ask["id"], "expired", "message deleted", edit=False)   # the message is gone: no PATCH
         return "expired"
     if hit is None:
         return "pending"
@@ -1330,7 +1348,7 @@ def poll():
     POLL_MAX_PER_RUN asks. Returns {"answered", "expired", "errors": this pass, "pending": after it}.
     One bad ask counts as an error and the pass goes on."""
     now, checked = time.time(), 0
-    res = {"answered": 0, "expired": 0, "errors": 0}
+    res = {"answered": 0, "expired": 0, "pending": 0, "errors": 0}
     for ask in all_asks():
         try:
             if _wake_retry_due(ask):
@@ -1400,10 +1418,10 @@ def cmd_poll():
 
 
 def _list_line(a, every):
-    age = int((time.time() - a["created_at"]) // 3600)
+    hours = max(0.0, time.time() - a["created_at"]) / 3600
     labels = " | ".join(o["label"] for o in a["options"])
     status = f"{a['status']:9}  " if every else ""
-    return f"{a['id']}  {status}#{a.get('channel_name') or ''}  {age}h  {a['title']}  [{labels}]"
+    return f"{a['id']}  {status}#{a.get('channel_name') or ''}  {hours:.1f}h  {a['title']}  [{labels}]"
 
 
 # A note is prose, and prose never goes in argv: it comes from a file, or stdin for `-`.
@@ -1438,6 +1456,19 @@ def read_signed_file(path):
     return data
 
 
+def _answer_kind(signed, flag):
+    """The answer's kind. With a signed payload the payload decides: no `v` key is a v1 option
+    answer, otherwise its `kind`. A --kind that differs is refused. With no payload, --kind, else option."""
+    if signed is None:
+        return flag if flag is not None else "option"
+    kind = "option" if "v" not in signed else signed.get("kind")
+    if kind not in ANSWER_KINDS:
+        raise AskError("signed answer has no valid kind")
+    if flag is not None and flag != kind:
+        raise AskError(f"--kind {flag} does not match the signed answer")
+    return kind
+
+
 def _one_of(flag, positional, name):
     """A value given as the flag or the positional form, never both with different values."""
     if flag is not None and positional is not None and str(flag) != str(positional):
@@ -1467,7 +1498,8 @@ def main(argv=None):
     p.add_argument("--interaction-id")
     p.add_argument("--device")
     p.add_argument("--signed-file", metavar="PATH")
-    p.add_argument("--kind", default="option", choices=("option", "text", "dismiss"))
+    p.add_argument("--kind", default=None, choices=ANSWER_KINDS,
+                   help="option, text or dismiss; with --signed-file the payload decides it")
     p.add_argument("--text-file", metavar="PATH", help="a text answer's words; must match the signed text")
     p = sub.add_parser("list")
     p.add_argument("--all", action="store_true")
@@ -1490,16 +1522,17 @@ def main(argv=None):
         elif a.cmd == "poll":
             if a.message_id is not None:
                 return poll_message(a.message_id)
-            cmd_poll()
+            print(json.dumps(poll()))     # this run's summary; `watch` calls poll() and stays quiet
         elif a.cmd == "watch":
             cmd_watch(a.fast, a.idle)
         elif a.cmd == "answer":
             index = _one_of(a.index, a.index_pos, "index")
             user = _one_of(a.by, a.user_pos, "user") or ""
             signed = read_signed_file(a.signed_file) if a.signed_file else None
+            kind = _answer_kind(signed, a.kind)
             text = read_text_file(a.text_file) if a.text_file else None
             outcome = cmd_answer(a.id, index, user, via=a.via, interaction_id=a.interaction_id,
-                                 device=a.device, signed=signed, kind=a.kind, text=text)
+                                 device=a.device, signed=signed, kind=kind, text=text)
             print(outcome)
             return _ANSWER_EXIT.get(outcome, 1)
         elif a.cmd == "list":

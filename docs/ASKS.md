@@ -113,9 +113,11 @@ These come from the app, not from a button or reaction. They are signed: they ne
 
 | Kind (`--kind`) | Payload | Effect | Example |
 |---|---|---|---|
-| `option` (default) | index, no signed payload for the built-in vias | records the option; runs its `action`, or `on_answer` | `answer ID 0 --by "$OWNER_ID"` |
-| `text` | `kind: "text"` and `text` in the signed payload; no index | records the words (the embed shows the first 200 characters); runs `on_text` for the kind when config gives one, else `on_answer` with the words in place of the label. A command `on_answer` goes to `text_answer_route` | `answer ID --kind text --via app --device D --signed-file p.json` |
+| `option` (default without a signed file) | index, no signed payload for the built-in vias. With `--signed-file`, a payload with no `v` key is an option answer | records the option; runs its `action`, or `on_answer` | `answer ID 0 --by "$OWNER_ID"` |
+| `text` | `kind: "text"` and `text` in the signed payload; no index. With no `--text-file` the words are the payload's `text` | records the words (the embed shows the first 200 characters); runs `on_text` for the kind when config gives one, else `on_answer` with the words in place of the label. A command `on_answer` goes to `text_answer_route` | `answer ID --kind text --via app --device D --signed-file p.json` |
 | `dismiss` | `kind: "dismiss"`; no index | closes the ask as `dismissed` with no `answer` key; runs the kind's `on_dismiss`; no wake | `answer ID --kind dismiss --via app --device D --signed-file p.json` |
+
+With `--signed-file`, the kind comes from the payload: a payload with a `v` key takes its `kind` (`option`, `text` or `dismiss`), and a payload with none is an option answer. Any other kind prints `ask: signed answer has no valid kind` (exit 1). A `--kind` that differs from the payload prints `ask: --kind <k> does not match the signed answer` (exit 1). `--kind` has no default: with no signed file it falls back to `option`.
 
 `--text-file` must match the signed text exactly when given.
 
@@ -138,7 +140,7 @@ Discord calls use `DISCORD_BOT_TOKEN_PRIMARY` (or `DISCORD_BOT_TOKEN`), or the `
 | Command | Meaning | Example |
 |---|---|---|
 | `post --spec FILE` | validate, post and store an ask; prints its id | `python3 bin/ask.py post --spec /tmp/spec.json` |
-| `poll` | one pass: retries failed wakes, expires overdue asks, reads owner reactions (at most 25 asks per pass); run every minute by the scheduler | `python3 bin/ask.py poll` |
+| `poll` | one pass: retries failed wakes, expires overdue asks, reads owner reactions (at most 25 asks per pass); run every minute by the scheduler. Prints one JSON line: `{"answered": N, "expired": N, "pending": N, "errors": N}`, this pass's counts (`pending` is the number still pending after it) | `python3 bin/ask.py poll` |
 | `poll --message-id ID` | one ask's poll step for a reaction event on that Discord message. Waits up to 10 s for the ask's lock | `python3 bin/ask.py poll --message-id 0123` |
 | `watch [--fast S] [--idle S]` | `poll` in a loop: `--fast` (default 3 s) while an ask is pending or a wake needs a retry, `--idle` (default 15 s) otherwise. A service in place of the per-minute `poll` | `python3 bin/ask.py watch --fast 5 --idle 30` |
 | `answer ID [INDEX] [USER]` | record an answer; the relay calls it for a button press. Flag forms: `--index N`, `--by USER`, `--via NAME`, `--device ID`, `--signed-file PATH`, `--interaction-id ID`, `--kind option\|text\|dismiss`, `--text-file PATH`. Prints one outcome word | `python3 bin/ask.py answer ask-7c1e0f3a9b 0 --by "$OWNER_ID"` |
@@ -148,7 +150,7 @@ Discord calls use `DISCORD_BOT_TOKEN_PRIMARY` (or `DISCORD_BOT_TOKEN`), or the `
 
 A note is prose and is read from a file with `--note-file PATH`, or from stdin with `--note-file -`. `--note` is for short text only.
 
-`post` prints the id on stdout. When `config/channels.json` has a `server_id`, the message link goes to stderr as `url: ...`. `list` prints `<id>  #<channel>  <age>h  <title>  [<labels>]`, with the status first under `--all`.
+`post` prints the id on stdout. When `config/channels.json` has a `server_id`, the message link goes to stderr as `url: ...`. `list` prints `<id>  #<channel>  <age>h  <title>  [<labels>]`, the age in hours to one decimal place (`0.0h`, `12.5h`); under `--all` the status comes first.
 
 `cancel` and `resolve` print `<id> cancelled` or `<id> resolved`.
 
@@ -246,6 +248,7 @@ The install owns `asks.json`, in the config directory. The package ships only `c
 |---|---|---|---|
 | `state_dir` | `"data/asks"` | where ask files live, under the workspace root. Absolute or escaping paths are refused | `"state_dir": "data/asks"` |
 | `custom_id_prefix` | `"kask2"` | prefix of the answer buttons' custom ids. The relay's button handler matches only `kask2:`, so keep the default unless the relay changes with it | `"custom_id_prefix": "kask2"` |
+| `id_hex_len` | `10` | hex digits in a new ask id (`ask-` plus this many). An int from 6 to 32; any other value is refused with `ask: id_hex_len must be an int from 6 to 32: <value>`, and nothing posts. A minted id that clashes with an existing ask file is minted again, up to 5 tries, then `ask: could not mint a unique id` (exit 1) | `"id_hex_len": 10` |
 | `default_ui` | `"both"` | UI mode when neither the hook nor the spec sets `ui` | `"default_ui": "buttons"` |
 | `allowed_commands` | `[]` | relative script paths under the workspace root that an option action, `on_answer` command, or kind hook may run. Compared after normalising. With none, no command is accepted | `"allowed_commands": ["scripts/build-host.sh"]` |
 | `kinds` | `{}` | kinds: `{"<name>": {"min_options": 1, "on_dismiss": [...], "on_text": [...]}}`. `min_options` is 1 to 9 (default 2). `on_dismiss` and `on_text` are argv lists; `{ask_id}` and `{text_file}` are filled in. `{text_file}` is a private temp file holding the words of a text answer, deleted afterwards | `"kinds": {"ticket": {"min_options": 1, "on_dismiss": ["scripts/tickets.sh", "{ask_id}"]}}` |
@@ -331,7 +334,7 @@ Hooks are install code. They run in the same process as `bin/ask.py` with the sa
 | Discord 429 | retried up to 3 tries in all, sleeping `retry_after` capped at 10 s |
 | connection failure | retried once after 3 s; a read timeout is not retried, because the request may have landed |
 | Discord call timeout | 15 s |
-| message deleted (404) | the ask closes as `expired` with the note `message deleted` |
+| message deleted (404) | the ask closes as `expired` with the note `message deleted`, and its embed is not edited (no PATCH to the gone message) |
 | expiry | `poll` closes a pending ask past `expires_at` as `expired`, with the note `No answer before the ask expired.` The embed says `No answer in N days.` (N rounded up) |
 | poll pass | at most 25 asks read for reactions per pass; one bad ask is counted as an error and the pass goes on |
 

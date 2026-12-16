@@ -139,3 +139,99 @@ def test_a_card_hook_outside_allowed_commands_runs_nothing(card):
     saved = card.m.load(a["id"])
     assert saved["status"] == "dismissed" and card.ran == []
     assert saved["action_result"]["exit"] is None and "not allowlisted" in saved["action_result"]["error"]
+
+
+# ---- the answer kind comes from a signed v2 payload --------------------------------
+
+def _signed_file(card, name, payload):
+    f = card.tmp / name
+    f.write_text(json.dumps(payload))
+    return str(f)
+
+
+def _cli_signed(card, ask_id, signed_path, *extra):
+    return card.m.main(["answer", ask_id, "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
+                        "--signed-file", signed_path, *extra])
+
+
+def test_signed_v2_dismiss_without_kind_records_a_dismissal(card):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "d.json", {**_signed("dismiss"), "v": 2})
+    assert _cli_signed(card, a["id"], path) == 0
+    saved = card.m.load(a["id"])
+    assert saved["status"] == "dismissed" and "answer" not in saved
+
+
+def test_signed_v2_text_without_kind_or_text_file_records_the_payload_text(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "t.json", {**_signed("text", "make it Thursday"), "v": 2})
+    assert _cli_signed(card, a["id"], path) == 0
+    assert capsys.readouterr().out.strip() == "answered"
+    saved = card.m.load(a["id"])
+    assert saved["status"] == "answered" and saved["answer"]["kind"] == "text"
+    assert saved["answer"]["text"] == "make it Thursday"
+    assert card.woke == [{"id": a["id"], "route": {"type": "poke", "agent": "main"}, "text": "make it Thursday"}]
+
+
+def test_kind_option_with_a_signed_text_payload_is_a_mismatch(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "t.json", {**_signed("text", "words"), "v": 2})
+    assert _cli_signed(card, a["id"], path, "--kind", "option") == 1
+    assert "ask: --kind option does not match the signed answer" in capsys.readouterr().err
+    assert card.m.load(a["id"])["status"] == "pending" and card.woke == []
+
+
+def test_signed_payload_with_no_valid_kind_is_refused(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "x.json", {**_signed("reopen"), "v": 2})
+    assert _cli_signed(card, a["id"], path) == 1
+    assert "ask: signed answer has no valid kind" in capsys.readouterr().err
+    assert card.m.load(a["id"])["status"] == "pending"
+
+
+def test_v1_signed_file_without_v_is_an_option_answer(card):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "o.json", {"sig": "good", "device_id": "dev_0001", "nonce": "n-0001"})
+    assert card.m.main(["answer", a["id"], "0", "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
+                        "--signed-file", path]) == 0
+    saved = card.m.load(a["id"])
+    assert saved["status"] == "answered" and saved["answer"]["index"] == 0
+
+
+def test_v1_signed_file_with_kind_text_is_still_an_option(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    path = _signed_file(card, "o.json", {**_signed("text", "words")})   # no v: the kind is ignored
+    assert _cli_signed(card, a["id"], path, "--kind", "text") == 1
+    assert "ask: --kind text does not match the signed answer" in capsys.readouterr().err
+
+
+def test_deleted_message_closes_expired_with_no_patch(card, monkeypatch):
+    a = card.m.post(dict(PLAIN))
+    seen = []
+
+    def gone(method, path, body=None):
+        seen.append((method, path))
+        return (404, None) if method == "GET" else (200, {})
+
+    monkeypatch.setattr(card.m, "discord", gone)
+    assert card.m.poll()["expired"] == 1
+    saved = card.m.load(a["id"])
+    assert saved["status"] == "expired" and saved["note"] == "message deleted"
+    assert [s for s in seen if s[0] == "PATCH"] == []
+    assert [s for s in seen if s[0] == "GET"] == [("GET", f"/channels/555/messages/900")]
+
+
+def test_list_prints_zero_point_zero_hours_for_a_fresh_ask(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    assert card.m.main(["list"]) == 0
+    line = capsys.readouterr().out.strip()
+    assert line.startswith(f"{a['id']}  #main  0.0h  ")
+
+
+def test_poll_prints_the_json_summary_line(card, capsys):
+    a = card.m.post(dict(PLAIN))
+    assert card.m.main(["poll"]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"answered": 0, "expired": 0, "pending": 1, "errors": 0}
+    assert out.count("\n") == 1 and list(json.loads(out)) == ["answered", "expired", "pending", "errors"]
+    assert card.m.load(a["id"])["status"] == "pending"

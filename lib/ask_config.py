@@ -26,6 +26,7 @@ import paths
 DEFAULTS: dict[str, Any] = {
     "state_dir": "data/asks",
     "custom_id_prefix": "kask2",
+    "id_hex_len": 10,
     "default_ui": "both",
     "allowed_commands": [],
     "kinds": {},
@@ -79,6 +80,21 @@ def ask_dir(root: Optional[os.PathLike | str] = None) -> Path:
     """Where ask files live: ``state_dir`` under the workspace root (default ``data/asks``)."""
     base = _root(root)
     return _inside(base, load(base)["state_dir"])
+
+
+ID_HEX_LEN_MIN, ID_HEX_LEN_MAX = 6, 32
+
+
+def id_hex_len(root: Optional[os.PathLike | str] = None) -> int:
+    """Hex digits in a minted ask id: ``id_hex_len`` (6 to 32, default 10).
+
+    A value that is not an int in that range is refused with ValueError, as ``ask_dir`` refuses
+    a bad ``state_dir``. A bool is not an int here.
+    """
+    value = load(root)["id_hex_len"]
+    if type(value) is not int or not ID_HEX_LEN_MIN <= value <= ID_HEX_LEN_MAX:
+        raise ValueError(f"id_hex_len must be an int from {ID_HEX_LEN_MIN} to {ID_HEX_LEN_MAX}: {value!r}")
+    return value
 
 
 def _hooks_module(root: Optional[os.PathLike | str] = None) -> Any:
