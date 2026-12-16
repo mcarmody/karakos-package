@@ -16,6 +16,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- bin/ask.py: watch subcommand, --note-file for cancel and resolve, one retry on a Discord connect failure.
 - `lib/delivery_readback.py`: a monitor stage that reads back a bounded window of each channel's history and flags outbox rows marked `delivered` whose Discord message is not there (`outbox-unlanded`, warn). Read-only, off unless `delivery_readback: true` in `config/monitor.yaml`; the token comes from the environment, an unreadable channel is `unverified`, never `missing`, and a capped page count bounds Discord requests.
 - `lib/discord_embeds.py` embeds keep `author`, `image` and `thumbnail`, count the author name toward the 6000-character total, leave malformed blocks in the text while the valid ones still post, and turn `<gif>` tags into image embeds (gif library at `KARAKOS_GIFS_PATH`, example in `config/gifs.example.json`); adds `extract_embeds` and `normalize_embeds` aliases.
 - The edit gate denies and logs any Bash command that names the grant file `.karakos/edit-grants.jsonl`, so a redirect or interpreter one-liner cannot forge a grant. Best effort, not a boundary: the guide now says so, and names a separate agent user as the step that would make it one. Tier 1: `system/hooks/protected-paths-edit.py`.

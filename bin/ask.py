@@ -8,10 +8,11 @@ Discord, and a wake message when the first owner answers.
 
     ask.py post --spec FILE      post an ask, print its id
     ask.py poll                  reactions and expiry (run every minute by the scheduler)
+    ask.py watch [--fast S] [--idle S]   poll in a loop (a service, instead of the per-minute poll)
     ask.py answer ID INDEX USER  record a button press (called by the relay)
     ask.py list                  one line per ask
-    ask.py cancel ID [--note T]
-    ask.py resolve ID --note T   close an ask that was settled elsewhere
+    ask.py cancel ID [--note-file PATH|-]
+    ask.py resolve ID --note-file PATH|-   close an ask that was settled elsewhere
 
 Stdlib only. State: data/asks/<id>.json. Log: logs/ask.jsonl.
 """
@@ -43,6 +44,7 @@ CUSTOM_ID_PREFIX = "kask2"   # the blocking ask_user buttons use "kask"
 MIN_OPTIONS, MAX_OPTIONS = 2, 9
 DEFAULT_EXPIRES_S = 14 * 86400
 POLL_MAX_PER_RUN = 25
+CONNECT_RETRY_SLEEP_S = 3.0
 BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x99AAB5
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                 "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
@@ -249,7 +251,9 @@ def components(ask):
 # ---- Discord REST ----------------------------------------------------------------
 
 def discord(method, path, body=None):
-    """One REST call. Returns (status, json). Honours one 429 Retry-After."""
+    """One REST call. Returns (status, json). Honours one 429 Retry-After.
+    A connection-phase failure (URLError) is retried once; the request never reached Discord, so a retry cannot double-post.
+    Any other network failure returns (0, {"error": ...}) without a retry, as callers expect."""
     token = bot_token()
     if not token:
         raise AskError("no Discord bot token in the environment")
@@ -273,7 +277,14 @@ def discord(method, path, body=None):
                 time.sleep(min(float(data.get("retry_after", 1)), 10))
                 continue
             return e.code, data
-        except (urllib.error.URLError, OSError) as e:
+        except urllib.error.URLError as e:
+            if attempt == 0:
+                time.sleep(CONNECT_RETRY_SLEEP_S)
+                continue
+            return 0, {"error": str(e)}
+        except OSError as e:
+            # A read-phase failure (TimeoutError, reset): the request may have landed,
+            # so no retry. Return status 0 as before; callers treat it as a failed call.
             return 0, {"error": str(e)}
     return 0, {}
 
@@ -403,6 +414,26 @@ def close(ask_id, status, note):
     log(status, id=ask_id)
 
 
+def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = None) -> None:
+    """Poll in a loop: fast while an ask is open or a wake needs a retry, idle otherwise.
+    `max_loops` (None = forever) exists so tests can stop the loop."""
+    loops = 0
+    while max_loops is None or loops < max_loops:
+        loops += 1
+        try:
+            busy = any(a["status"] == "open" or
+                       (a["status"] == "answered" and a.get("wake") == "wake_failed")
+                       for a in all_asks())
+            if busy:
+                cmd_poll()
+                time.sleep(fast)
+            else:
+                time.sleep(idle)
+        except Exception as e:
+            log("watch-error", error=f"{type(e).__name__}: {e}")
+            time.sleep(idle)
+
+
 def cmd_poll():
     now, checked = time.time(), 0
     for ask in all_asks():
@@ -427,34 +458,57 @@ def cmd_poll():
                 break
 
 
+# A note is prose, and prose never goes in argv: it comes from a file, or stdin for `-`.
+def read_note_file(path):
+    """Read a cancel or resolve note from PATH (UTF-8), or stdin for `-`. Stripped."""
+    if path == "-":
+        return sys.stdin.read().strip()
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise AskError(f"note file not found: {path}")
+    except (OSError, UnicodeDecodeError) as e:
+        raise AskError(f"cannot read note file {path}: {e}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("post").add_argument("--spec", required=True)
     sub.add_parser("poll")
+    w = sub.add_parser("watch")
+    w.add_argument("--fast", type=float, default=3.0)
+    w.add_argument("--idle", type=float, default=15.0)
     p = sub.add_parser("answer")
     p.add_argument("id"), p.add_argument("index", type=int), p.add_argument("user")
     sub.add_parser("list")
     for name in ("cancel", "resolve"):
         p = sub.add_parser(name)
-        p.add_argument("id"), p.add_argument("--note", default="")
+        p.add_argument("id")
+        g = p.add_mutually_exclusive_group(required=(name == "resolve"))
+        g.add_argument("--note", default=None)
+        g.add_argument("--note-file", default=None, metavar="PATH")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "post":
             print(cmd_post(a.spec))
         elif a.cmd == "poll":
             cmd_poll()
+        elif a.cmd == "watch":
+            cmd_watch(a.fast, a.idle)
         elif a.cmd == "answer":
             print(cmd_answer(a.id, a.index, a.user))
         elif a.cmd == "list":
             for k in all_asks():
                 print(f"{k['id']}  {k['status']:9}  {k['title']}")
         elif a.cmd == "cancel":
-            close(a.id, "cancelled", a.note or "Cancelled.")
+            note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
+            close(a.id, "cancelled", note or "Cancelled.")
         elif a.cmd == "resolve":
-            if not a.note:
-                raise AskError("resolve needs --note")
-            close(a.id, "resolved", a.note)
+            note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
+            if not note:
+                raise AskError("resolve needs a note")
+            close(a.id, "resolved", note)
     except AskError as e:
         print(f"ask: {e}", file=sys.stderr)
         return 1

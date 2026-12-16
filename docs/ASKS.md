@@ -42,4 +42,4 @@ The wake message is `ask <id> answered: <label>`. A `buzz` route posts to the ag
 
 ## Commands
 
-`bin/ask.py` has `post`, `poll`, `answer`, `list`, `cancel ID [--note T]` and `resolve ID --note T`. Events go to `logs/ask.jsonl`.
+`bin/ask.py` has `post`, `poll`, `watch`, `answer`, `list`, `cancel ID [--note-file PATH|-]` and `resolve ID --note-file PATH|-`. A note is read from a file, or from stdin with `-`; `resolve` needs a non-empty note. `watch [--fast S] [--idle S]` polls in a loop (fast while an ask is open or a wake is pending, idle otherwise) for a service that replaces the per-minute `poll`. Events go to `logs/ask.jsonl`.
