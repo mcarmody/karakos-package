@@ -7,7 +7,8 @@ file under the ask state dir (data/asks/ by default), an embed with buttons (and
 reactions as a fallback) in Discord, and a wake message when the first owner answers.
 
     ask.py post --spec FILE      post an ask, print its id
-    ask.py poll                  reactions and expiry (run every minute by the scheduler)
+    ask.py poll [--message-id ID]  reactions and expiry (run every minute by the scheduler);
+                                 with --message-id, one ask's step for that message (a reaction event)
     ask.py watch [--fast S] [--idle S]   poll in a loop (a service, instead of the per-minute poll)
     ask.py answer ID [INDEX] [USER] [--index N] [--by USER] [--via NAME] [--device ID]
                  [--signed-file PATH] [--interaction-id ID]
@@ -17,12 +18,13 @@ reactions as a fallback) in Discord, and a wake message when the first owner ans
     ask.py cancel ID [--note-file PATH|-]
     ask.py resolve ID --note-file PATH|-   close an ask that was settled elsewhere
 
-Exit codes: 0 done, 1 error, 2 the spec was refused.
+Exit codes: 0 done, 1 error, 2 the spec was refused, 3 no pending ask (poll --message-id, answer missing).
 Stdlib only. State: one JSON file per ask. Log: logs/ask.jsonl.
 """
 import argparse
 import fcntl
 import json
+import math
 import re
 import os
 import shutil
@@ -51,6 +53,7 @@ API = "https://discord.com/api/v10"
 MIN_OPTIONS, MAX_OPTIONS = 2, 9
 DEFAULT_EXPIRES_S = 14 * 86400
 POLL_MAX_PER_RUN = 25
+POLL_LOCK_TIMEOUT_S = 10.0          # poll --message-id waits this long for the ask's lock
 CONNECT_RETRY_SLEEP_S = 3.0
 RATE_LIMIT_TRIES = 3
 RETRY_AFTER_CAP_S = 10
@@ -622,8 +625,9 @@ def _closed(ask):
     if s == "cancelled":
         return GREY, "Cancelled", ask.get("note") or "Withdrawn; no answer needed.", f"Cancelled · ask {i}"
     if s == "expired":
-        days = max(0, round((ask.get("expires_at", 0) - ask.get("created_at", 0)) / 86400))
-        return GREY, "Expired", f"No answer in {days} days.", f"Expired · ask {i}"
+        # rounded up; the 6 places keep float noise in expires_at from adding a day
+        days = math.ceil(round((ask.get("expires_at", 0) - ask.get("created_at", 0)) / 86400, 6))
+        return GREY, "Expired", f"No answer in {max(0, days)} days.", f"Expired · ask {i}"
     return GREY, "Dismissed", "Dismissed in the app", f"Dismissed · ask {i}"
 
 
@@ -1143,33 +1147,143 @@ def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = Non
             time.sleep(idle)
 
 
-def poll():
-    """One pass: retry failed wakes, expire overdue asks, read owner reactions.
-    Returns {"expired": asks this pass expired, "pending": asks still pending after it}."""
-    now, checked, expired = time.time(), 0, 0
-    for ask in all_asks():
-        if _wake_retry_due(ask):
-            finish_answer(ask["id"])            # retry a buzz or poke wake that failed earlier
+class MessageGone(Exception):
+    """Discord answered 404 for the ask's message: the ask closes as expired."""
+
+
+def _may_answer(ask, user_id):
+    """The may_answer hook: False keeps this owner's reaction from answering the ask. No hook,
+    or a hook that returns None, leaves every owner able to answer."""
+    return ask_config.call("may_answer", ask, str(user_id), default=True) is not False
+
+
+def _reads_reactions(ask):
+    """Only a pending ask with a posted message is read, and never a buttons ask."""
+    return bool(ask.get("message_id")) and _has_reactions(ask)
+
+
+def _owner_reaction(ask):
+    """(option index, user id) of the lowest option an owner reacted to, or None.
+
+    One message GET. Reaction users are fetched only for an option that someone besides the
+    bot's own seed reacted to, so a bot-only option makes no users call. Bots, non-owners,
+    reactors that may_answer refuses and link options are skipped. A 404 raises MessageGone; any
+    other failed read raises AskError, which poll() counts as an error with the ask still pending."""
+    base = f"/channels/{ask['channel_id']}/messages/{ask['message_id']}"
+    status, msg = discord("GET", base)
+    if status == 404:
+        raise MessageGone()
+    if status != 200 or not isinstance(msg, dict):
+        raise AskError(f"discord message read failed: {status}")
+    touched = set()
+    for r in msg.get("reactions") or []:
+        count = r.get("count", 0)
+        if count > 1 or (count >= 1 and not r.get("me")):
+            touched.add((r.get("emoji") or {}).get("name"))
+    owners = owner_ids()
+    for i, o in enumerate(ask["options"]):
+        if o.get("url") or _emoji(ask, i) not in touched:
             continue
-        if ask["status"] != "pending":
-            continue
-        if now > ask["expires_at"]:
-            close(ask["id"], "expired", "No answer before the ask expired.")
-            expired += 1
-            continue
-        if checked >= POLL_MAX_PER_RUN or not ask.get("message_id") or not _has_reactions(ask):
-            continue
-        checked += 1
-        for i in _reactable(ask):
-            status, users = discord("GET", f"/channels/{ask['channel_id']}/messages/"
-                                    f"{ask['message_id']}/reactions/"
-                                    f"{urllib.parse.quote(_emoji(ask, i))}?limit=25")
-            if status != 200 or not isinstance(users, list):
+        status, users = discord("GET", f"{base}/reactions/{urllib.parse.quote(_emoji(ask, i))}?limit=100")
+        if status == 404:
+            raise MessageGone()
+        if status != 200 or not isinstance(users, list):
+            raise AskError(f"discord reaction read failed: {status} (option {i + 1})")
+        for u in users:
+            uid = str(u.get("id"))
+            if u.get("bot") or uid not in owners or not _may_answer(ask, uid):
                 continue
-            hit = next((u["id"] for u in users if str(u.get("id")) in owner_ids()), None)
-            if hit and cmd_answer(ask["id"], i, hit, via="reaction") == "answered":
-                break
-    return {"expired": expired, "pending": sum(1 for a in all_asks() if a["status"] == "pending")}
+            return i, uid
+    return None
+
+
+def _poll_one(ask, now):
+    """One poll step for a pending ask: expire it when overdue, else read its owner reactions and
+    answer through cmd_answer. Returns "expired", "answered" or "pending"."""
+    if now > ask["expires_at"]:
+        close(ask["id"], "expired", "No answer before the ask expired.")
+        return "expired"
+    if not _reads_reactions(ask):
+        return "pending"
+    try:
+        hit = _owner_reaction(ask)
+    except MessageGone:
+        close(ask["id"], "expired", "message deleted")
+        return "expired"
+    if hit is None:
+        return "pending"
+    index, user_id = hit
+    return "answered" if cmd_answer(ask["id"], index, user_id, via="reaction") == "answered" else "pending"
+
+
+def poll():
+    """One pass: retry failed wakes, expire overdue asks, read owner reactions for at most
+    POLL_MAX_PER_RUN asks. Returns {"answered", "expired", "errors": this pass, "pending": after it}.
+    One bad ask counts as an error and the pass goes on."""
+    now, checked = time.time(), 0
+    res = {"answered": 0, "expired": 0, "errors": 0}
+    for ask in all_asks():
+        try:
+            if _wake_retry_due(ask):
+                finish_answer(ask["id"])        # retry a buzz or poke wake that failed earlier
+                continue
+            if ask["status"] != "pending":
+                continue
+            if now <= ask["expires_at"]:
+                if checked >= POLL_MAX_PER_RUN or not _reads_reactions(ask):
+                    continue
+                checked += 1
+            outcome = _poll_one(ask, now)
+        except Exception as e:  # never crash the loop on one bad ask
+            res["errors"] += 1
+            log("error", id=ask.get("id"), error=f"{type(e).__name__}: {e}")
+            continue
+        if outcome != "pending":
+            res[outcome] += 1
+    res["pending"] = sum(1 for a in all_asks() if a["status"] == "pending")
+    return res
+
+
+def _lock_wait(ask_id, timeout, interval=0.2):
+    """The ask's lock, retried for up to `timeout` s. None when it stays held."""
+    ask_dir().mkdir(parents=True, exist_ok=True)
+    f = open(ask_dir() / f"{ask_id}.lock", "w")
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.monotonic() >= deadline:
+                f.close()
+                return None
+            time.sleep(interval)
+
+
+def poll_message(message_id, timeout=None):
+    """`poll --message-id`: one poll step for the pending ask posted as `message_id`, for a
+    reaction event. Waits up to `timeout` s (default POLL_LOCK_TIMEOUT_S) for the ask's lock, so a
+    running poll or answer on it finishes first. The step runs without the lock held: its answer
+    takes the lock itself. Returns 0 handled, or the lock stayed held (the running work covers it);
+    3 no pending ask with that message id on this host; 1 error."""
+    message_id = str(message_id)
+    try:
+        target = next((a for a in all_asks()
+                       if a["status"] == "pending" and str(a.get("message_id")) == message_id), None)
+        if target is None:
+            return 3
+        lock = _lock_wait(target["id"], POLL_LOCK_TIMEOUT_S if timeout is None else timeout)
+        if lock is None:
+            log("poll-message-locked", id=target["id"], message_id=message_id)
+            return 0
+        lock.close()
+        ask = load(target["id"])
+        if ask["status"] == "pending":
+            _poll_one(ask, time.time())
+        return 0
+    except Exception as e:  # a failed step is an error for the caller, never a crash
+        log("error", message_id=message_id, error=f"{type(e).__name__}: {e}")
+        return 1
 
 
 def cmd_poll():
@@ -1221,7 +1335,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("post").add_argument("--spec", required=True)
-    sub.add_parser("poll")
+    p = sub.add_parser("poll")
+    p.add_argument("--message-id", metavar="ID", help="one ask's poll step for this message id")
     w = sub.add_parser("watch")
     w.add_argument("--fast", type=float, default=3.0)
     w.add_argument("--idle", type=float, default=15.0)
@@ -1256,6 +1371,8 @@ def main(argv=None):
             if ask.get("visuals"):   # the count only: stored paths are never printed
                 print(f"visuals: {len(ask['visuals'])}", file=sys.stderr)
         elif a.cmd == "poll":
+            if a.message_id is not None:
+                return poll_message(a.message_id)
             cmd_poll()
         elif a.cmd == "watch":
             cmd_watch(a.fast, a.idle)
