@@ -22,6 +22,7 @@ import fcntl
 import json
 import re
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -60,6 +61,15 @@ OPTION_EMOJIS = ("✅", "🚫")
 URL_OPTION = re.compile(r"https://\S+")
 # Statuses an ask can close with. `answered` is set by cmd_answer, not by close().
 CLOSE_STATUSES = ("cancelled", "resolved", "expired", "dismissed")
+# Visuals: up to 4 files attached to the post. Images (the first is the embed picture) and at most one pdf.
+VISUAL_MAX = 4
+VISUAL_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+VISUAL_PDF_EXT = ".pdf"
+VISUAL_TOTAL_MAX_BYTES = 9 * 1024 * 1024    # under the 10 MiB per-message upload limit
+VISUAL_CAPTION_MAX = 100
+VISUAL_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+               ".gif": "image/gif", ".pdf": "application/pdf"}
+VISUAL_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 
 
 class AskError(Exception):
@@ -399,8 +409,54 @@ def validate(spec):
         gaps.append("expires_s must be a positive number")
     if gaps:
         raise SpecError("ask spec rejected, missing/invalid: " + "; ".join(gaps))
+    visuals_from_spec(spec)
     if spec.get("kind") == "edit-grant":
         _validate_grant(spec)
+
+
+def visuals_from_spec(spec):
+    """The spec's visuals, checked and resolved to [{src, kind, caption}], or None when it has none.
+    A relative path is read from the workspace root. Raises SpecError for a refused visual."""
+    raw = spec.get("visuals")
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not (1 <= len(raw) <= VISUAL_MAX):
+        raise SpecError("visuals must be a list of 1-4 entries")
+    root = Path(os.path.realpath(ROOT))
+    out, pdfs, total = [], 0, 0
+    for i, v in enumerate(raw):
+        if not (isinstance(v, dict) and isinstance(v.get("path"), str)):
+            raise SpecError(f"visuals[{i}] needs a path")
+        cap = v.get("caption")
+        if cap is not None and (not isinstance(cap, str) or len(cap) > VISUAL_CAPTION_MAX):
+            raise SpecError(f"visuals[{i}].caption must be text of at most {VISUAL_CAPTION_MAX} characters")
+        ext = Path(v["path"]).suffix.lower()
+        if ext == VISUAL_PDF_EXT:
+            pdfs += 1
+            if pdfs > 1:
+                raise SpecError("visuals: at most one pdf")
+            kind = "pdf"
+        elif ext in VISUAL_IMAGE_EXT:
+            kind = "image"
+        else:
+            raise SpecError(f"visuals[{i}]: png, jpg, jpeg, webp, gif or pdf only")
+        path = Path(v["path"])
+        if not path.is_absolute():
+            path = ROOT / path
+        real = Path(os.path.realpath(path))
+        if not real.is_file():
+            raise SpecError(f"visuals[{i}]: file not found")
+        try:
+            inside = real.relative_to(root)
+        except ValueError:
+            raise SpecError(f"visuals[{i}]: the file must be inside the workspace") from None
+        if any(part in (".git", "secrets") for part in inside.parts) or real.name.startswith(".env"):
+            raise SpecError(f"visuals[{i}]: that path is not allowed")
+        total += real.stat().st_size
+        if total > VISUAL_TOTAL_MAX_BYTES:
+            raise SpecError("visuals: over 9 MiB in total")
+        out.append({"src": str(real), "kind": kind, "caption": cap or ""})
+    return out
 
 
 def _validate_grant(spec):
@@ -492,6 +548,30 @@ def _reactable(ask):
     return [i for i, o in enumerate(ask["options"]) if not o.get("url")]
 
 
+def _store_visuals(ask_id, visuals):
+    """Copy each visual to <ask dir>/<ask id>/visual-<n><ext> (mode 0o640). Returns the stored metadata:
+    no source path, so the ask file survives its source moving. Two sources with one basename get a
+    numeric prefix on the second."""
+    d = ask_dir() / ask_id
+    d.mkdir(parents=True, exist_ok=True)
+    stored, used = [], set()
+    for n, v in enumerate(visuals):
+        src = Path(v["src"])
+        ext = src.suffix.lower()
+        base = VISUAL_NAME_UNSAFE.sub("_", src.name)
+        name, k = base, 1
+        while name in used:
+            name, k = f"{k}-{base}", k + 1
+        used.add(name)
+        dst = d / f"visual-{n}{ext}"
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o640)
+        stored.append({"n": n, "kind": v["kind"], "name": name, "mime": VISUAL_MIME[ext],
+                       "bytes": dst.stat().st_size, "caption": v["caption"],
+                       "stored": f"{ask_id}/{dst.name}"})
+    return stored
+
+
 def _open_embed(ask):
     """The embed of a pending ask: one field per option, the recommendation marked."""
     fields = []
@@ -506,8 +586,12 @@ def _open_embed(ask):
         footer = f"React to answer · ask {ask['id']}"
     else:
         footer = f"Press a button to answer · ask {ask['id']}"
-    return clip_embed({"title": ask["title"], "description": ask["problem"],
-                       "color": BLUE, "fields": fields, "footer": {"text": footer}})
+    embed = {"title": ask["title"], "description": ask["problem"],
+             "color": BLUE, "fields": fields, "footer": {"text": footer}}
+    image = next((v for v in ask.get("visuals") or [] if v["kind"] == "image"), None)
+    if image:   # the first image is the embed picture; the file rides on the same message
+        embed["image"] = {"url": "attachment://" + image["name"]}
+    return clip_embed(embed)
 
 
 def _closed(ask):
@@ -733,6 +817,7 @@ def post(spec):
     if not spec.get("on_answer") and not _answer_optional(spec) and default_route():
         spec["on_answer"] = default_route()
     validate(spec)
+    visuals = visuals_from_spec(spec)
     cid = channel_id(spec["channel"])
     mention_ids = _mention_ids(spec)
     ask_id = "ask-" + uuid.uuid4().hex[:10]
@@ -758,6 +843,8 @@ def post(spec):
         ask["kind"] = spec["kind"]
         if spec["kind"] == "edit-grant":
             ask["grant"] = spec["grant"]
+    if visuals:
+        ask["visuals"] = _store_visuals(ask_id, visuals)   # before the embed: it names the image
     ask_config.call("validate_spec", spec, ask)
     _passthrough(spec, ask)
     ask_config.call("on_posting", ask)          # the id exists; may raise, and may add fields
@@ -768,7 +855,13 @@ def post(spec):
     users = _mention_users(ask, mention_ids)
     body = {"embeds": [ask["embed"]], "components": components(ask),
             "content": " ".join(f"<@{u}>" for u in users), "allowed_mentions": {"users": users}}
-    status, data = discord("POST", f"/channels/{cid}/messages", body)
+    if ask.get("visuals"):   # the stored copies go up with the post
+        body["attachments"] = [{"id": i, "filename": v["name"]} for i, v in enumerate(ask["visuals"])]
+        files = [{"name": v["name"], "mime": v["mime"], "data": (ask_dir() / v["stored"]).read_bytes()}
+                 for v in ask["visuals"]]
+        status, data = discord_multipart("POST", f"/channels/{cid}/messages", body, files)
+    else:
+        status, data = discord("POST", f"/channels/{cid}/messages", body)
     if status != 200 or "id" not in data:
         raise AskError(f"Discord refused the post ({status})")
     ask["message_id"] = data["id"]
@@ -954,6 +1047,8 @@ def main(argv=None):
             url = discord_url(ask)
             if url:
                 print(f"url: {url}", file=sys.stderr)
+            if ask.get("visuals"):   # the count only: stored paths are never printed
+                print(f"visuals: {len(ask['visuals'])}", file=sys.stderr)
         elif a.cmd == "poll":
             cmd_poll()
         elif a.cmd == "watch":
