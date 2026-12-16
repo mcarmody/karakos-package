@@ -3,18 +3,19 @@
 wake the agent when an owner answers.
 
 `ask_user` blocks the turn until a click. This is the other kind: the ask is a JSON
-file under data/asks/, an embed with buttons (and 1-9 reactions as a fallback) in
-Discord, and a wake message when the first owner answers.
+file under the ask state dir (data/asks/ by default), an embed with buttons (and 1-9
+reactions as a fallback) in Discord, and a wake message when the first owner answers.
 
     ask.py post --spec FILE      post an ask, print its id
     ask.py poll                  reactions and expiry (run every minute by the scheduler)
     ask.py watch [--fast S] [--idle S]   poll in a loop (a service, instead of the per-minute poll)
     ask.py answer ID INDEX USER  record a button press (called by the relay)
-    ask.py list                  one line per ask
+    ask.py list [--all]          one line per pending ask; --all: every ask, with its status
     ask.py cancel ID [--note-file PATH|-]
     ask.py resolve ID --note-file PATH|-   close an ask that was settled elsewhere
 
-Stdlib only. State: data/asks/<id>.json. Log: logs/ask.jsonl.
+Exit codes: 0 done, 1 error, 2 the spec was refused.
+Stdlib only. State: one JSON file per ask. Log: logs/ask.jsonl.
 """
 import argparse
 import fcntl
@@ -43,18 +44,24 @@ ASK_DIR = None
 LOG = ROOT / "logs" / "ask.jsonl"
 API = "https://discord.com/api/v10"
 
-CUSTOM_ID_PREFIX = "kask2"   # the blocking ask_user buttons use "kask"
 MIN_OPTIONS, MAX_OPTIONS = 2, 9
 DEFAULT_EXPIRES_S = 14 * 86400
 POLL_MAX_PER_RUN = 25
 CONNECT_RETRY_SLEEP_S = 3.0
-BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x99AAB5
+BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x95A5A6
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                 "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
+UI_MODES = ("buttons", "reactions", "both")
+# Statuses an ask can close with. `answered` is set by cmd_answer, not by close().
+CLOSE_STATUSES = ("cancelled", "resolved", "expired", "dismissed")
 
 
 class AskError(Exception):
     pass
+
+
+class SpecError(AskError):
+    """The spec was refused. The CLI exits 2 for this, 1 for other errors."""
 
 
 def ask_dir():
@@ -149,18 +156,44 @@ def locked(ask_id):
         yield
 
 
+def _normalize(a):
+    """An ask file from any package version, in the current vocabulary: `open` is
+    `pending`; the older `created` and `expires` are `created_at` and `expires_at`."""
+    if a.get("status") == "open":
+        a["status"] = "pending"
+    if "created_at" not in a and "created" in a:
+        a["created_at"] = a["created"]
+    if "expires_at" not in a and "expires" in a:
+        a["expires_at"] = a["expires"]
+    return a
+
+
 def load(ask_id):
     try:
-        return json.loads(_path(ask_id).read_text())
+        return _normalize(json.loads(_path(ask_id).read_text()))
     except (OSError, ValueError):
         raise AskError(f"no such ask {ask_id}")
 
 
+def _stored_status(ask_id):
+    """The status on disk, or None when the file is missing or unreadable."""
+    try:
+        return _normalize(json.loads(_path(ask_id).read_text())).get("status")
+    except (AskError, OSError, ValueError, AttributeError):
+        return None
+
+
 def save(ask):
+    prev = _stored_status(ask["id"])
     p = _path(ask["id"])
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(ask, indent=1))
     os.replace(tmp, p)
+    if prev == "pending" and ask["status"] != "pending":
+        try:
+            ask_config.call("on_close", ask)
+        except Exception as e:  # a hook never stops the save
+            log("on_close-error", id=ask["id"], error=f"{type(e).__name__}: {e}")
 
 
 def all_asks():
@@ -168,7 +201,7 @@ def all_asks():
     d = ask_dir()
     for p in sorted(d.glob("*.json")) if d.exists() else []:
         try:
-            out.append(json.loads(p.read_text()))
+            out.append(_normalize(json.loads(p.read_text())))
         except (OSError, ValueError):
             continue
     return out
@@ -178,36 +211,36 @@ def all_asks():
 
 def validate(spec):
     if not isinstance(spec, dict):
-        raise AskError("spec must be an object")
+        raise SpecError("spec must be an object")
     for k in ("channel", "title", "problem"):
         if not isinstance(spec.get(k), str) or not spec[k].strip():
-            raise AskError(f"missing {k}")
+            raise SpecError(f"missing {k}")
     opts = spec.get("options")
     if not isinstance(opts, list) or not (MIN_OPTIONS <= len(opts) <= MAX_OPTIONS):
-        raise AskError(f"options must be a list of {MIN_OPTIONS}-{MAX_OPTIONS}")
+        raise SpecError(f"options must be a list of {MIN_OPTIONS}-{MAX_OPTIONS}")
     for o in opts:
         if not isinstance(o, dict) or not isinstance(o.get("label"), str) or not o["label"].strip():
-            raise AskError("every option needs a label")
+            raise SpecError("every option needs a label")
     rec = spec.get("recommendation")
     if rec is None:
         if not str(spec.get("no_recommendation") or "").strip():
-            raise AskError("recommendation is null: give no_recommendation as the reason")
+            raise SpecError("recommendation is null: give no_recommendation as the reason")
     elif isinstance(rec, bool) or not isinstance(rec, int) or not (0 <= rec < len(opts)):
-        raise AskError("recommendation must be an index into options")
+        raise SpecError("recommendation must be an index into options")
     route = spec.get("on_answer")
     if not isinstance(route, dict):
-        raise AskError("missing on_answer")
+        raise SpecError("missing on_answer")
     if route.get("type") == "buzz" and route.get("shard"):
         pass
     elif route.get("type") == "poke" and route.get("agent"):
         pass
     else:
-        raise AskError('on_answer must be {"type":"buzz","shard":S} or {"type":"poke","agent":A}')
+        raise SpecError('on_answer must be {"type":"buzz","shard":S} or {"type":"poke","agent":A}')
     if spec.get("kind") == "edit-grant":
         _validate_grant(spec)
     exp = spec.get("expires_s", DEFAULT_EXPIRES_S)
     if isinstance(exp, bool) or not isinstance(exp, (int, float)) or exp <= 0:
-        raise AskError("expires_s must be a positive number")
+        raise SpecError("expires_s must be a positive number")
 
 
 def _validate_grant(spec):
@@ -216,45 +249,91 @@ def _validate_grant(spec):
     question lists exactly the granted globs and ttl (bin/edit-grant.py builds it)."""
     g = spec.get("grant")
     if not isinstance(g, dict):
-        raise AskError("edit-grant ask needs a grant object")
+        raise SpecError("edit-grant ask needs a grant object")
     agent = os.environ.get("KARAKOS_AGENT", "")   # the id the gate matches
     if not isinstance(g.get("agent"), str) or not g["agent"] or g["agent"] != agent:
-        raise AskError("grant.agent must be the asking agent")
+        raise SpecError("grant.agent must be the asking agent")
     globs = g.get("paths")
     if not isinstance(globs, list) or not globs or \
             not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_.*?/\[\]-]+", x) for x in globs):
-        raise AskError("grant.paths must be a non-empty list of globs "
-                       "(letters, digits, _ . * ? / [ ] - only)")
+        raise SpecError("grant.paths must be a non-empty list of globs "
+                        "(letters, digits, _ . * ? / [ ] - only)")
     ttl = g.get("ttl_min")
     if isinstance(ttl, bool) or not isinstance(ttl, int) or not (1 <= ttl <= 1440):
-        raise AskError("grant.ttl_min must be an integer from 1 to 1440")
+        raise SpecError("grant.ttl_min must be an integer from 1 to 1440")
     if f"protected paths: {', '.join(globs)}. " not in spec["problem"] \
             or not spec["problem"].endswith(f". Valid for {ttl} min after approval."):
-        raise AskError("the question must list exactly the granted globs and the ttl")
+        raise SpecError("the question must list exactly the granted globs and the ttl")
 
 
-def build_embed(ask):
-    state = ask["status"]
-    color = {"open": BLUE, "answered": GREEN}.get(state, GREY)
+# ---- rendering -------------------------------------------------------------------
+
+def _has_buttons(ask):
+    return (ask.get("ui") or "both") in ("buttons", "both")
+
+
+def _has_reactions(ask):
+    return (ask.get("ui") or "both") in ("reactions", "both")
+
+
+def _open_embed(ask):
+    """The embed of a pending ask: one field per option, the recommendation marked."""
     fields = []
     for i, o in enumerate(ask["options"]):
-        name = f"{i + 1}. {o['label']}" + (" (recommended)" if ask.get("recommendation") == i else "")
+        emoji = NUMBER_EMOJI[i] if i < len(NUMBER_EMOJI) else f"{i + 1}."
+        name = f"{emoji} {o['label']}" + (" (recommended)" if ask.get("recommendation") == i else "")
         fields.append({"name": name, "value": o.get("rationale") or "​"})
     if ask.get("recommendation") is None and ask.get("no_recommendation"):
         fields.append({"name": "No recommendation", "value": ask["no_recommendation"]})
-    if state == "answered":
-        fields.append({"name": "Answer", "value": ask["answer"]["label"]})
-    elif state != "open":
-        fields.append({"name": state.capitalize(), "value": ask.get("note") or state})
+    if ask.get("footer"):
+        footer = ask["footer"]
+    elif ask.get("ui") == "reactions":
+        footer = f"React to answer · ask {ask['id']}"
+    else:
+        footer = f"Press a button to answer · ask {ask['id']}"
     return clip_embed({"title": ask["title"], "description": ask["problem"],
-                       "color": color, "fields": fields})
+                       "color": BLUE, "fields": fields, "footer": {"text": footer}})
+
+
+def _closed(ask):
+    """(colour, field name, field value, footer text) for an ask that is no longer pending."""
+    s, i = ask["status"], ask["id"]
+    if s == "answered":
+        at = ask.get("answered_at")
+        when = f" <t:{int(at)}:R>" if at else ""
+        return (GREEN, "Answered", f"{ask['answer']['label']} by <@{ask['answer']['by']}>{when}",
+                f"Answered · ask {i}")
+    if s == "resolved":
+        return GREEN, "Resolved", ask.get("note") or "Resolved.", f"Resolved · ask {i}"
+    if s == "cancelled":
+        return GREY, "Cancelled", ask.get("note") or "Withdrawn; no answer needed.", f"Cancelled · ask {i}"
+    if s == "expired":
+        days = max(0, round((ask.get("expires_at", 0) - ask.get("created_at", 0)) / 86400))
+        return GREY, "Expired", f"No answer in {days} days.", f"Expired · ask {i}"
+    return GREY, "Dismissed", "Dismissed in the app", f"Dismissed · ask {i}"
+
+
+def _state_embed(ask, colour, field, value, footer):
+    """The stored open-state embed, recoloured, with the closing field and footer."""
+    base = ask.get("embed") or _open_embed(ask)
+    fields = [f for f in base.get("fields", []) if f.get("name") != "Answered"]
+    fields.append({"name": field, "value": value})
+    return clip_embed({**base, "color": colour, "fields": fields, "footer": {"text": footer}})
+
+
+def build_embed(ask):
+    """The embed for the ask's current state: the open form while pending, else the closed form."""
+    if ask["status"] == "pending":
+        return _open_embed(ask)
+    return _state_embed(ask, *_closed(ask))
 
 
 def components(ask):
-    if ask["status"] != "open":
+    if ask["status"] != "pending" or not _has_buttons(ask):
         return []
+    prefix = ask_config.load()["custom_id_prefix"]
     btns = [{"type": 2, "style": 1, "label": o["label"][:80],
-             "custom_id": f"{CUSTOM_ID_PREFIX}:{ask['id']}:{i}"} for i, o in enumerate(ask["options"])]
+             "custom_id": f"{prefix}:{ask['id']}:{i}"} for i, o in enumerate(ask["options"])]
     return [{"type": 1, "components": btns[i:i + 5]} for i in range(0, len(btns), 5)]
 
 
@@ -300,11 +379,23 @@ def discord(method, path, body=None):
 
 
 def render(ask):
-    """Edit the posted message to match the ask's state."""
+    """Edit the posted message to match the ask's state (the closed form once it is closed)."""
     if not ask.get("message_id"):
         return
     discord("PATCH", f"/channels/{ask['channel_id']}/messages/{ask['message_id']}",
             {"embeds": [build_embed(ask)], "components": components(ask)})
+
+
+def edit_open(ask):
+    """PATCH the stored open-state embed, and the buttons when the ask has them.
+    Returns True when Discord accepted the edit."""
+    if not ask.get("message_id"):
+        return False
+    body = {"embeds": [ask.get("embed") or _open_embed(ask)]}
+    if _has_buttons(ask):
+        body["components"] = components(ask)
+    status, _ = discord("PATCH", f"/channels/{ask['channel_id']}/messages/{ask['message_id']}", body)
+    return status == 200
 
 
 # ---- wake ------------------------------------------------------------------------
@@ -337,29 +428,37 @@ def wake(ask):
 
 # ---- commands --------------------------------------------------------------------
 
-def cmd_post(spec_file):
-    spec = json.loads(Path(spec_file).read_text())
+def post(spec):
+    """Validate, post and store an ask. Returns the stored ask; its `id` is the handle."""
+    spec = dict(spec)
     if not spec.get("on_answer") and default_route():
         spec["on_answer"] = default_route()
     validate(spec)
     cid = channel_id(spec["channel"])
     ask_id = "ask-" + uuid.uuid4().hex[:10]
     now = time.time()
-    ask = {"id": ask_id, "status": "open", "created": now,
-           "expires": now + float(spec.get("expires_s", DEFAULT_EXPIRES_S)),
+    rec = spec.get("recommendation")
+    ui = ask_config.load()["default_ui"]
+    if ui not in UI_MODES:
+        ui = "both"
+    ask = {"id": ask_id, "status": "pending", "created_at": now,
+           "expires_at": now + float(spec.get("expires_s", DEFAULT_EXPIRES_S)),
+           "answered_at": None, "ui": ui,
            "channel_id": cid, "channel_name": (str(spec["channel"]).lstrip("#") if not str(spec["channel"]).isdigit()
                             else channel_name_for(cid)),
            "title": spec["title"], "problem": spec["problem"],
            "options": [{"label": o["label"], "rationale": o.get("rationale", "")} for o in spec["options"]],
-           "recommendation": spec.get("recommendation"),
-           "no_recommendation": spec.get("no_recommendation", ""),
+           "recommendation": rec,
+           "no_recommendation": "" if rec is not None else spec.get("no_recommendation", ""),
            "mention_owner": bool(spec.get("mention_owner")),
            "on_answer": spec["on_answer"],
            "asked_by": os.environ.get("KARAKOS_SHARD") or os.environ.get("KARAKOS_AGENT", ""),
-           "message_id": None, "answer": None, "wake": "pending"}
+           "message_id": None, "answer": None, "wake": "pending",
+           "note": None, "action_result": None}
     if spec.get("kind") == "edit-grant":
         ask["kind"], ask["grant"] = "edit-grant", spec["grant"]
-    body = {"embeds": [build_embed(ask)], "components": components(ask)}
+    ask["embed"] = _open_embed(ask)
+    body = {"embeds": [ask["embed"]], "components": components(ask)}
     owner = sorted(owner_ids())
     if ask["mention_owner"] and owner:
         body["content"] = " ".join(f"<@{o}>" for o in owner)
@@ -368,13 +467,24 @@ def cmd_post(spec_file):
     if status != 200 or "id" not in data:
         raise AskError(f"Discord refused the post ({status})")
     ask["message_id"] = data["id"]
-    for e in NUMBER_EMOJI[:len(ask["options"])]:
-        discord("PUT", f"/channels/{cid}/messages/{data['id']}/reactions/{urllib.parse.quote(e)}/@me")
-        time.sleep(0.3)
+    if _has_reactions(ask):
+        for e in NUMBER_EMOJI[:len(ask["options"])]:
+            discord("PUT", f"/channels/{cid}/messages/{data['id']}/reactions/{urllib.parse.quote(e)}/@me")
+            time.sleep(0.3)
     with locked(ask_id):
         save(ask)
     log("post", id=ask_id)
-    return ask_id
+    return ask
+
+
+def cmd_post(spec_file):
+    try:
+        spec = json.loads(Path(spec_file).read_text())
+    except ValueError as e:
+        raise SpecError(f"spec is not JSON: {e}")
+    except OSError as e:
+        raise AskError(f"cannot read spec {spec_file}: {e}")
+    return post(spec)["id"]
 
 
 def cmd_answer(ask_id, index, user_id):
@@ -385,12 +495,13 @@ def cmd_answer(ask_id, index, user_id):
         ask = load(ask_id)
         if ask["status"] == "answered":
             return "already"
-        if ask["status"] != "open" or time.time() > ask["expires"]:
+        if ask["status"] != "pending" or time.time() > ask["expires_at"]:
             return "closed"
         if not (0 <= index < len(ask["options"])):
             return "ignored"
         ask["status"], ask["answer"] = "answered", {
             "index": index, "label": ask["options"][index]["label"], "by": str(user_id)}
+        ask["answered_at"] = time.time()
         save(ask)                      # state first: a failed wake must not allow a second answer
     log("answered", id=ask_id, index=index)
     finish_answer(ask_id)
@@ -414,9 +525,11 @@ def finish_answer(ask_id):
 
 
 def close(ask_id, status, note):
+    if status not in CLOSE_STATUSES:
+        raise AskError(f"cannot close an ask as {status}")
     with locked(ask_id):
         ask = load(ask_id)
-        if ask["status"] != "open":
+        if ask["status"] != "pending":
             raise AskError(f"ask is already {ask['status']}")
         ask["status"], ask["note"] = status, note
         save(ask)
@@ -425,13 +538,13 @@ def close(ask_id, status, note):
 
 
 def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = None) -> None:
-    """Poll in a loop: fast while an ask is open or a wake needs a retry, idle otherwise.
+    """Poll in a loop: fast while an ask is pending or a wake needs a retry, idle otherwise.
     `max_loops` (None = forever) exists so tests can stop the loop."""
     loops = 0
     while max_loops is None or loops < max_loops:
         loops += 1
         try:
-            busy = any(a["status"] == "open" or
+            busy = any(a["status"] == "pending" or
                        (a["status"] == "answered" and a.get("wake") == "wake_failed")
                        for a in all_asks())
             if busy:
@@ -444,18 +557,21 @@ def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = Non
             time.sleep(idle)
 
 
-def cmd_poll():
-    now, checked = time.time(), 0
+def poll():
+    """One pass: retry failed wakes, expire overdue asks, read owner reactions.
+    Returns {"expired": asks this pass expired, "pending": asks still pending after it}."""
+    now, checked, expired = time.time(), 0, 0
     for ask in all_asks():
         if ask["status"] == "answered" and ask.get("wake") == "wake_failed":
             finish_answer(ask["id"])            # retry a wake that failed earlier
             continue
-        if ask["status"] != "open":
+        if ask["status"] != "pending":
             continue
-        if now > ask["expires"]:
+        if now > ask["expires_at"]:
             close(ask["id"], "expired", "No answer before the ask expired.")
+            expired += 1
             continue
-        if checked >= POLL_MAX_PER_RUN or not ask.get("message_id"):
+        if checked >= POLL_MAX_PER_RUN or not ask.get("message_id") or not _has_reactions(ask):
             continue
         checked += 1
         for i, e in enumerate(NUMBER_EMOJI[:len(ask["options"])]):
@@ -466,6 +582,18 @@ def cmd_poll():
             hit = next((u["id"] for u in users if str(u.get("id")) in owner_ids()), None)
             if hit and cmd_answer(ask["id"], i, hit) == "answered":
                 break
+    return {"expired": expired, "pending": sum(1 for a in all_asks() if a["status"] == "pending")}
+
+
+def cmd_poll():
+    poll()
+
+
+def _list_line(a, every):
+    age = int((time.time() - a["created_at"]) // 3600)
+    labels = " | ".join(o["label"] for o in a["options"])
+    status = f"{a['status']:9}  " if every else ""
+    return f"{a['id']}  {status}#{a.get('channel_name') or ''}  {age}h  {a['title']}  [{labels}]"
 
 
 # A note is prose, and prose never goes in argv: it comes from a file, or stdin for `-`.
@@ -491,7 +619,8 @@ def main(argv=None):
     w.add_argument("--idle", type=float, default=15.0)
     p = sub.add_parser("answer")
     p.add_argument("id"), p.add_argument("index", type=int), p.add_argument("user")
-    sub.add_parser("list")
+    p = sub.add_parser("list")
+    p.add_argument("--all", action="store_true")
     for name in ("cancel", "resolve"):
         p = sub.add_parser(name)
         p.add_argument("id")
@@ -510,15 +639,19 @@ def main(argv=None):
             print(cmd_answer(a.id, a.index, a.user))
         elif a.cmd == "list":
             for k in all_asks():
-                print(f"{k['id']}  {k['status']:9}  {k['title']}")
+                if a.all or k["status"] == "pending":
+                    print(_list_line(k, a.all))
         elif a.cmd == "cancel":
             note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
-            close(a.id, "cancelled", note or "Cancelled.")
+            close(a.id, "cancelled", note)
         elif a.cmd == "resolve":
             note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
             if not note:
                 raise AskError("resolve needs a note")
             close(a.id, "resolved", note)
+    except SpecError as e:
+        print(f"ask: {e}", file=sys.stderr)
+        return 2
     except AskError as e:
         print(f"ask: {e}", file=sys.stderr)
         return 1
