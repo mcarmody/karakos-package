@@ -1109,3 +1109,77 @@ def test_on_posting_runs_before_the_post_and_may_raise(ask, tmp_path):
     assert ask.calls == []
     a = ask.post(spec())
     assert a["stamp"] == a["id"] and ask.load(a["id"])["stamp"] == a["id"]
+
+
+# ---- actions: option and on_answer commands, run-time allowlist, text answers ----------------
+
+ALLOW_CARD_HOOK = {"allowed_commands": ["bin/example-card-hook.py"]}
+
+
+def _command_calls(ask, monkeypatch, rc=0):
+    """Record every subprocess.run call; each returns rc with empty output."""
+    ran = []
+
+    def fake(argv, **kw):
+        ran.append({"argv": list(argv), "kw": kw})
+        return ask.subprocess.CompletedProcess(argv, rc, "", "")
+    monkeypatch.setattr(ask.subprocess, "run", fake)
+    return ran
+
+
+def test_run_time_allowlist_recheck(ask, tmp_path, monkeypatch):
+    ran = _command_calls(ask, monkeypatch)
+    a = {"id": "ask-1", "title": "t", "options": [{"label": "A", "action": None}],
+         "on_answer": {"type": "command", "argv": ["/bin/echo", "hi"]}}
+    res = ask.run_action(a, 0, "x")
+    assert "not allowlisted" in res["error"] and res["exit"] is None
+    assert ran == []
+
+
+def test_placeholder_substitution_and_option_override(ask, tmp_path, monkeypatch):
+    _merge_asks_config(tmp_path, **ALLOW_CARD_HOOK)
+    aid = post(ask, tmp_path, options=[
+        {"label": "Approve it", "action": ["bin/example-card-hook.py", "approve", "{label}-{index}"]},
+        {"label": "Deny"}], recommendation=0)
+    ran = _command_calls(ask, monkeypatch, rc=3)
+    assert ask.cmd_answer(aid, 0, "1001") == "answered"
+    assert len(ran) == 1
+    assert ran[0]["argv"] == [str(ask.ROOT / "bin" / "example-card-hook.py"), "approve", "Approve it-0"]
+    assert "shell" not in ran[0]["kw"] and ran[0]["kw"]["cwd"] == str(ask.ROOT)
+    assert ask.wakes == []                                   # the option's command replaces on_answer
+    saved = ask.load(aid)
+    assert saved["action_result"]["exit"] == 3 and saved["wake"] == "sent"
+
+
+def test_a_button_press_on_a_card_runs_the_answer_action_with_its_index(ask, tmp_path, monkeypatch):
+    _merge_asks_config(tmp_path, kinds=CARD_KIND, **ALLOW_CARD_HOOK)
+    options = [{"label": lab, "action": ["bin/example-card-hook.py", "answer", "hc-abc123", "--index", "{index}"]}
+               for lab in ("Do it", "Later", "No")]
+    aid = post(ask, tmp_path, kind="card", options=options, recommendation=None, no_recommendation="card")
+    ran = _command_calls(ask, monkeypatch)
+    assert ask.cmd_answer(aid, 2, "1001") == "answered"
+    assert [c["argv"][1:] for c in ran] == [["answer", "hc-abc123", "--index", "2"]]
+    assert ran[0]["argv"][0] == str(ask.ROOT / "bin" / "example-card-hook.py")
+
+
+def test_a_failed_command_is_not_rerun_by_poll(ask, tmp_path, monkeypatch):
+    _merge_asks_config(tmp_path, **ALLOW_CARD_HOOK)
+    aid = post(ask, tmp_path, options=[
+        {"label": "Approve it", "action": ["bin/example-card-hook.py", "approve"]}, {"label": "Deny"}],
+        recommendation=0)
+    ran = _command_calls(ask, monkeypatch, rc=1)
+    ask.cmd_answer(aid, 0, "1001")
+    ask.cmd_poll()
+    ask.cmd_poll()
+    assert len(ran) == 1
+    saved = ask.load(aid)
+    assert saved["action_result"]["exit"] == 1 and saved["wake"] == "sent"
+
+
+def test_an_answer_with_no_on_answer_and_no_action_stores_a_null_result(ask, tmp_path, monkeypatch):
+    ran = _command_calls(ask, monkeypatch)
+    bare = {k: v for k, v in spec().items() if k != "on_answer"}
+    aid = ask.post({**bare, "poll_only": True})["id"]
+    assert ask.cmd_answer(aid, 1, "1001") == "answered"
+    assert ask.load(aid)["action_result"] == {"type": None, "exit": None}
+    assert ask.load(aid)["wake"] == "sent" and ran == []

@@ -56,6 +56,7 @@ BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x95A5A6
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                 "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 UI_MODES = ("buttons", "reactions", "both")
+WAKE_TYPES = ("buzz", "poke")
 # The emoji an option may use instead of its number: its field name and its reaction.
 OPTION_EMOJIS = ("✅", "🚫")
 URL_OPTION = re.compile(r"https://\S+")
@@ -764,15 +765,15 @@ def edit_open(ask):
 
 # ---- wake ------------------------------------------------------------------------
 
-def wake(ask):
-    """Run on_answer. Returns True when the wake was delivered."""
-    route, msg = ask.get("on_answer"), f"ask {ask['id']} answered: {ask['answer']['label']}"
+def wake(ask, route=None, text=None):
+    """Deliver an answer to a buzz or poke route: hive buzz first, poke.sh when the buzz is refused.
+    `route` defaults to on_answer. `text` is a text answer's words; it replaces the option label.
+    Returns True when the wake was delivered."""
+    route = route if route is not None else ask.get("on_answer")
     if not route:
-        return True                     # poll-only and action-only asks have no wake route
-    if route["type"] == "command":
-        # Command routes are stored and allowlisted; running them is not built yet.
-        log("command-route-not-run", id=ask["id"])
         return True
+    label = ask["answer"]["label"] if text is None else text
+    msg = f"ask {ask['id']} answered: {label}"
     if route["type"] == "buzz":
         sender = ask.get("asked_by") or ""
         url = os.environ.get("AGENT_SERVER_URL") or \
@@ -794,6 +795,87 @@ def wake(ask):
                         "--reply-channel", str(ask.get("channel_name") or "general"), msg],
                        capture_output=True, text=True, timeout=60)
     return r.returncode == 0
+
+
+# ---- actions ---------------------------------------------------------------------
+
+def _option_at(ask, index):
+    opts = ask.get("options") or []
+    return opts[index] if index is not None and 0 <= index < len(opts) else None
+
+
+def _text_route():
+    """config text_answer_route when it is a usable buzz or poke route, else None."""
+    r = ask_config.load()["text_answer_route"]
+    if not isinstance(r, dict):
+        return None
+    if r.get("type") == "buzz" and isinstance(r.get("shard"), str) and r["shard"]:
+        return r
+    if r.get("type") == "poke" and isinstance(r.get("agent"), str) and r["agent"]:
+        return r
+    return None
+
+
+def _run_command(ask, index, action):
+    """Run a command action. {label} and {index} are substituted (a text answer: "" and -1).
+    The allowlist is checked again now: the state file may have been edited since the post."""
+    opt = _option_at(ask, index)
+    label = opt["label"] if opt is not None else ""
+    idx = -1 if index is None else index
+    argv = [a.replace("{label}", label).replace("{index}", str(idx)) for a in (_argv_of(action) or [])]
+    allowed = ask_config.load()["allowed_commands"]
+    if not argv or not _allowed_command(argv[0], allowed):
+        return {"type": "command", "exit": None,
+                "error": f"{argv[0] if argv else '(empty argv)'!r} is not allowlisted; nothing ran"}
+    try:
+        r = subprocess.run([str(ROOT / argv[0]), *argv[1:]], capture_output=True, text=True,
+                           timeout=120, cwd=str(ROOT))
+    except (OSError, subprocess.SubprocessError) as e:     # never retried
+        return {"type": "command", "exit": None, "error": f"{type(e).__name__}: {e}"}
+    return {"type": "command", "exit": r.returncode, "out": r.stdout, "err": r.stderr}
+
+
+def _wake_route(ask, route, index, text, text_route):
+    """Deliver through a buzz or poke route: the deliver hook when it returns a dict, else wake()."""
+    rtype = route.get("type")
+    if rtype not in ("buzz", "poke"):
+        return {"type": None, "exit": None, "error": f"{rtype!r} is not a wake route"}
+    try:
+        hooked = ask_config.call("deliver", ask, route, index, text)
+    except Exception as e:  # the hook is install code: a raise is a failed wake, retried by poll
+        log("deliver-error", id=ask["id"], error=f"{type(e).__name__}: {e}")
+        return {"type": rtype, "exit": None, "error": f"deliver hook raised: {type(e).__name__}"}
+    if isinstance(hooked, dict):
+        return hooked
+    try:
+        ok = wake(ask, route, text) if (text_route or text is not None) else wake(ask)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"type": rtype, "exit": None, "error": f"{type(e).__name__}: {e}"}
+    if ok:
+        return {"type": rtype, "exit": 0, "out": "", "err": ""}
+    return {"type": rtype, "exit": None, "error": "wake not delivered"}
+
+
+def run_action(ask, index, text):
+    """Run what an answer triggers and return its result, stored as ask["action_result"].
+
+    The action is the chosen option's command, else on_answer. A text answer (index None) uses
+    on_answer only. A command on_answer never runs for a text answer: it goes to config
+    text_answer_route, or nothing runs when none is configured."""
+    opt = _option_at(ask, index)
+    route = opt.get("action") if opt is not None else None
+    if route is None:
+        route = ask.get("on_answer")
+    if not route:
+        return {"type": None, "exit": None}
+    text_route = False
+    if route.get("type") == "command":
+        if index is not None:
+            return _run_command(ask, index, route)
+        route, text_route = _text_route(), True
+        if route is None:
+            return {"type": None, "exit": None}
+    return _wake_route(ask, route, index, text, text_route)
 
 
 # ---- commands --------------------------------------------------------------------
@@ -919,20 +1001,32 @@ def cmd_answer(ask_id, index, user_id):
     return "answered"
 
 
+def _wake_status(result):
+    """Only a buzz or poke wake can fail and be retried; a command runs once, whatever it returned."""
+    return "wake_failed" if result.get("type") in WAKE_TYPES and result.get("exit") != 0 else "sent"
+
+
+def _wake_retry_due(a):
+    """A failed buzz or poke wake is retried. An ask failed before action_result existed has none,
+    so its on_answer route decides."""
+    if a["status"] != "answered" or a.get("wake") != "wake_failed":
+        return False
+    result = a.get("action_result")
+    rtype = result.get("type") if result else (a.get("on_answer") or {}).get("type")
+    return rtype in WAKE_TYPES
+
+
 def finish_answer(ask_id):
     with locked(ask_id):
         ask = load(ask_id)
         if ask["status"] != "answered" or ask.get("wake") == "sent":
             return
-        ok = False
-        try:
-            ok = wake(ask)
-        except (OSError, subprocess.SubprocessError):
-            ok = False
-        ask["wake"] = "sent" if ok else "wake_failed"
-        save(ask)
+        result = run_action(ask, ask["answer"]["index"], ask["answer"].get("text"))
+        ask["action_result"] = result
+        ask["wake"] = _wake_status(result)
+        save(ask)                      # the result is stored before the embed edit
     render(ask)
-    log("wake", id=ask_id, ok=ok)
+    log("wake", id=ask_id, ok=ask["wake"] == "sent")
 
 
 def close(ask_id, status, note):
@@ -955,9 +1049,7 @@ def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = Non
     while max_loops is None or loops < max_loops:
         loops += 1
         try:
-            busy = any(a["status"] == "pending" or
-                       (a["status"] == "answered" and a.get("wake") == "wake_failed")
-                       for a in all_asks())
+            busy = any(a["status"] == "pending" or _wake_retry_due(a) for a in all_asks())
             if busy:
                 cmd_poll()
                 time.sleep(fast)
@@ -973,8 +1065,8 @@ def poll():
     Returns {"expired": asks this pass expired, "pending": asks still pending after it}."""
     now, checked, expired = time.time(), 0, 0
     for ask in all_asks():
-        if ask["status"] == "answered" and ask.get("wake") == "wake_failed":
-            finish_answer(ask["id"])            # retry a wake that failed earlier
+        if _wake_retry_due(ask):
+            finish_answer(ask["id"])            # retry a buzz or poke wake that failed earlier
             continue
         if ask["status"] != "pending":
             continue
