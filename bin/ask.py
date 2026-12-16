@@ -55,6 +55,9 @@ BLUE, GREEN, GREY = 0x5865F2, 0x57F287, 0x95A5A6
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                 "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 UI_MODES = ("buttons", "reactions", "both")
+# The emoji an option may use instead of its number: its field name and its reaction.
+OPTION_EMOJIS = ("✅", "🚫")
+URL_OPTION = re.compile(r"https://\S+")
 # Statuses an ask can close with. `answered` is set by cmd_answer, not by close().
 CLOSE_STATUSES = ("cancelled", "resolved", "expired", "dismissed")
 
@@ -238,38 +241,142 @@ def all_asks():
 
 # ---- spec ------------------------------------------------------------------------
 
+def _as_option(o):
+    """An option as a dict. A bare string is a label and nothing else."""
+    return {"label": o} if isinstance(o, str) else o
+
+
+def _every_option_acts(spec):
+    opts = spec.get("options")
+    return isinstance(opts, list) and bool(opts) and \
+        all(isinstance(o, dict) and o.get("action") is not None for o in opts)
+
+
+def _answer_optional(spec):
+    """True when the spec needs no on_answer: it is poll_only, or every option carries an action."""
+    return spec.get("poll_only") is True or _every_option_acts(spec)
+
+
+def require_answer_route(spec):
+    """The CLI gate: an ask must say where its answer goes. Refused when it has no on_answer,
+    is not poll_only, does not give an action on every option, and the caller has no
+    default route (KARAKOS_AGENT). The post() API does not run this gate."""
+    if not isinstance(spec, dict):
+        return                       # validate() refuses a non-object with its own message
+    if spec.get("on_answer") or _answer_optional(spec) or default_route():
+        return
+    raise SpecError("ask has no answer route: give on_answer, poll_only, or an action on every option")
+
+
+def _argv_of(action):
+    """The argv of a command: a bare list, or {"type": "command", "argv": [...]}. None for neither."""
+    if isinstance(action, dict) and action.get("type") == "command":
+        action = action.get("argv")
+    return action if isinstance(action, list) else None
+
+
+def _allowed_command(argv0, allowed):
+    """True when argv0 is a relative path that, normalised, equals an allowed entry (both relative to the workspace root)."""
+    if not argv0 or os.path.isabs(argv0):
+        return False
+    want = os.path.normpath(argv0)
+    if want.split(os.sep)[0] == "..":
+        return False
+    return any(isinstance(a, str) and a and not os.path.isabs(a) and os.path.normpath(a) == want
+               for a in allowed)
+
+
+def _command_gap(action, where):
+    """Why a command may not run, as one gap for the spec error, or None when it is allowed."""
+    argv = _argv_of(action)
+    if argv is None:
+        return f"{where} must be a command"
+    if not argv or not all(isinstance(x, str) and x for x in argv):
+        return f"{where} must be a non-empty argv of strings"
+    allowed = ask_config.load()["allowed_commands"]
+    if _allowed_command(argv[0], allowed):
+        return None
+    return (f"{where}: argv[0] {argv[0]!r} is not in allowed_commands "
+            f"{allowed or '(none configured: no command is accepted)'}")
+
+
+def _option_gaps(n, o, emojis):
+    """The gaps in option number n (1-based). `emojis` collects the emoji already used by this ask."""
+    if not isinstance(o, dict):
+        return [f"option {n} label"]
+    gaps = []
+    if not isinstance(o.get("label"), str) or not o["label"].strip():
+        gaps.append(f"option {n} label")
+    emoji = o.get("emoji")
+    if emoji is not None:
+        if emoji not in OPTION_EMOJIS:
+            gaps.append(f"option {n} emoji must be one of {' '.join(OPTION_EMOJIS)}")
+        elif emoji in emojis:
+            gaps.append(f"option {n} emoji {emoji} is already used by another option")
+        else:
+            emojis.add(emoji)
+    if o.get("url") is not None:
+        if not isinstance(o["url"], str) or not URL_OPTION.fullmatch(o["url"]):
+            gaps.append(f"option {n} url must start https:// with no spaces")
+        if o.get("action") is not None:
+            gaps.append(f"option {n} url takes no action")
+    elif o.get("action") is not None:
+        g = _command_gap(o["action"], f"option {n} action")
+        if g:
+            gaps.append(g)
+    return gaps
+
+
 def validate(spec):
+    """Refuse a spec that is not an ask. channel and title are immediate errors; every other
+    gap is collected, so one SpecError names them all."""
     if not isinstance(spec, dict):
         raise SpecError("spec must be an object")
-    for k in ("channel", "title", "problem"):
+    for k in ("channel", "title"):
         if not isinstance(spec.get(k), str) or not spec[k].strip():
             raise SpecError(f"missing {k}")
+    gaps = []
+    if not isinstance(spec.get("problem"), str) or not spec["problem"].strip():
+        gaps.append("problem")
     opts = spec.get("options")
     if not isinstance(opts, list) or not (MIN_OPTIONS <= len(opts) <= MAX_OPTIONS):
-        raise SpecError(f"options must be a list of {MIN_OPTIONS}-{MAX_OPTIONS}")
-    for o in opts:
-        if not isinstance(o, dict) or not isinstance(o.get("label"), str) or not o["label"].strip():
-            raise SpecError("every option needs a label")
+        gaps.append(f"options ({MIN_OPTIONS}-{MAX_OPTIONS} entries)")
+        opts = opts if isinstance(opts, list) else []
+    emojis = set()
+    for n, o in enumerate(opts, 1):
+        gaps += _option_gaps(n, _as_option(o), emojis)
     rec = spec.get("recommendation")
     if rec is None:
         if not str(spec.get("no_recommendation") or "").strip():
-            raise SpecError("recommendation is null: give no_recommendation as the reason")
+            gaps.append("no_recommendation (the reason, when recommendation is null)")
     elif isinstance(rec, bool) or not isinstance(rec, int) or not (0 <= rec < len(opts)):
-        raise SpecError("recommendation must be an index into options")
+        gaps.append("recommendation (an index into options)")
+    if spec.get("footer") is not None and not isinstance(spec["footer"], str):
+        gaps.append("footer must be text")
     route = spec.get("on_answer")
-    if not isinstance(route, dict):
-        raise SpecError("missing on_answer")
-    if route.get("type") == "buzz" and route.get("shard"):
+    if route is None:
+        if not _answer_optional(spec):
+            gaps.append("on_answer")
+    elif not isinstance(route, dict):
+        gaps.append("on_answer")
+    elif route.get("type") == "buzz" and route.get("shard"):
         pass
     elif route.get("type") == "poke" and route.get("agent"):
         pass
+    elif route.get("type") == "command":
+        g = _command_gap(route, "on_answer")
+        if g:
+            gaps.append(g)
     else:
-        raise SpecError('on_answer must be {"type":"buzz","shard":S} or {"type":"poke","agent":A}')
-    if spec.get("kind") == "edit-grant":
-        _validate_grant(spec)
+        gaps.append('on_answer must be {"type":"buzz","shard":S}, {"type":"poke","agent":A} '
+                    'or {"type":"command","argv":[...]}')
     exp = spec.get("expires_s", DEFAULT_EXPIRES_S)
     if isinstance(exp, bool) or not isinstance(exp, (int, float)) or exp <= 0:
-        raise SpecError("expires_s must be a positive number")
+        gaps.append("expires_s must be a positive number")
+    if gaps:
+        raise SpecError("ask spec rejected, missing/invalid: " + "; ".join(gaps))
+    if spec.get("kind") == "edit-grant":
+        _validate_grant(spec)
 
 
 def _validate_grant(spec):
@@ -305,12 +412,24 @@ def _has_reactions(ask):
     return (ask.get("ui") or "both") in ("reactions", "both")
 
 
+def _emoji(ask, i):
+    """Option i's emoji: the one the option gave, else its number."""
+    chosen = ask["options"][i].get("emoji")
+    if chosen:
+        return chosen
+    return NUMBER_EMOJI[i] if i < len(NUMBER_EMOJI) else f"{i + 1}."
+
+
+def _reactable(ask):
+    """The indexes of the options that get a reaction: every option but the link buttons."""
+    return [i for i, o in enumerate(ask["options"]) if not o.get("url")]
+
+
 def _open_embed(ask):
     """The embed of a pending ask: one field per option, the recommendation marked."""
     fields = []
     for i, o in enumerate(ask["options"]):
-        emoji = NUMBER_EMOJI[i] if i < len(NUMBER_EMOJI) else f"{i + 1}."
-        name = f"{emoji} {o['label']}" + (" (recommended)" if ask.get("recommendation") == i else "")
+        name = f"{_emoji(ask, i)} {o['label']}" + (" (recommended)" if ask.get("recommendation") == i else "")
         fields.append({"name": name, "value": o.get("rationale") or "​"})
     if ask.get("recommendation") is None and ask.get("no_recommendation"):
         fields.append({"name": "No recommendation", "value": ask["no_recommendation"]})
@@ -357,12 +476,21 @@ def build_embed(ask):
     return _state_embed(ask, *_closed(ask))
 
 
+def _button(ask, prefix, i, o):
+    """A link button for a url option (style 5, never an answer), else an answer button:
+    primary for the recommended option, secondary for the rest, numbered."""
+    if o.get("url"):
+        return {"type": 2, "style": 5, "label": o["label"][:80], "url": o["url"]}
+    style = 1 if ask.get("recommendation") == i else 2
+    return {"type": 2, "style": style, "label": f"{i + 1}. {o['label']}"[:80],
+            "custom_id": f"{prefix}:{ask['id']}:{i}"}
+
+
 def components(ask):
     if ask["status"] != "pending" or not _has_buttons(ask):
         return []
     prefix = ask_config.load()["custom_id_prefix"]
-    btns = [{"type": 2, "style": 1, "label": o["label"][:80],
-             "custom_id": f"{prefix}:{ask['id']}:{i}"} for i, o in enumerate(ask["options"])]
+    btns = [_button(ask, prefix, i, o) for i, o in enumerate(ask["options"])]
     return [{"type": 1, "components": btns[i:i + 5]} for i in range(0, len(btns), 5)]
 
 
@@ -487,7 +615,13 @@ def edit_open(ask):
 
 def wake(ask):
     """Run on_answer. Returns True when the wake was delivered."""
-    route, msg = ask["on_answer"], f"ask {ask['id']} answered: {ask['answer']['label']}"
+    route, msg = ask.get("on_answer"), f"ask {ask['id']} answered: {ask['answer']['label']}"
+    if not route:
+        return True                     # poll-only and action-only asks have no wake route
+    if route["type"] == "command":
+        # Command routes are stored and allowlisted; running them is not built yet.
+        log("command-route-not-run", id=ask["id"])
+        return True
     if route["type"] == "buzz":
         sender = ask.get("asked_by") or ""
         url = os.environ.get("AGENT_SERVER_URL") or \
@@ -513,6 +647,19 @@ def wake(ask):
 
 # ---- commands --------------------------------------------------------------------
 
+def _stored_option(o, ask_id):
+    """An option as stored: label and rationale, plus each optional field that was given.
+    A url's `{ask_id}` is filled in now the id exists; an action is kept as a command."""
+    out = {"label": o["label"], "rationale": o.get("rationale", "")}
+    if o.get("emoji") is not None:
+        out["emoji"] = o["emoji"]
+    if o.get("url") is not None:
+        out["url"] = o["url"].replace("{ask_id}", ask_id)
+    if o.get("action") is not None:
+        out["action"] = {"type": "command", "argv": _argv_of(o["action"])}
+    return out
+
+
 def post(spec):
     """Validate, post and store an ask. Returns the stored ask; its `id` is the handle."""
     spec = dict(spec)
@@ -532,11 +679,13 @@ def post(spec):
            "channel_id": cid, "channel_name": (str(spec["channel"]).lstrip("#") if not str(spec["channel"]).isdigit()
                             else channel_name_for(cid)),
            "title": spec["title"], "problem": spec["problem"],
-           "options": [{"label": o["label"], "rationale": o.get("rationale", "")} for o in spec["options"]],
+           "options": [_stored_option(_as_option(o), ask_id) for o in spec["options"]],
            "recommendation": rec,
            "no_recommendation": "" if rec is not None else spec.get("no_recommendation", ""),
+           "footer": spec.get("footer") or "",
+           "poll_only": spec.get("poll_only") is True,
            "mention_owner": bool(spec.get("mention_owner")),
-           "on_answer": spec["on_answer"],
+           "on_answer": spec.get("on_answer"),
            "asked_by": os.environ.get("KARAKOS_SHARD") or os.environ.get("KARAKOS_AGENT", ""),
            "message_id": None, "answer": None, "wake": "pending",
            "note": None, "action_result": None}
@@ -553,8 +702,9 @@ def post(spec):
         raise AskError(f"Discord refused the post ({status})")
     ask["message_id"] = data["id"]
     if _has_reactions(ask):
-        for e in NUMBER_EMOJI[:len(ask["options"])]:
-            discord("PUT", f"/channels/{cid}/messages/{data['id']}/reactions/{urllib.parse.quote(e)}/@me")
+        for i in _reactable(ask):
+            discord("PUT", f"/channels/{cid}/messages/{data['id']}/reactions/"
+                           f"{urllib.parse.quote(_emoji(ask, i))}/@me")
             time.sleep(0.3)
     with locked(ask_id):
         save(ask)
@@ -571,8 +721,15 @@ def read_spec(spec_file):
         raise AskError(f"cannot read spec {spec_file}: {e}")
 
 
+def _post_file(spec_file):
+    """The CLI post: read the spec, pass the answer-route gate, then post it."""
+    spec = read_spec(spec_file)
+    require_answer_route(spec)
+    return post(spec)
+
+
 def cmd_post(spec_file):
-    return post(read_spec(spec_file))["id"]
+    return _post_file(spec_file)["id"]
 
 
 def cmd_answer(ask_id, index, user_id):
@@ -587,6 +744,8 @@ def cmd_answer(ask_id, index, user_id):
             return "closed"
         if not (0 <= index < len(ask["options"])):
             return "ignored"
+        if ask["options"][index].get("url"):
+            return "ignored"            # a link button is not an answer
         ask["status"], ask["answer"] = "answered", {
             "index": index, "label": ask["options"][index]["label"], "by": str(user_id)}
         ask["answered_at"] = time.time()
@@ -662,9 +821,10 @@ def poll():
         if checked >= POLL_MAX_PER_RUN or not ask.get("message_id") or not _has_reactions(ask):
             continue
         checked += 1
-        for i, e in enumerate(NUMBER_EMOJI[:len(ask["options"])]):
+        for i in _reactable(ask):
             status, users = discord("GET", f"/channels/{ask['channel_id']}/messages/"
-                                    f"{ask['message_id']}/reactions/{urllib.parse.quote(e)}?limit=25")
+                                    f"{ask['message_id']}/reactions/"
+                                    f"{urllib.parse.quote(_emoji(ask, i))}?limit=25")
             if status != 200 or not isinstance(users, list):
                 continue
             hit = next((u["id"] for u in users if str(u.get("id")) in owner_ids()), None)
@@ -718,7 +878,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "post":
-            ask = post(read_spec(a.spec))
+            ask = _post_file(a.spec)
             print(ask["id"])
             url = discord_url(ask)
             if url:
