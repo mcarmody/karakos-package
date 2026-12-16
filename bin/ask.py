@@ -1063,9 +1063,11 @@ def cmd_answer(ask_id, index, user_id, via="button", interaction_id=None, device
                 return _signed_refused(f"no verify_answer hook for via {via}")
             try:
                 verify(via, ask, index, user_id, signed, now)
-            except AnswerRefused as e:
-                return _signed_refused(str(e))
             except Exception as e:      # the hook is install code: any failure refuses, fail closed
+                # A hooks file loads this module under its own name, so its AnswerRefused is not
+                # the class above: a refusal is matched by name too, and keeps its reason.
+                if isinstance(e, AnswerRefused) or type(e).__name__ == "AnswerRefused":
+                    return _signed_refused(str(e))
                 log("verify-error", id=ask_id, error=f"{type(e).__name__}: {e}")
                 return _signed_refused(f"verify_answer raised {type(e).__name__}")
         answer = {"index": index, "label": ask["options"][index]["label"],

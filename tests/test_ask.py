@@ -1397,3 +1397,17 @@ def test_display_name_hook_credits_the_answer(ask, tmp_path, hooks):
     assert ans["by"] == "alice" and ans["by_id"] == "1001"
     patch = [c for c in ask.calls if c[0] == "PATCH"][-1]
     assert "A by alice" in patch[2]["embeds"][0]["fields"][-1]["value"]
+
+
+def test_refusal_from_a_hooks_own_class_keeps_its_reason(ask, tmp_path, hooks, capsys):
+    class AnswerRefused(Exception):     # a hooks file's own copy of the class, not ask.AnswerRefused
+        pass
+
+    def verify(*args):
+        raise AnswerRefused("bad signature")
+    hooks["verify_answer"] = verify
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed()) == "ignored"
+    assert "ask: signed answer refused: bad signature" in capsys.readouterr().err
+    assert ask.load(a["id"])["status"] == "pending"
