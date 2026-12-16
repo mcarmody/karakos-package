@@ -434,6 +434,98 @@ def test_cancel_note_file(ask, tmp_path):
     assert a["status"] == "cancelled" and a["note"] == "no longer needed"
 
 
+# ---- cancel and resolve ----------------------------------------------------------
+
+def test_cancel_withdraws_pending_and_poll_skips_it(ask, tmp_path):
+    a = post(ask, tmp_path)
+    assert ask.main(["cancel", a, "--note", "alice withdrew it"]) == 0
+    j = ask.load(a)
+    assert j["status"] == "cancelled" and j["note"] == "alice withdrew it" and "cancelled_at" in j
+    patch = [c for c in ask.calls if c[0] == "PATCH"][-1]
+    assert patch[2]["embeds"][0]["color"] == ask.GREY
+    ask.reactions = {0: ["1002"]}           # a late answer must not run anything
+    assert ask.poll() == {"answered": 0, "expired": 0, "errors": 0, "pending": 0}
+    assert ask.cmd_answer(a, 0, "1001") == "closed"
+    assert ask.wakes == []
+
+
+def test_resolve_closes_pending_green_without_answer_key(ask, tmp_path):
+    a = post(ask, tmp_path)
+    assert ask.main(["resolve", a, "--note", "alice chose 4:45 PM; booked"]) == 0
+    j = ask.load(a)
+    assert j["status"] == "resolved" and j["note"] == "alice chose 4:45 PM; booked"
+    assert "answer" not in j and "resolved_at" in j
+    emb = [c for c in ask.calls if c[0] == "PATCH"][-1][2]["embeds"][0]
+    assert emb["color"] == ask.GREEN
+    assert ("Resolved", "alice chose 4:45 PM; booked") in [(f["name"], f["value"]) for f in emb["fields"]]
+    assert emb["footer"]["text"].startswith("Resolved ·")
+    assert [x["id"] for x in ask.all_asks() if x["status"] == "pending"] == []
+
+
+def test_resolve_rejects_empty_note_and_non_pending(ask, tmp_path, capsys):
+    a = post(ask, tmp_path)
+    for blank in ("", "   "):
+        assert ask.main(["resolve", a, "--note", blank]) == 1
+    assert "ask: --note-file is empty; resolve needs a note" in capsys.readouterr().err
+    assert ask.load(a)["status"] == "pending"
+    assert ask.main(["resolve", a, "--note", "done"]) == 0
+    capsys.readouterr()
+    assert ask.main(["resolve", a, "--note", "again"]) == 1
+    assert f"ask: {a} is resolved, not pending" in capsys.readouterr().err
+    assert ask.main(["resolve", "ask-nope", "--note", "x"]) == 1
+    assert "ask: no such ask: ask-nope" in capsys.readouterr().err
+
+
+def test_cli_resolve_and_cancel_print_the_id_and_outcome(ask, tmp_path, capsys):
+    a = post(ask, tmp_path)
+    assert ask.main(["resolve", a, "--note", "x"]) == 0
+    assert capsys.readouterr().out.strip() == f"{a} resolved"
+    b = post(ask, tmp_path)
+    assert ask.main(["cancel", b]) == 0      # a bare cancel still works, with no note
+    assert capsys.readouterr().out.strip() == f"{b} cancelled"
+    assert ask.load(b)["note"] == ""
+
+
+def test_resolve_runs_no_option_action_and_no_wake(ask, tmp_path, monkeypatch):
+    a = post(ask, tmp_path)
+    ran = []
+    monkeypatch.setattr(ask.subprocess, "run",
+                        lambda argv, **k: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    assert ask.main(["resolve", a, "--note", "settled in chat"]) == 0
+    assert ran == [] and ask.wakes == [] and ask.load(a)["status"] == "resolved"
+
+
+RESOLVED_HOOK = ("import json\n"
+                 "def on_resolved(ask, note):\n"
+                 "    with open(OUT, 'a') as f:\n"
+                 "        f.write(json.dumps([ask['id'], ask['status'], note]) + '\\n')\n")
+
+
+def test_resolve_fires_on_resolved_with_the_note_after_the_save(ask, tmp_path):
+    rec = tmp_path / "resolved.jsonl"
+    set_hooks(tmp_path, f"OUT = {str(rec)!r}\n" + RESOLVED_HOOK)
+    a = post(ask, tmp_path)
+    assert ask.main(["resolve", a, "--note", "alice saved the login"]) == 0
+    assert json.loads(rec.read_text()) == [a, "resolved", "alice saved the login"]
+
+
+def test_a_raising_on_resolved_hook_does_not_undo_the_resolve(ask, tmp_path):
+    set_hooks(tmp_path, "def on_resolved(ask, note):\n    raise RuntimeError('hub on fire')\n")
+    a = post(ask, tmp_path)
+    assert ask.main(["resolve", a, "--note", "done"]) == 0
+    assert ask.load(a)["status"] == "resolved"
+    assert "on_resolved-error" in ask.LOG.read_text()
+
+
+def test_cancel_of_an_answered_ask_exits_1(ask, tmp_path, capsys):
+    a = post(ask, tmp_path)
+    assert ask.cmd_answer(a, 1, "1001") == "answered"
+    capsys.readouterr()
+    assert ask.main(["cancel", a]) == 1
+    assert f"ask: {a} is answered, not pending" in capsys.readouterr().err
+    assert ask.load(a)["status"] == "answered"
+
+
 # ---- one connect retry in discord() ----------------------------------------------
 
 class _Resp:

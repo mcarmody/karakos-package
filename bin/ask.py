@@ -16,8 +16,8 @@ reactions as a fallback) in Discord, and a wake message when the first owner ans
                                  record an answer (the relay calls it for a button press);
                                  prints one outcome word: answered, already, closed, ignored, missing
     ask.py list [--all]          one line per pending ask; --all: every ask, with its status
-    ask.py cancel ID [--note-file PATH|-]
-    ask.py resolve ID --note-file PATH|-   close an ask that was settled elsewhere
+    ask.py cancel ID [--note T | --note-file PATH|-]
+    ask.py resolve ID (--note T | --note-file PATH|-)   close an ask that was settled elsewhere
 
 Exit codes: 0 done, 1 error, 2 the spec was refused, 3 no pending ask (poll --message-id, answer missing).
 Stdlib only. State: one JSON file per ask. Log: logs/ask.jsonl.
@@ -1213,14 +1213,29 @@ def finish_dismissal(ask_id):
 def close(ask_id, status, note):
     if status not in CLOSE_STATUSES:
         raise AskError(f"cannot close an ask as {status}")
+    note = (note or "").strip()
+    if status == "resolved" and not note:
+        raise AskError("--note-file is empty; resolve needs a note")
     with locked(ask_id):
-        ask = load(ask_id)
+        try:
+            ask = load(ask_id)
+        except AskError:
+            raise AskError(f"no such ask: {ask_id}")
         if ask["status"] != "pending":
-            raise AskError(f"ask is already {ask['status']}")
+            raise AskError(f"{ask_id} is {ask['status']}, not pending")
         ask["status"], ask["note"] = status, note
+        if status in ("cancelled", "resolved"):
+            ask[f"{status}_at"] = time.time()
+        if status == "resolved":
+            ask.pop("answer", None)          # a resolve is never an answer: no key, as a dismissal
         save(ask)
     render(ask)
     log(status, id=ask_id)
+    if status == "resolved":
+        try:
+            ask_config.call("on_resolved", ask, note)
+        except Exception as e:  # a hook never undoes the resolve
+            log("on_resolved-error", id=ask_id, error=f"{type(e).__name__}: {e}")
 
 
 def cmd_watch(fast: float = 3.0, idle: float = 15.0, max_loops: int | None = None) -> None:
@@ -1494,11 +1509,11 @@ def main(argv=None):
         elif a.cmd == "cancel":
             note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
             close(a.id, "cancelled", note)
+            print(f"{a.id} cancelled")
         elif a.cmd == "resolve":
             note = read_note_file(a.note_file) if a.note_file is not None else (a.note or "").strip()
-            if not note:
-                raise AskError("resolve needs a note")
             close(a.id, "resolved", note)
+            print(f"{a.id} resolved")
     except SpecError as e:
         print(f"ask: {e}", file=sys.stderr)
         return 2
