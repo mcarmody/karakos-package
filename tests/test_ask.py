@@ -4,6 +4,7 @@ import fcntl
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1552,3 +1554,198 @@ def test_refusal_from_a_hooks_own_class_keeps_its_reason(ask, tmp_path, hooks, c
                           signed=_signed()) == "ignored"
     assert "ask: signed answer refused: bad signature" in capsys.readouterr().err
     assert ask.load(a["id"])["status"] == "pending"
+
+
+# ---- text answers, dismissals, per-person asks (Build 11) -----------------------------------
+
+HOOK_SCRIPT = "bin/example-card-hook.py"
+ACTION_OPTIONS = [{"label": lab, "action": {"type": "command", "argv": [HOOK_SCRIPT, "answer", "--index", "{index}"]}}
+                  for lab in ("Yes", "No")]
+
+
+def action_spec(**over):
+    """Two options that each run a command, and a poke on_answer: a text answer must use neither action."""
+    return spec(options=[dict(o) for o in ACTION_OPTIONS], **over)
+
+
+@pytest.fixture
+def live(ask, tmp_path, hooks, monkeypatch):
+    """The text and dismiss path with its effects recorded: wakes, subprocess runs, the owner list
+    and display names. Nothing runs."""
+    _merge_asks_config(tmp_path, allowed_commands=[HOOK_SCRIPT])
+    _accept_signed(ask, hooks)
+    hooks["owner_ids"] = lambda: ["1001", "1002"]
+    hooks["display_name"] = lambda uid: {"1001": "alice", "1002": "bob"}.get(uid)
+    woke, ran = [], []
+
+    def fake_wake(a, route=None, text=None):
+        woke.append({"id": a["id"], "route": route, "text": text})
+        return True
+
+    def fake_run(argv, **kw):
+        entry = {"argv": list(argv), "text": None}
+        if "--text-file" in argv:
+            entry["text"] = Path(argv[argv.index("--text-file") + 1]).read_text()
+        ran.append(entry)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(ask, "wake", fake_wake)
+    monkeypatch.setattr(ask.subprocess, "run", fake_run)
+    return SimpleNamespace(woke=woke, ran=ran)
+
+
+def _patches(ask):
+    return [c for c in ask.calls if c[0] == "PATCH"]
+
+
+def test_text_answer_records_and_runs_only_on_answer(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    words = "Neither. Book the 9am instead.\nThanks!"
+    s = _signed(kind="text", text=words)
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001", signed=s,
+                          now=1793500000, kind="text") == "answered"
+    saved = ask.load(a["id"])
+    assert saved["status"] == "answered" and saved["answered_at"] == 1793500000
+    assert saved["answer"] == {"index": None, "label": None, "text": words, "kind": "text",
+                               "by": "alice", "by_id": "1001", "via": "app-signed", "device": "dev_0001",
+                               "device_id": "dev_0001", "signed": s}
+    assert live.ran == []                                        # no option action
+    assert live.woke == [{"id": a["id"], "route": {"type": "poke", "agent": "main"}, "text": words}]
+    (patch,) = _patches(ask)
+    assert patch[2]["embeds"][0]["fields"][-1] == {"name": "Answered", "value": f"Answered in the app: {words}"}
+    assert patch[2]["components"] == []
+
+
+def test_text_embed_shows_only_first_200_characters(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    words = "a" * 150 + "b" * 100
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text=words), now=1793500000, kind="text") == "answered"
+    value = _patches(ask)[0][2]["embeds"][0]["fields"][-1]["value"]
+    assert value == "Answered in the app: " + "a" * 150 + "b" * 50
+    assert ask.load(a["id"])["answer"]["text"] == words          # the record keeps all of it
+
+
+def test_text_answer_with_no_on_answer_runs_nothing(ask, tmp_path, live):
+    s = action_spec()
+    del s["on_answer"]
+    a = ask.post(s)
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text="hello"), now=1793500000, kind="text") == "answered"
+    assert live.ran == [] and live.woke == []
+    assert ask.load(a["id"])["action_result"] == {"type": None, "exit": None}
+
+
+def test_text_answer_must_have_words_and_match_a_text_file(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    signed = _signed(kind="text", text="signed words")
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001", signed=signed,
+                          now=1793500000, kind="text", text="other words") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending"
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text="  "), now=1793500000, kind="text") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending"
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001", signed=signed,
+                          now=1793500000, kind="text", text="signed words") == "answered"
+
+
+def test_a_dismiss_payload_cannot_answer_as_text(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="dismiss"), now=1793500000, kind="text") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending" and live.woke == []
+
+
+def test_dismiss_closes_the_ask_and_runs_nothing(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="dismiss"), now=1793500000, kind="dismiss") == "answered"
+    saved = ask.load(a["id"])
+    assert saved["status"] == "dismissed" and saved["dismissed_at"] == 1793500000
+    assert saved["note"] == "dismissed from the app by alice"
+    assert "answer" not in saved and saved["action_result"] is None
+    assert saved["dismissal"]["by_id"] == "1001" and saved["dismissal"]["via"] == "app-signed"
+    assert live.ran == [] and live.woke == []
+    (patch,) = _patches(ask)
+    assert patch[2]["embeds"][0]["fields"][-1] == {"name": "Dismissed", "value": "Dismissed in the app"}
+    assert patch[2]["components"] == []
+
+
+def test_dismissed_and_text_answered_asks_leave_the_pending_list(ask, tmp_path, live, capsys):
+    a = ask.post(action_spec())
+    b = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="dismiss"), kind="dismiss") == "answered"
+    assert ask.cmd_answer(b["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text="x"), kind="text") == "answered"
+    assert [k for k in ask.all_asks() if k["status"] == "pending"] == []
+    capsys.readouterr()
+    assert ask.main(["list"]) == 0
+    assert capsys.readouterr().out == ""
+    assert ask.poll()["answered"] == 0
+
+
+@pytest.mark.parametrize("kind", ["text", "dismiss"])
+def test_text_and_dismiss_refuse_a_real_option_index(ask, tmp_path, live, kind):
+    a = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind=kind, text="x"), kind=kind) == "ignored"
+    assert ask.load(a["id"])["status"] == "pending" and live.ran == [] and live.woke == []
+
+
+def test_text_answer_cannot_close_a_closed_ask(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="dismiss"), kind="dismiss") == "answered"
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text="late", nonce="n-0002"), kind="text") == "closed"
+    assert ask.load(a["id"])["status"] == "dismissed" and live.ran == [] and live.woke == []
+
+
+@pytest.mark.parametrize("kind,status", [("text", "answered"), ("dismiss", "dismissed")])
+def test_cli_takes_no_index_for_text_and_dismiss(ask, tmp_path, live, kind, status):
+    a = ask.post(action_spec())
+    f = tmp_path / "signed.json"
+    f.write_text(json.dumps(_signed(kind=kind, text="in my own words")))
+    argv = ["answer", a["id"], "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
+            "--signed-file", str(f), "--kind", kind]
+    assert ask.main(argv) == 0
+    assert ask.load(a["id"])["status"] == status
+
+
+def test_prepare_spec_can_change_channel_and_add_a_key(ask, tmp_path, hooks):
+    (tmp_path / "config" / "channels.json").write_text(
+        json.dumps({"channels": {"main": {"id": "555"}, "other": {"id": "777"}}}))
+    hooks["prepare_spec"] = lambda s: {**s, "channel": "other", "footer": "from the hook"}
+    a = ask.post(spec())
+    assert a["channel_id"] == "777" and a["footer"] == "from the hook"
+    assert ask.calls[0][1] == "/channels/777/messages"
+
+
+def test_may_answer_refuses_a_non_target_for_every_kind(ask, tmp_path, hooks, live, capsys):
+    hooks["may_answer"] = lambda a, uid: uid != "1001"
+    a = ask.post(action_spec())
+    assert ask.cmd_answer(a["id"], 0, "1001", via="button") == "ignored"
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="text", text="x"), kind="text") == "ignored"
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind="dismiss"), kind="dismiss") == "ignored"
+    saved = ask.load(a["id"])
+    assert saved["status"] == "pending" and saved.get("answer") is None
+    assert ask.LOG.read_text().count('"reason": "not a target"') == 3
+    assert ask.cmd_answer(a["id"], 1, "1002", via="button") == "answered"
+
+
+@pytest.mark.parametrize("kind", ["text", "dismiss"])
+def test_text_and_dismiss_need_a_verify_answer_hook_that_accepts(ask, tmp_path, live, hooks, kind):
+    a = ask.post(action_spec())
+    signed = _signed(kind=kind, text="x")
+    hooks.pop("verify_answer")                                  # no hook: refused
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=signed, kind=kind) == "ignored"
+    _accept_signed(ask, hooks)
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=_signed(kind=kind, text="x", sig="bad"), kind=kind) == "ignored"
+    assert ask.load(a["id"])["status"] == "pending" and live.ran == [] and live.woke == []
+    assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
+                          signed=signed, kind=kind) == "answered"
