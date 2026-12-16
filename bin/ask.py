@@ -11,7 +11,8 @@ reactions as a fallback) in Discord, and a wake message when the first owner ans
                                  with --message-id, one ask's step for that message (a reaction event)
     ask.py watch [--fast S] [--idle S]   poll in a loop (a service, instead of the per-minute poll)
     ask.py answer ID [INDEX] [USER] [--index N] [--by USER] [--via NAME] [--device ID]
-                 [--signed-file PATH] [--interaction-id ID]
+                 [--signed-file PATH] [--interaction-id ID] [--kind option|text|dismiss]
+                 [--text-file PATH]
                                  record an answer (the relay calls it for a button press);
                                  prints one outcome word: answered, already, closed, ignored, missing
     ask.py list [--all]          one line per pending ask; --all: every ask, with its status
@@ -30,6 +31,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -614,9 +616,11 @@ def _closed(ask):
     """(colour, field name, field value, footer text) for an ask that is no longer pending."""
     s, i = ask["status"], ask["id"]
     if s == "answered":
+        ans = ask["answer"]
+        if ans.get("kind") == "text":          # a text answer has no option: its first 200 characters
+            return GREEN, "Answered", f"Answered in the app: {ans['text'][:200]}", f"Answered · ask {i}"
         at = ask.get("answered_at")
         when = f" <t:{int(at)}:R>" if at else ""
-        ans = ask["answer"]
         who = ans["by"] if "by_id" in ans else f"<@{ans['by']}>"   # records from before `by_id`
         return (GREEN, "Answered", f"{ans['label']} by {who}{when}",
                 f"Answered · ask {i}")
@@ -853,6 +857,44 @@ def _run_command(ask, index, action):
     return {"type": "command", "exit": r.returncode, "out": r.stdout, "err": r.stderr}
 
 
+def _card_hook(ask, name, text=None):
+    """Run the argv that the ask's kind configures as `name` (on_dismiss or on_text), or None when
+    the kind has none. {ask_id} and {text_file} are substituted; the text goes to a private temp
+    file, deleted afterwards. argv[0] is checked against allowed_commands again, as for an option
+    action. A failure is logged and returned, never raised: it cannot undo the recorded answer."""
+    kind = ask.get("kind")
+    entry = ask_config.load()["kinds"].get(kind) if isinstance(kind, str) else None
+    argv = entry.get(name) if isinstance(entry, dict) else None
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        return None
+    tmp = None
+    try:
+        if text is not None:
+            fd, tmp = tempfile.mkstemp(suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+        argv = [a.replace("{ask_id}", ask["id"]).replace("{text_file}", tmp or "") for a in argv]
+        if not _allowed_command(argv[0], ask_config.load()["allowed_commands"]):
+            res = {"type": "command", "exit": None,
+                   "error": f"{argv[0]!r} is not allowlisted; nothing ran"}
+        else:
+            try:
+                r = subprocess.run([str(ROOT / argv[0]), *argv[1:]], capture_output=True, text=True,
+                                   timeout=120, cwd=str(ROOT))
+                res = {"type": "command", "exit": r.returncode, "out": r.stdout, "err": r.stderr}
+            except (OSError, subprocess.SubprocessError) as e:     # never retried
+                res = {"type": "command", "exit": None, "error": f"{type(e).__name__}: {e}"}
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    if res.get("exit") != 0:
+        log("card-hook-failed", id=ask["id"], hook=name, exit=res.get("exit"), error=res.get("error", ""))
+    return res
+
+
 def _wake_route(ask, route, index, text, text_route):
     """Deliver through a buzz or poke route: the deliver hook when it returns a dict, else wake()."""
     rtype = route.get("type")
@@ -913,7 +955,9 @@ def _stored_option(o, ask_id):
 
 def post(spec):
     """Validate, post and store an ask. Returns the stored ask; its `id` is the handle."""
-    spec = dict(spec)
+    # prepare_spec runs first: a dict it returns replaces the spec (channel and keys may change).
+    prepared = ask_config.call("prepare_spec", dict(spec)) if isinstance(spec, dict) else None
+    spec = dict(prepared) if isinstance(prepared, dict) else dict(spec)
     if not spec.get("on_answer") and not _answer_optional(spec) and default_route():
         spec["on_answer"] = default_route()
     validate(spec)
@@ -1017,12 +1061,15 @@ def _signed_refused(reason):
 
 
 def cmd_answer(ask_id, index, user_id, via="button", interaction_id=None, device=None,
-               signed=None, now=None, kind="option"):
+               signed=None, now=None, kind="option", text=None):
     """Record an answer. Returns the outcome word: answered, already, closed, ignored or missing.
 
     `via` "button" and "reaction" are the built-in answers. Any other via is a signed answer:
-    it needs `device` and `signed`, and the verify_answer hook must accept it. Only the
-    "option" kind is recorded so far; text and dismiss answers are refused here.
+    it needs `device` and `signed`, and the verify_answer hook must accept it. An "option"
+    answer takes an index. A "text" answer and a "dismiss" answer are signed only and take no
+    index; the words of a text answer are in the signed payload, and `text` (a --text-file's
+    content), when given, must equal them. The may_answer hook is asked for every kind first.
+    A dismissed or text-answered ask is recorded here and its actions run after the lock.
     """
     now = time.time() if now is None else now
     user_id = str(user_id or "")
@@ -1040,28 +1087,38 @@ def cmd_answer(ask_id, index, user_id, via="button", interaction_id=None, device
             ask = load(ask_id)
         except AskError:                # removed since the check above
             return "missing"
+        if not _may_answer(ask, user_id):
+            log("answer-refused", id=ask_id, by_id=user_id, reason="not a target")
+            return _ignored("not a target")
         if ask["status"] == "answered":
             return "already"
         if ask["status"] != "pending" or time.time() > ask["expires_at"]:
             return "closed"
-        if kind != "option":
-            return _ignored(f"{kind} answers are not supported yet")
+        if kind not in ("option", "text", "dismiss"):
+            return _ignored(f"unknown answer kind {kind}")
         signed_via = via not in ("button", "reaction")
         if not signed_via and (device is not None or signed is not None):
             return _ignored(f"--device and --signed-file are only for a signed answer, not {via}")
-        if via == "button" and not _has_buttons(ask):
-            return _ignored("this ask has no buttons")
-        if via == "reaction" and not _has_reactions(ask):
-            return _ignored("this ask has no reactions")
-        if index is None or not (0 <= index < len(ask["options"])):
-            return "ignored"
-        if ask["options"][index].get("url"):
-            return "ignored"            # a link button is not an answer
+        if kind == "option":
+            if via == "button" and not _has_buttons(ask):
+                return _ignored("this ask has no buttons")
+            if via == "reaction" and not _has_reactions(ask):
+                return _ignored("this ask has no reactions")
+            if index is None or not (0 <= index < len(ask["options"])):
+                return "ignored"
+            if ask["options"][index].get("url"):
+                return "ignored"            # a link button is not an answer
+        elif not signed_via or index is not None:
+            return _ignored(f"a {kind} answer must be signed and take no index")
+        if text is not None and kind != "text":
+            return _ignored(f"--text-file is only for a text answer, not {kind}")
         if signed_via:
             if device is None or not isinstance(signed, dict):
                 return _signed_refused("needs --device and a signed payload")
             if str(signed.get("device_id")) != str(device):
                 return _signed_refused("device does not match the signed payload")
+            if kind != "option" and signed.get("kind") != kind:
+                return _signed_refused(f"signed payload is not a {kind} answer")
             verify = ask_config.hook("verify_answer")
             if verify is None:
                 return _signed_refused(f"no verify_answer hook for via {via}")
@@ -1074,17 +1131,37 @@ def cmd_answer(ask_id, index, user_id, via="button", interaction_id=None, device
                     return _signed_refused(str(e))
                 log("verify-error", id=ask_id, error=f"{type(e).__name__}: {e}")
                 return _signed_refused(f"verify_answer raised {type(e).__name__}")
-        answer = {"index": index, "label": ask["options"][index]["label"],
-                  "by": _by_name(user_id), "by_id": user_id, "via": via}
-        if interaction_id is not None:
-            answer["interaction_id"] = str(interaction_id)
-        if signed_via:
-            answer["device_id"], answer["signed"] = str(device), signed
-        ask["status"], ask["answer"] = "answered", answer
-        ask["answered_at"] = time.time()
+        if kind == "text":
+            words = signed.get("text")
+            if not isinstance(words, str) or not words.strip():
+                return _signed_refused("text answer has no words")
+            if text is not None and text != words:
+                return _signed_refused("text file does not match the signed text")
+            ask["status"], ask["answered_at"] = "answered", now
+            ask["answer"] = {"index": None, "label": None, "text": words, "kind": "text",
+                             "by": _by_name(user_id), "by_id": user_id, "via": via,
+                             "device": str(device), "device_id": str(device), "signed": signed}
+        elif kind == "dismiss":
+            by = _by_name(user_id)
+            ask.pop("answer", None)            # a dismissal has no answer key: no gate reads it as one
+            ask.update(status="dismissed", dismissed_at=now, note=f"dismissed from the app by {by}",
+                       dismissal={"by": by, "by_id": user_id, "via": via,
+                                  "device_id": str(device), "signed": signed})
+        else:
+            answer = {"index": index, "label": ask["options"][index]["label"],
+                      "by": _by_name(user_id), "by_id": user_id, "via": via}
+            if interaction_id is not None:
+                answer["interaction_id"] = str(interaction_id)
+            if signed_via:
+                answer["device_id"], answer["signed"] = str(device), signed
+            ask["status"], ask["answer"] = "answered", answer
+            ask["answered_at"] = time.time()
         save(ask)                      # state first: a failed wake must not allow a second answer
-    log("answered", id=ask_id, index=index, via=via)
-    finish_answer(ask_id)
+    log("dismissed" if kind == "dismiss" else "answered", id=ask_id, index=index, via=via, kind=kind)
+    if kind == "dismiss":
+        finish_dismissal(ask_id)
+    else:
+        finish_answer(ask_id)
     return "answered"
 
 
@@ -1108,12 +1185,29 @@ def finish_answer(ask_id):
         ask = load(ask_id)
         if ask["status"] != "answered" or ask.get("wake") == "sent":
             return
-        result = run_action(ask, ask["answer"]["index"], ask["answer"].get("text"))
+        answer = ask["answer"]
+        # A text answer runs its kind's on_text when config gives one, instead of on_answer.
+        result = _card_hook(ask, "on_text", answer["text"]) if answer.get("kind") == "text" else None
+        if result is None:
+            result = run_action(ask, answer["index"], answer.get("text"))
         ask["action_result"] = result
         ask["wake"] = _wake_status(result)
         save(ask)                      # the result is stored before the embed edit
     render(ask)
     log("wake", id=ask_id, ok=ask["wake"] == "sent")
+
+
+def finish_dismissal(ask_id):
+    """A dismissed ask runs its kind's on_dismiss, when config gives one, then its embed is closed."""
+    with locked(ask_id):
+        ask = load(ask_id)
+        if ask["status"] != "dismissed":
+            return
+        result = _card_hook(ask, "on_dismiss")
+        if result is not None:
+            ask["action_result"] = result
+            save(ask)
+    render(ask)
 
 
 def close(ask_id, status, note):
@@ -1310,6 +1404,14 @@ def read_note_file(path):
         raise AskError(f"cannot read note file {path}: {e}")
 
 
+def read_text_file(path):
+    """A text answer's words from PATH (UTF-8), kept as written: they must match the signed text."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise AskError(f"cannot read text file {path}: {e}")
+
+
 def read_signed_file(path):
     """A signed answer's payload: a JSON object read from PATH."""
     try:
@@ -1351,7 +1453,7 @@ def main(argv=None):
     p.add_argument("--device")
     p.add_argument("--signed-file", metavar="PATH")
     p.add_argument("--kind", default="option", choices=("option", "text", "dismiss"))
-    p.add_argument("--text-file", metavar="PATH", help="a text answer's words (text kind, not yet built)")
+    p.add_argument("--text-file", metavar="PATH", help="a text answer's words; must match the signed text")
     p = sub.add_parser("list")
     p.add_argument("--all", action="store_true")
     for name in ("cancel", "resolve"):
@@ -1380,8 +1482,9 @@ def main(argv=None):
             index = _one_of(a.index, a.index_pos, "index")
             user = _one_of(a.by, a.user_pos, "user") or ""
             signed = read_signed_file(a.signed_file) if a.signed_file else None
+            text = read_text_file(a.text_file) if a.text_file else None
             outcome = cmd_answer(a.id, index, user, via=a.via, interaction_id=a.interaction_id,
-                                 device=a.device, signed=signed, kind=a.kind)
+                                 device=a.device, signed=signed, kind=a.kind, text=text)
             print(outcome)
             return _ANSWER_EXIT.get(outcome, 1)
         elif a.cmd == "list":
