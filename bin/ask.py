@@ -249,21 +249,17 @@ def _as_option(o):
 def _every_option_acts(spec):
     opts = spec.get("options")
     return isinstance(opts, list) and bool(opts) and \
-        all(isinstance(o, dict) and o.get("action") is not None for o in opts)
-
-
-def _answer_optional(spec):
-    """True when the spec needs no on_answer: it is poll_only, or every option carries an action."""
-    return spec.get("poll_only") is True or _every_option_acts(spec)
+        all(isinstance(o, dict) and o.get("action") for o in opts)
 
 
 def require_answer_route(spec):
     """The CLI gate: an ask must say where its answer goes. Refused when it has no on_answer,
     is not poll_only, does not give an action on every option, and the caller has no
-    default route (KARAKOS_AGENT). The post() API does not run this gate."""
+    default route (KARAKOS_AGENT). The post() API does not run this gate, so an ask posted
+    through it may have no route at all."""
     if not isinstance(spec, dict):
         return                       # validate() refuses a non-object with its own message
-    if spec.get("on_answer") or _answer_optional(spec) or default_route():
+    if spec.get("on_answer") or spec.get("poll_only") or _every_option_acts(spec) or default_route():
         return
     raise SpecError("ask has no answer route: give on_answer, poll_only, or an action on every option")
 
@@ -355,8 +351,7 @@ def validate(spec):
         gaps.append("footer must be text")
     route = spec.get("on_answer")
     if route is None:
-        if not _answer_optional(spec):
-            gaps.append("on_answer")
+        pass                    # a missing route is the CLI gate's refusal (require_answer_route)
     elif not isinstance(route, dict):
         gaps.append("on_answer")
     elif route.get("type") == "buzz" and route.get("shard"):
@@ -683,7 +678,7 @@ def post(spec):
            "recommendation": rec,
            "no_recommendation": "" if rec is not None else spec.get("no_recommendation", ""),
            "footer": spec.get("footer") or "",
-           "poll_only": spec.get("poll_only") is True,
+           "poll_only": bool(spec.get("poll_only")),
            "mention_owner": bool(spec.get("mention_owner")),
            "on_answer": spec.get("on_answer"),
            "asked_by": os.environ.get("KARAKOS_SHARD") or os.environ.get("KARAKOS_AGENT", ""),
