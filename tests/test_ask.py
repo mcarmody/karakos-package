@@ -68,7 +68,7 @@ def post(ask, tmp_path, **over):
     ({"options": [{"label": str(i)} for i in range(10)]}, "options"),
     ({"recommendation": 5}, "index"),
     ({"recommendation": None}, "no_recommendation"),
-    ({"on_answer": None}, "on_answer"),
+    ({"on_answer": "poke"}, "on_answer"),
 ])
 def test_validate_refuses_each_case_distinctly(ask, over, needle):
     with pytest.raises(ask.AskError, match=needle):
@@ -939,8 +939,7 @@ def test_poll_only_ask_is_stored_without_on_answer(ask, monkeypatch):
     bare = {k: v for k, v in spec().items() if k != "on_answer"}
     a = ask.post({**bare, "poll_only": True})
     assert a["poll_only"] is True and a["on_answer"] is None
-    with pytest.raises(ask.SpecError, match="on_answer"):
-        ask.validate(bare)
+    ask.validate(bare)                       # a missing route is the CLI gate's job, not validate's
 
 
 def test_poll_only_ask_gets_no_default_route_inside_an_agent(ask, monkeypatch):
@@ -957,6 +956,16 @@ def test_placeholder_args_pass_validation_and_are_stored(ask, tmp_path):
     a = ask.post(s)
     assert a["options"][0]["action"] == {"type": "command",
                                          "argv": ["bin/example-card-hook.py", "approve", "{label}-{index}"]}
+
+
+def test_post_api_accepts_a_route_less_ask(ask, monkeypatch):
+    for k in ("KARAKOS_AGENT", "KARAKOS_SHARD"):
+        monkeypatch.delenv(k, raising=False)
+    bare = {k: v for k, v in spec().items() if k != "on_answer"}
+    a = ask.post(bare)                       # the CLI gate refuses this spec; the post() API does not
+    assert a["on_answer"] is None and a["status"] == "pending" and ask.calls
+    with pytest.raises(ask.SpecError, match="on_answer"):
+        ask.validate({**bare, "on_answer": "poke"})      # a malformed route is still refused
 
 
 def test_post_api_does_not_run_the_cli_gate(ask, monkeypatch):
