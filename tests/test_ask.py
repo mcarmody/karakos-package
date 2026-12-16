@@ -1,4 +1,5 @@
 """bin/ask.py: non-blocking asks. Discord REST and the wake route are stubbed."""
+import email.policy
 import importlib.util
 import io
 import json
@@ -595,3 +596,176 @@ def test_reactions_ui_posts_reactions_and_no_components(ask, tmp_path):
     assert payload["embeds"][0]["footer"]["text"] == f"React to answer · ask {a['id']}"
     assert [c[0] for c in ask.calls].count("PUT") == len(a["options"])
     assert ask.components(a) == []
+
+
+# ---- Discord REST: retries, tokens, channel hook, guild link ------------------------
+
+def _http_error(code, body=b"{}"):
+    return urllib.error.HTTPError("https://discord.test/api", code, "x", {}, io.BytesIO(body))
+
+
+@pytest.fixture
+def rest(ask, monkeypatch):
+    """Scripted urlopen: each call pops the next item (a response, or an exception to raise)."""
+    monkeypatch.delenv("DISCORD_BOT_TOKEN_PRIMARY", raising=False)
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+    sleeps, seq, opened = [], [], []
+
+    def fake_urlopen(req, timeout=None):
+        opened.append(req)
+        item = seq.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ask.time, "sleep", sleeps.append)
+
+    class Script:
+        pass
+    s = Script()
+    s.seq, s.opened, s.sleeps = seq, opened, sleeps
+    return s
+
+
+def set_hooks(tmp_path, src):
+    """Install a hooks module under the workspace, keeping any other keys in config/asks.json."""
+    (tmp_path / "hooks").mkdir(exist_ok=True)
+    (tmp_path / "hooks" / "ask_hooks.py").write_text(src)
+    cfg_path = tmp_path / "config" / "asks.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    cfg["hooks"] = "hooks/ask_hooks.py"
+    cfg_path.write_text(json.dumps(cfg))
+
+
+def test_429_is_retried_then_succeeds(ask, rest):
+    rest.seq += [_http_error(429, b'{"retry_after": 3.8}'), _Resp(b'{"ok": 1}')]
+    assert ask.real_discord("GET", "/x") == (200, {"ok": 1})
+    assert rest.sleeps == [3.8]
+
+
+def test_429_retry_after_capped_and_gives_up_after_3(ask, rest):
+    rest.seq += [_http_error(429, b'{"retry_after": 99}') for _ in range(3)]
+    assert ask.real_discord("GET", "/x")[0] == 429
+    assert len(rest.opened) == 3 and rest.sleeps == [10.0, 10.0]
+
+
+def test_connect_failure_is_retried_once_then_succeeds(ask, rest):
+    rest.seq += [ask.urllib.error.URLError("handshake timed out"), _Resp(b'{"id": "1"}')]
+    assert ask.real_discord("POST", "/channels/555/messages", {"content": "hi"}) == (200, {"id": "1"})
+    assert rest.sleeps == [ask.CONNECT_RETRY_SLEEP_S]
+
+
+def test_connect_failure_twice_raises(ask, rest):
+    # Package contract: the failure comes back as (0, {"error": ...}), not as an exception.
+    rest.seq += [ask.urllib.error.URLError("handshake timed out")] * 2
+    status, data = ask.real_discord("GET", "/x")
+    assert status == 0 and "handshake timed out" in data["error"]
+    assert len(rest.opened) == 2
+
+
+def test_read_timeout_on_post_is_not_retried(ask, rest):
+    # A response-read timeout may follow a delivered POST: retrying could post a card twice.
+    rest.seq += [TimeoutError("The read operation timed out")]
+    status, data = ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
+    assert status == 0 and "timed out" in data["error"]
+    assert len(rest.opened) == 1
+
+
+def test_api_multipart_retries_a_429_once(ask, rest):
+    rest.seq += [_http_error(429, b'{"retry_after": 0}'), _Resp(b'{"id": "1"}')]
+    st, body = ask.discord_multipart("POST", "/channels/C1/messages", {"content": ""},
+                                     [{"name": "p.png", "mime": "image/png", "data": b"png"}])
+    assert (st, body) == (200, {"id": "1"})
+    assert len(rest.opened) == 2
+    assert rest.opened[0].data == rest.opened[1].data          # one body, one boundary, both tries
+    assert rest.opened[0].get_header("Content-type").startswith("multipart/form-data; boundary=")
+
+
+def test_multipart_body_parses_back(ask):
+    files = [{"name": "p-01.png", "mime": "image/png", "data": b"\x89PNG\r\n--not-a-boundary"},
+             {"name": "deck.pdf", "mime": "application/pdf", "data": b"%PDF-1.4"}]
+    body, ctype = ask._multipart_body({"content": "", "attachments": []}, files)
+    assert ctype.startswith("multipart/form-data; boundary=")
+    boundary = ctype.split("boundary=", 1)[1]
+    assert len(boundary) == 32
+    msg = email.message_from_bytes(b"Content-Type: " + ctype.encode() + b"\r\n\r\n" + body,
+                                   policy=email.policy.default)
+    parts = list(msg.iter_parts())
+    names = [p.get_param("name", header="content-disposition") for p in parts]
+    assert names == ["payload_json", "files[0]", "files[1]"]
+    assert json.loads(parts[0].get_payload(decode=True)) == {"content": "", "attachments": []}
+    assert parts[0].get_content_type() == "application/json"
+    assert parts[1].get_filename() == "p-01.png" and parts[1].get_content_type() == "image/png"
+    assert parts[1].get_payload(decode=True) == files[0]["data"]
+    assert parts[2].get_filename() == "deck.pdf" and parts[2].get_payload(decode=True) == files[1]["data"]
+
+
+def test_multipart_refuses_a_file_name_outside_the_allowed_set(ask, rest):
+    with pytest.raises(ask.AskError, match="file name"):
+        ask.discord_multipart("POST", "/channels/C1/messages", {}, [{"name": 'a"b.png', "mime": "image/png", "data": b""}])
+    assert rest.opened == []
+
+
+def test_bot_tokens_order_primary_then_token_then_env_file(ask, tmp_path, monkeypatch):
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("DISCORD_BOT_TOKEN_PRIMARY", raising=False)
+    (tmp_path / "config" / ".env").write_text("DISCORD_BOT_TOKEN=file-token\n")
+    assert ask.bot_tokens("/x") == ["file-token"]
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "env-token")
+    assert ask.bot_tokens("/x") == ["env-token"]
+    monkeypatch.setenv("DISCORD_BOT_TOKEN_PRIMARY", "primary-token")
+    assert ask.bot_tokens("/x") == ["primary-token"]
+
+
+def test_bot_tokens_hook_list_wins_and_none_falls_back_to_env(ask, tmp_path, monkeypatch):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "env-token")
+    set_hooks(tmp_path, "def bot_tokens(path):\n    return ['hook-a', 'hook-b'] if path.startswith('/channels/1') else None\n")
+    assert ask.bot_tokens("/channels/1/messages") == ["hook-a", "hook-b"]
+    assert ask.bot_tokens("/channels/2/messages") == ["env-token"]
+
+
+def test_patch_403_with_two_hook_tokens_retries_with_the_second(ask, tmp_path, rest):
+    set_hooks(tmp_path, "def bot_tokens(path):\n    return ['t1', 't2']\n")
+    rest.seq += [_http_error(403), _Resp(b'{"id": "1"}')]
+    assert ask.real_discord("PATCH", "/channels/1/messages/2", {"embeds": []}) == (200, {"id": "1"})
+    assert [r.get_header("Authorization") for r in rest.opened] == ["Bot t1", "Bot t2"]
+
+
+def test_post_403_is_not_retried_with_another_token(ask, tmp_path, rest):
+    set_hooks(tmp_path, "def bot_tokens(path):\n    return ['t1', 't2']\n")
+    rest.seq += [_http_error(403)]
+    assert ask.real_discord("POST", "/channels/1/messages", {"content": "x"})[0] == 403
+    assert len(rest.opened) == 1
+
+
+def test_channel_hook_wins_over_channels_file(ask, tmp_path):
+    assert ask.channel_id("main") == "555"
+    set_hooks(tmp_path, "def resolve_channel(name):\n    return '777' if name == 'main' else None\n")
+    assert ask.channel_id("main") == "777" and ask.channel_id("#main") == "777"
+
+
+def test_channel_hook_none_falls_back_to_channels_file(ask, tmp_path):
+    set_hooks(tmp_path, "def resolve_channel(name):\n    return None\n")
+    assert ask.channel_id("main") == "555"
+    with pytest.raises(ask.AskError, match="unknown channel"):
+        ask.channel_id("nowhere")
+
+
+def test_cli_post_prints_discord_url_on_stderr(ask, tmp_path, capsys):
+    (tmp_path / "config" / "channels.json").write_text(
+        json.dumps({"server_id": "2001", "channels": {"main": {"id": "555"}}}))
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec()))
+    assert ask.main(["post", "--spec", str(f)]) == 0
+    cap = capsys.readouterr()
+    assert cap.out.strip().startswith("ask-") and "http" not in cap.out
+    assert cap.err.strip() == "url: https://discord.com/channels/2001/555/900"
+
+
+def test_cli_post_without_server_id_prints_no_url_line(ask, tmp_path, capsys):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec()))
+    assert ask.main(["post", "--spec", str(f)]) == 0
+    cap = capsys.readouterr()
+    assert cap.out.strip().startswith("ask-") and cap.err == ""
