@@ -12,8 +12,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "lib"))
-import ask_config  # noqa: E402
 
 
 @pytest.fixture(params=[None, "state/asks"], ids=["state-unset", "state-set"])
@@ -576,8 +574,24 @@ def test_other_errors_exit_1(ask):
     assert ask.main(["resolve", "ask-missing001", "--note", "x"]) == 1
 
 
-def test_custom_id_prefix_from_config(ask, tmp_path):
+def _merge_asks_config(tmp_path, **keys):
+    """Add keys to config/asks.json, keeping any other key (the state-set variant writes one)."""
     cfg = tmp_path / "config" / "asks.json"
-    cfg.write_text(json.dumps({"custom_id_prefix": "ask"}))
+    merged = json.loads(cfg.read_text()) if cfg.exists() else {}
+    cfg.write_text(json.dumps({**merged, **keys}))
+
+
+def test_custom_id_prefix_from_config(ask, tmp_path):
+    _merge_asks_config(tmp_path, custom_id_prefix="ask")
     a = ask.post(spec())
     assert ask.components(a)[0]["components"][0]["custom_id"] == f"ask:{a['id']}:0"
+
+
+def test_reactions_ui_posts_reactions_and_no_components(ask, tmp_path):
+    _merge_asks_config(tmp_path, default_ui="reactions")
+    a = ask.post(spec())
+    payload = ask.calls[0][2]
+    assert payload["components"] == [] and a["ui"] == "reactions"
+    assert payload["embeds"][0]["footer"]["text"] == f"React to answer · ask {a['id']}"
+    assert [c[0] for c in ask.calls].count("PUT") == len(a["options"])
+    assert ask.components(a) == []
