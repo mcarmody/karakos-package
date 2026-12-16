@@ -1,5 +1,6 @@
 """bin/ask.py: non-blocking asks. Discord REST and the wake route are stubbed."""
 import email.policy
+import fcntl
 import importlib.util
 import io
 import json
@@ -31,6 +32,7 @@ def ask(request, tmp_path, monkeypatch):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m.calls, m.wakes, m.reactions = [], [], {}
+    m.msg_status = m.reaction_status = 200   # status for the message read and the reaction-users read
     m.real_discord = m.discord            # the tests for discord() itself call the real one
 
     def fake_discord(method, path, body=None):
@@ -38,9 +40,19 @@ def ask(request, tmp_path, monkeypatch):
         if method == "POST":
             return 200, {"id": "900"}
         if method == "GET" and "/reactions/" in path:
+            if m.reaction_status != 200:
+                return m.reaction_status, None
             idx = next((i for i, e in enumerate(m.NUMBER_EMOJI)
                         if m.urllib.parse.quote(e) in path), -1)
-            return 200, [{"id": u} for u in m.reactions.get(idx, [])]
+            # a user is an id, or a dict when a test needs a bot flag
+            return 200, [u if isinstance(u, dict) else {"id": u} for u in m.reactions.get(idx, [])]
+        if method == "GET":
+            if m.msg_status != 200:
+                return m.msg_status, None
+            # the bot seeds each option, so count = users + the bot's own reaction
+            return 200, {"id": "900", "reactions": [
+                {"emoji": {"name": m.NUMBER_EMOJI[i]}, "count": len(us) + 1, "me": True}
+                for i, us in m.reactions.items()]}
         return 200, {}
 
     monkeypatch.setattr(m, "discord", fake_discord)
@@ -137,6 +149,135 @@ def test_reaction_poll_first_owner_wins_nonowner_ignored(ask, tmp_path):
     ask.cmd_poll()
     a = ask.load(aid)
     assert a["status"] == "answered" and a["answer"]["index"] == 1
+
+
+def test_poll_first_principal_wins_ignoring_bot_and_strangers(ask, tmp_path, monkeypatch, hooks):
+    # 2002 is an owner, but the may_answer hook lets only 1001 answer this ask
+    monkeypatch.setenv("ASK_EXTRA_OWNER_IDS", "2002")
+    hooks["may_answer"] = lambda a, uid: uid == "1001"
+    aid = post(ask, tmp_path, options=[{"label": "A"}, {"label": "B"}, {"label": "C"}], recommendation=1)
+    ask.reactions = {0: [{"id": "999", "bot": True}, "555", "2002"],   # bot, stranger, refused owner
+                     1: ["555", "1001"],                              # the answer
+                     2: ["1001"]}                                     # a later reaction loses
+    assert ask.poll()["answered"] == 1
+    a = ask.load(aid)
+    assert a["status"] == "answered" and a["answer"]["index"] == 1 and a["answer"]["by_id"] == "1001"
+
+
+def test_poll_ignores_non_principals_only(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    ask.reactions = {0: [{"id": "999", "bot": True}, "555"]}
+    assert ask.poll()["pending"] == 1
+    assert ask.load(aid)["status"] == "pending"
+
+
+def test_one_bad_ask_does_not_stop_the_loop(ask, tmp_path, monkeypatch):
+    post(ask, tmp_path)
+    post(ask, tmp_path)
+    real = ask._poll_one
+    seen = []
+
+    def boom(a, now):
+        seen.append(a["id"])
+        if len(seen) == 1:
+            raise RuntimeError("x")
+        return real(a, now)
+    monkeypatch.setattr(ask, "_poll_one", boom)
+    assert ask.poll()["errors"] == 1 and len(seen) == 2
+    assert "error" in ask.LOG.read_text()
+
+
+def test_message_deleted_marks_expired(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    ask.msg_status = 404
+    assert ask.poll()["expired"] == 1
+    a = ask.load(aid)
+    assert a["status"] == "expired" and a["note"] == "message deleted"
+
+
+def test_bot_only_reactions_make_no_users_call(ask, tmp_path):
+    post(ask, tmp_path)
+    ask.reactions = {0: [], 1: []}                  # only the bot's own seed reaction
+    ask.calls.clear()
+    assert ask.poll()["pending"] == 1
+    assert [c for c in ask.calls if "/reactions/" in c[1]] == []
+    assert len(ask.calls) == 1                      # the message read, nothing else
+
+
+def test_persistent_500_is_an_error_not_pending(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    ask.msg_status = 500
+    assert ask.poll()["errors"] == 1
+    assert ask.load(aid)["status"] == "pending"
+
+
+def test_reaction_users_500_is_an_error(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    ask.reactions = {0: [1001]}
+    ask.reaction_status = 500
+    assert ask.poll()["errors"] == 1
+    assert ask.load(aid)["status"] == "pending"
+
+
+def test_principal_on_option_2_returns_index_1(ask, tmp_path):
+    aid = post(ask, tmp_path)
+    ask.reactions = {1: [{"id": "999", "bot": True}, 1001]}
+    ask.calls.clear()
+    assert ask._owner_reaction(ask.load(aid)) == (1, "1001")
+    reads = [c[1].split("/reactions/")[1].split("?")[0] for c in ask.calls if "/reactions/" in c[1]]
+    assert reads == [urllib.parse.quote(ask.NUMBER_EMOJI[1])]
+
+
+def test_poll_leaves_button_asks_pending_but_expires_them(ask, tmp_path):
+    aid = post(ask, tmp_path, ui="buttons")
+    ask.calls.clear()
+    assert ask.poll()["pending"] == 1 and ask.calls == []      # no message or reaction reads
+    _edit(ask, aid, expires_at=1)
+    assert ask.poll()["expired"] == 1
+    assert [c for c in ask.calls if c[0] == "PATCH"][-1][2]["components"] == []
+
+
+def test_wake_message_id_match_answers_only_that_ask(ask, tmp_path):
+    aid = post(ask, tmp_path)                       # posted with message id 900
+    other = post(ask, tmp_path)
+    _edit(ask, other, message_id="other-msg")
+    ask.reactions = {0: [1001]}
+    ask.calls.clear()
+    assert ask.main(["poll", "--message-id", "900"]) == 0
+    assert ask.load(aid)["status"] == "answered"
+    assert ask.load(other)["status"] == "pending"
+    assert not any("other-msg" in c[1] for c in ask.calls)     # not polled
+
+
+def test_wake_message_id_no_match_exits_3(ask, tmp_path):
+    post(ask, tmp_path)
+    ask.calls.clear()
+    assert ask.main(["poll", "--message-id", "nope"]) == 3
+    assert ask.calls == []                          # no REST for an unknown message
+
+
+def test_wake_message_id_held_lock_times_out_and_exits_0(ask, tmp_path, monkeypatch):
+    aid = post(ask, tmp_path)
+    monkeypatch.setattr(ask, "POLL_LOCK_TIMEOUT_S", 0.5)
+    ask.calls.clear()
+    held = open(ask.ask_dir() / f"{aid}.lock", "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    t0 = time.monotonic()
+    try:
+        assert ask.main(["poll", "--message-id", "900"]) == 0
+    finally:
+        held.close()
+    assert 0.4 <= time.monotonic() - t0 < 5
+    assert ask.calls == []
+    assert ask.load(aid)["status"] == "pending"
+    assert "poll-message-locked" in ask.LOG.read_text()
+
+
+def test_watch_max_loops_makes_no_poll_call_when_nothing_pending(ask, monkeypatch):
+    polls = []
+    monkeypatch.setattr(ask, "poll", lambda: polls.append(1))
+    ask.cmd_watch(max_loops=3)
+    assert polls == []
 
 
 def test_cancel_resolve_expiry(ask, tmp_path):
@@ -420,7 +561,7 @@ def test_poll_and_list_skip_cancelled(ask, tmp_path, capsys):
     _edit(ask, b["id"], status="cancelled")
     ask.calls.clear()
     assert ask.poll()["pending"] == 1
-    assert len(ask.calls) == len(a["options"])       # reaction GETs for the one pending ask only
+    assert len(ask.calls) == 1                       # one message read for the one pending ask, no reaction reads
     capsys.readouterr()
     assert ask.main(["list"]) == 0
     out = capsys.readouterr().out
