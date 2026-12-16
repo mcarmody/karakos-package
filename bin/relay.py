@@ -34,6 +34,7 @@ from logging.handlers import RotatingFileHandler
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # lib/ holds modules shared by more than one script; it sits beside bin/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import ask_config  # noqa: E402
 import ask_handler  # noqa: E402
 import build_dispatcher  # noqa: E402
 import build_hosts  # noqa: E402
@@ -922,7 +923,7 @@ def _record_edit_grant(ask_id: str, user_id: str, shown: str = "") -> None:
     swallowed: the answer itself already stands.
     """
     try:
-        ask = json.loads((WORKSPACE_ROOT / "data" / "asks" / f"{ask_id}.json").read_text())
+        ask = json.loads((ask_config.ask_dir(WORKSPACE_ROOT) / f"{ask_id}.json").read_text())
         if ask.get("kind") != "edit-grant":
             return
         grant = ask["grant"]
