@@ -13,14 +13,17 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.fixture
-def ask(tmp_path, monkeypatch):
+@pytest.fixture(params=[None, "state/asks"], ids=["state-unset", "state-set"])
+def ask(request, tmp_path, monkeypatch):
     monkeypatch.setenv("KARAKOS_HOME", str(tmp_path))
     monkeypatch.setenv("OWNER_DISCORD_ID", "1001")
     monkeypatch.delenv("ASK_EXTRA_OWNER_IDS", raising=False)
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "channels.json").write_text(
         json.dumps({"channels": {"main": {"id": "555"}}}))
+    if request.param:
+        (tmp_path / "config" / "asks.json").write_text(
+            json.dumps({"state_dir": request.param}))
     spec = importlib.util.spec_from_file_location("ask_mod", ROOT / "bin" / "ask.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
