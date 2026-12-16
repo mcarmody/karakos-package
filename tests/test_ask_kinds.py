@@ -20,7 +20,8 @@ CARD_KIND = {"card": {
 def card_spec(**over):
     s = {"channel": "main", "kind": "card", "title": "Add to the to-do list: buy milk",
          "problem": "DRY RUN: nothing will happen.", "recommendation": 0,
-         "options": [{"label": "Good call"}],
+         "options": [{"label": "Good call", "action": {"type": "command",
+                                                        "argv": [HOOK_SCRIPT, "answer", "--index", "{index}"]}}],
          "on_answer": {"type": "poke", "agent": "main"}}
     s.update(over)
     return s
@@ -132,9 +133,9 @@ def test_a_text_answer_without_kind_still_goes_to_on_answer(card):
 
 
 def test_a_card_hook_outside_allowed_commands_runs_nothing(card):
+    a = card.m.post(card_spec())                                 # posted while the hook is allowed
     (card.tmp / "config" / "asks.json").write_text(json.dumps({"kinds": CARD_KIND, "allowed_commands": []}))
-    a = card.m.post(card_spec())
-    assert _dismiss(card, a) == "answered"
+    assert _dismiss(card, a) == "answered"                       # the run-time recheck refuses it
     saved = card.m.load(a["id"])
     assert saved["status"] == "dismissed" and card.ran == []
     assert saved["action_result"]["exit"] is None and "not allowlisted" in saved["action_result"]["error"]

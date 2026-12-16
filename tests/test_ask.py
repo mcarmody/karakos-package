@@ -1517,7 +1517,7 @@ def test_cli_index_and_user_flags_or_positionals_but_not_conflicting(ask, tmp_pa
     assert ask.load(d["id"])["answer"]["index"] == 0
 
 
-def test_text_and_dismiss_kinds_are_refused_until_built(ask, tmp_path, capsys):
+def test_unsigned_text_and_dismiss_answers_are_refused(ask, tmp_path, capsys):
     a = ask.post(spec())
     assert ask.cmd_answer(a["id"], None, "1001", kind="text") == "ignored"
     assert ask.cmd_answer(a["id"], None, "1001", kind="dismiss") == "ignored"
@@ -1707,10 +1707,31 @@ def test_cli_takes_no_index_for_text_and_dismiss(ask, tmp_path, live, kind, stat
     a = ask.post(action_spec())
     f = tmp_path / "signed.json"
     f.write_text(json.dumps(_signed(kind=kind, text="in my own words")))
+    words = tmp_path / "words.txt"
+    words.write_text("in my own words")
     argv = ["answer", a["id"], "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
             "--signed-file", str(f), "--kind", kind]
+    if kind == "text":
+        argv += ["--text-file", str(words)]
     assert ask.main(argv) == 0
     assert ask.load(a["id"])["status"] == status
+    if kind == "text":
+        assert ask.load(a["id"])["answer"]["text"] == "in my own words"
+
+
+def test_cli_text_file_must_match_the_signed_text(ask, tmp_path, live):
+    a = ask.post(action_spec())
+    f = tmp_path / "signed.json"
+    f.write_text(json.dumps(_signed(kind="text", text="in my own words")))
+    words = tmp_path / "words.txt"
+    base = ["answer", a["id"], "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
+            "--signed-file", str(f), "--kind", "text"]
+    words.write_text("different words")
+    assert ask.main(base + ["--text-file", str(words)]) == 1
+    assert ask.load(a["id"])["status"] == "pending" and live.woke == []
+    words.write_text("in my own words")
+    assert ask.main(base + ["--text-file", str(words)]) == 0
+    assert ask.load(a["id"])["status"] == "answered"
 
 
 def test_prepare_spec_can_change_channel_and_add_a_key(ask, tmp_path, hooks):
