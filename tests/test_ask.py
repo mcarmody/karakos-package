@@ -4,6 +4,7 @@ import fcntl
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -802,11 +803,11 @@ def test_edit_open_sends_an_edited_embed(ask):
 def test_list_line_format_and_all(ask, capsys):
     a = ask.post(spec())
     assert ask.main(["list"]) == 0
-    assert capsys.readouterr().out.strip() == f"{a['id']}  #main  0h  T  [A | B]"
+    assert capsys.readouterr().out.strip() == f"{a['id']}  #main  0.0h  T  [A | B]"
     ask.close(a["id"], "cancelled", "n")
     assert ask.main(["list"]) == 0 and capsys.readouterr().out == ""
     assert ask.main(["list", "--all"]) == 0
-    assert capsys.readouterr().out.strip() == f"{a['id']}  cancelled  #main  0h  T  [A | B]"
+    assert capsys.readouterr().out.strip() == f"{a['id']}  cancelled  #main  0.0h  T  [A | B]"
 
 
 def test_spec_error_exits_2_and_stores_nothing(ask, tmp_path):
@@ -1798,7 +1799,7 @@ def test_text_answer_cannot_close_a_closed_ask(ask, tmp_path, live):
 def test_cli_takes_no_index_for_text_and_dismiss(ask, tmp_path, live, kind, status):
     a = ask.post(action_spec())
     f = tmp_path / "signed.json"
-    f.write_text(json.dumps(_signed(kind=kind, text="in my own words")))
+    f.write_text(json.dumps(_signed(v=2, kind=kind, text="in my own words")))
     words = tmp_path / "words.txt"
     words.write_text("in my own words")
     argv = ["answer", a["id"], "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
@@ -1814,7 +1815,7 @@ def test_cli_takes_no_index_for_text_and_dismiss(ask, tmp_path, live, kind, stat
 def test_cli_text_file_must_match_the_signed_text(ask, tmp_path, live):
     a = ask.post(action_spec())
     f = tmp_path / "signed.json"
-    f.write_text(json.dumps(_signed(kind="text", text="in my own words")))
+    f.write_text(json.dumps(_signed(v=2, kind="text", text="in my own words")))
     words = tmp_path / "words.txt"
     base = ["answer", a["id"], "--by", "1001", "--via", "app-signed", "--device", "dev_0001",
             "--signed-file", str(f), "--kind", "text"]
@@ -1862,3 +1863,57 @@ def test_text_and_dismiss_need_a_verify_answer_hook_that_accepts(ask, tmp_path, 
     assert ask.load(a["id"])["status"] == "pending" and live.ran == [] and live.woke == []
     assert ask.cmd_answer(a["id"], None, "1001", via="app-signed", device="dev_0001",
                           signed=signed, kind=kind) == "answered"
+
+
+# ---- id_hex_len and minting ------------------------------------------------------
+
+def test_id_hex_len_6_mints_six_hex_digits(ask, tmp_path):
+    _merge_asks_config(tmp_path, id_hex_len=6)
+    a = ask.post(spec())
+    assert re.match(r"^ask-[0-9a-f]{6}$", a["id"])
+
+
+def test_default_id_is_ten_hex_digits(ask):
+    a = ask.post(spec())
+    assert re.match(r"^ask-[0-9a-f]{10}$", a["id"])
+
+
+@pytest.mark.parametrize("bad", [5, 33, "6", 10.0, True, None])
+def test_bad_id_hex_len_is_refused_and_posts_nothing(ask, tmp_path, bad):
+    _merge_asks_config(tmp_path, id_hex_len=bad)
+    with pytest.raises(ask.AskError, match="id_hex_len must be an int from 6 to 32"):
+        ask.post(spec())
+    assert ask.calls == [] and ask.all_asks() == []
+
+
+def test_id_hex_len_bounds_are_accepted(ask, tmp_path):
+    for n in (6, 32):
+        _merge_asks_config(tmp_path, id_hex_len=n)
+        assert len(ask.post(spec())["id"]) == len("ask-") + n
+
+
+def test_minted_clash_mints_again(ask, monkeypatch):
+    taken = "ask-" + "a" * 10
+    ask.ask_dir().mkdir(parents=True, exist_ok=True)
+    ask._path(taken).write_text("{}")
+    minted = [SimpleNamespace(hex="a" * 32), SimpleNamespace(hex="b" * 32)]
+    monkeypatch.setattr(ask.uuid, "uuid4", lambda: minted.pop(0))
+    assert ask.post(spec())["id"] == "ask-" + "b" * 10
+    assert minted == []
+
+
+def test_five_clashes_exit_with_could_not_mint(ask, tmp_path, monkeypatch, capsys):
+    ask.ask_dir().mkdir(parents=True, exist_ok=True)
+    ask._path("ask-" + "a" * 10).write_text("{}")
+    calls = []
+
+    def same():
+        calls.append(1)
+        return SimpleNamespace(hex="a" * 32)
+    monkeypatch.setattr(ask.uuid, "uuid4", same)
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec()))
+    assert ask.main(["post", "--spec", str(f)]) == 1
+    assert len(calls) == ask.ID_MINT_TRIES == 5
+    assert "ask: could not mint a unique id" in capsys.readouterr().err
+    assert ask.calls == []
