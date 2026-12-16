@@ -156,7 +156,7 @@ def test_ask_poll_job_registered():
 
 
 def _stored(ask, ask_id):
-    return json.loads((ask.ASK_DIR / f"{ask_id}.json").read_text())
+    return json.loads((ask.ask_dir() / f"{ask_id}.json").read_text())
 
 
 def test_missing_on_answer_defaults_to_poking_the_asking_agent(ask, tmp_path, monkeypatch):
@@ -340,3 +340,11 @@ def test_discord_timeout_not_retried(ask, monkeypatch):
     status, data = ask.real_discord("POST", "/channels/555/messages", {"content": "hi"})
     assert status == 0 and "timed out" in data["error"]
     assert len(opened) == 1
+
+
+def test_state_dir_from_config_moves_the_ask_files(ask, tmp_path):
+    (tmp_path / "config" / "asks.json").write_text(json.dumps({"state_dir": "state/asks"}))
+    aid = post(ask, tmp_path)
+    assert (tmp_path / "state" / "asks" / f"{aid}.json").exists()
+    assert not (tmp_path / "data" / "asks" / f"{aid}.json").exists()
+    assert ask.load(aid)["id"] == aid

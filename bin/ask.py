@@ -32,11 +32,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import ask_config  # noqa: E402
 import paths  # noqa: E402
 from discord_embeds import clip_embed  # noqa: E402
 
 ROOT = paths.workspace_path()
-ASK_DIR = ROOT / "data" / "asks"
+# Set only by tests and checks that point the module at a scratch tree. None means
+# the install's config decides (config/asks.json `state_dir`, default data/asks).
+ASK_DIR = None
 LOG = ROOT / "logs" / "ask.jsonl"
 API = "https://discord.com/api/v10"
 
@@ -52,6 +55,12 @@ NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
 
 class AskError(Exception):
     pass
+
+
+def ask_dir():
+    if ASK_DIR is not None:
+        return ASK_DIR
+    return ask_config.ask_dir()
 
 
 # ---- identity and config ---------------------------------------------------------
@@ -129,13 +138,13 @@ def log(event, **kw):
 def _path(ask_id):
     if not ask_id or not all(c.isalnum() or c == "-" for c in ask_id):
         raise AskError("bad ask id")
-    return ASK_DIR / f"{ask_id}.json"
+    return ask_dir() / f"{ask_id}.json"
 
 
 @contextmanager
 def locked(ask_id):
-    ASK_DIR.mkdir(parents=True, exist_ok=True)
-    with open(ASK_DIR / f"{ask_id}.lock", "w") as lk:
+    ask_dir().mkdir(parents=True, exist_ok=True)
+    with open(ask_dir() / f"{ask_id}.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         yield
 
@@ -156,7 +165,8 @@ def save(ask):
 
 def all_asks():
     out = []
-    for p in sorted(ASK_DIR.glob("*.json")) if ASK_DIR.exists() else []:
+    d = ask_dir()
+    for p in sorted(d.glob("*.json")) if d.exists() else []:
         try:
             out.append(json.loads(p.read_text()))
         except (OSError, ValueError):
