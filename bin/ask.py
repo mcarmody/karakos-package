@@ -327,6 +327,25 @@ def _option_gaps(n, o, emojis):
     return gaps
 
 
+def _kind_min_options(spec, gaps):
+    """The fewest options the spec's kind allows. A kind is `edit-grant` or a name under
+    config `kinds`; a config kind's `min_options` (1-9) replaces the default 2. Any other
+    kind is a gap."""
+    kind = spec.get("kind")
+    if kind is None or kind == "edit-grant":
+        return MIN_OPTIONS
+    entry = ask_config.load()["kinds"].get(kind) if isinstance(kind, str) else None
+    if not isinstance(entry, dict):
+        gaps.append("kind must be edit-grant or a kind named in config/asks.json")
+        return MIN_OPTIONS
+    m = entry.get("min_options", MIN_OPTIONS)
+    return m if isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= MAX_OPTIONS else MIN_OPTIONS
+
+
+def _names_ok(names):
+    return isinstance(names, list) and all(isinstance(n, str) and n.strip() for n in names)
+
+
 def validate(spec):
     """Refuse a spec that is not an ask. channel and title are immediate errors; every other
     gap is collected, so one SpecError names them all."""
@@ -338,9 +357,10 @@ def validate(spec):
     gaps = []
     if not isinstance(spec.get("problem"), str) or not spec["problem"].strip():
         gaps.append("problem")
+    lo = _kind_min_options(spec, gaps)
     opts = spec.get("options")
-    if not isinstance(opts, list) or not (MIN_OPTIONS <= len(opts) <= MAX_OPTIONS):
-        gaps.append(f"options ({MIN_OPTIONS}-{MAX_OPTIONS} entries)")
+    if not isinstance(opts, list) or not (lo <= len(opts) <= MAX_OPTIONS):
+        gaps.append(f"options ({lo}-{MAX_OPTIONS} entries)")
         opts = opts if isinstance(opts, list) else []
     emojis = set()
     for n, o in enumerate(opts, 1):
@@ -353,6 +373,10 @@ def validate(spec):
         gaps.append("recommendation (an index into options)")
     if spec.get("footer") is not None and not isinstance(spec["footer"], str):
         gaps.append("footer must be text")
+    if spec.get("ui") is not None and spec["ui"] not in UI_MODES:
+        gaps.append("ui must be buttons, reactions or both")
+    if spec.get("mention") is not None and not _names_ok(spec["mention"]):
+        gaps.append("mention must be a list of principal names")
     route = spec.get("on_answer")
     if route is None:
         if not _answer_optional(spec):
@@ -400,6 +424,49 @@ def _validate_grant(spec):
     if f"protected paths: {', '.join(globs)}. " not in spec["problem"] \
             or not spec["problem"].endswith(f". Valid for {ttl} min after approval."):
         raise SpecError("the question must list exactly the granted globs and the ttl")
+
+
+# ---- mentions, UI mode, hook-driven fields ---------------------------------------
+
+def _mention_ids(spec):
+    """Discord ids for the spec's `mention` names, in order. The resolve_principal hook maps a
+    name to {"id", "display"}; with no hook, or for a name it does not know, the spec is refused."""
+    ids = []
+    for name in spec.get("mention") or []:
+        hit = ask_config.call("resolve_principal", name)
+        if not isinstance(hit, dict) or not str(hit.get("id") or "").isdigit():
+            raise SpecError(f"unknown principal: {name}")
+        ids.append(str(hit["id"]))
+    return ids
+
+
+def _mention_users(ask, principal_ids):
+    """The user ids to ping: the owners when mention_owner is set (the owner_ids hook when it
+    defines one), then the mentioned principals. Each id once."""
+    owners = []
+    if ask["mention_owner"]:
+        hooked = ask_config.call("owner_ids")
+        owners = sorted(str(i) for i in hooked) if hooked is not None else sorted(owner_ids())
+    return list(dict.fromkeys(owners + principal_ids))
+
+
+def _ui_for(spec):
+    """The UI mode: the ui_for hook's answer, else the spec's `ui`, else config `default_ui`."""
+    hooked = ask_config.call("ui_for", spec)
+    if hooked in UI_MODES:
+        return hooked
+    if spec.get("ui") in UI_MODES:
+        return spec["ui"]
+    default = ask_config.load()["default_ui"]
+    return default if default in UI_MODES else "both"
+
+
+def _passthrough(spec, ask):
+    """Copy each spec key the config lists in passthrough_keys onto the ask, unchanged. A key the
+    ask already has is never overwritten, and a key not listed is dropped."""
+    for key in ask_config.load()["passthrough_keys"]:
+        if isinstance(key, str) and key in spec and key not in ask:
+            ask[key] = spec[key]
 
 
 # ---- rendering -------------------------------------------------------------------
@@ -667,15 +734,13 @@ def post(spec):
         spec["on_answer"] = default_route()
     validate(spec)
     cid = channel_id(spec["channel"])
+    mention_ids = _mention_ids(spec)
     ask_id = "ask-" + uuid.uuid4().hex[:10]
     now = time.time()
     rec = spec.get("recommendation")
-    ui = ask_config.load()["default_ui"]
-    if ui not in UI_MODES:
-        ui = "both"
     ask = {"id": ask_id, "status": "pending", "created_at": now,
            "expires_at": now + float(spec.get("expires_s", DEFAULT_EXPIRES_S)),
-           "answered_at": None, "ui": ui,
+           "answered_at": None, "ui": _ui_for(spec),
            "channel_id": cid, "channel_name": (str(spec["channel"]).lstrip("#") if not str(spec["channel"]).isdigit()
                             else channel_name_for(cid)),
            "title": spec["title"], "problem": spec["problem"],
@@ -689,14 +754,20 @@ def post(spec):
            "asked_by": os.environ.get("KARAKOS_SHARD") or os.environ.get("KARAKOS_AGENT", ""),
            "message_id": None, "answer": None, "wake": "pending",
            "note": None, "action_result": None}
-    if spec.get("kind") == "edit-grant":
-        ask["kind"], ask["grant"] = "edit-grant", spec["grant"]
+    if spec.get("kind") is not None:
+        ask["kind"] = spec["kind"]
+        if spec["kind"] == "edit-grant":
+            ask["grant"] = spec["grant"]
+    ask_config.call("validate_spec", spec, ask)
+    _passthrough(spec, ask)
+    ask_config.call("on_posting", ask)          # the id exists; may raise, and may add fields
     ask["embed"] = _open_embed(ask)
-    body = {"embeds": [ask["embed"]], "components": components(ask)}
-    owner = sorted(owner_ids())
-    if ask["mention_owner"] and owner:
-        body["content"] = " ".join(f"<@{o}>" for o in owner)
-        body["allowed_mentions"] = {"users": owner}
+    decorated = ask_config.call("decorate_embed", ask, ask["embed"])
+    if decorated is not None:
+        ask["embed"] = decorated
+    users = _mention_users(ask, mention_ids)
+    body = {"embeds": [ask["embed"]], "components": components(ask),
+            "content": " ".join(f"<@{u}>" for u in users), "allowed_mentions": {"users": users}}
     status, data = discord("POST", f"/channels/{cid}/messages", body)
     if status != 200 or "id" not in data:
         raise AskError(f"Discord refused the post ({status})")

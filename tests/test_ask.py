@@ -957,3 +957,139 @@ def test_post_api_does_not_run_the_cli_gate(ask, monkeypatch):
         raise AssertionError("the answer-route gate ran for post()")
     monkeypatch.setattr(ask, "require_answer_route", gate_ran)
     ask.post(spec())
+
+
+# ---- kinds, passthrough keys, mentions, UI mode (ported from the household asks) -----
+
+CARD_KIND = {"card": {"min_options": 1}}
+PRINCIPALS_HOOK = ("PRINCIPALS = {'mike': '1001', 'alice': '1002', 'bob': '1003'}\n"
+                   "def resolve_principal(name):\n"
+                   "    return {'id': PRINCIPALS[name], 'display': name} if name in PRINCIPALS else None\n")
+
+
+def test_card_kind_validates_and_is_stored(ask, tmp_path):
+    _merge_asks_config(tmp_path, kinds=CARD_KIND)
+    one = spec(kind="card", options=[{"label": "Good call"}], recommendation=0)
+    ask.validate(one)
+    a = ask.post(one)
+    assert a["kind"] == "card" and ask.load(a["id"])["kind"] == "card"
+
+
+@pytest.mark.parametrize("kind", ["note", "Card", "", 1, ["card"], True])
+def test_any_other_kind_is_rejected(ask, tmp_path, kind):
+    _merge_asks_config(tmp_path, kinds=CARD_KIND)
+    with pytest.raises(ask.SpecError, match="kind"):
+        ask.validate(spec(kind=kind))
+    with pytest.raises(ask.SpecError):
+        ask.post(spec(kind=kind))
+    assert ask.calls == []
+
+
+def test_an_ask_without_kind_has_no_kind_key(ask):
+    assert "kind" not in ask.post(spec())
+
+
+def test_config_kind_min_options_replaces_the_lower_bound(ask, tmp_path):
+    _merge_asks_config(tmp_path, kinds=CARD_KIND)
+    ask.validate(spec(kind="card", options=[{"label": "x"}], recommendation=0))
+    with pytest.raises(ask.SpecError, match="options"):
+        ask.validate(spec(options=[{"label": "x"}], recommendation=0))   # no kind: still 2 minimum
+
+
+def test_post_without_mention_has_empty_content(ask):
+    ask.post(spec())
+    payload = ask.calls[0][2]
+    assert payload["content"] == "" and payload["allowed_mentions"] == {"users": []}
+
+
+def test_unknown_mention_is_refused_before_any_post(ask):
+    with pytest.raises(ask.SpecError, match="unknown principal: nobody"):
+        ask.post(spec(mention=["nobody"]))
+    assert ask.calls == []
+
+
+def test_mention_resolves_through_the_hook(ask, tmp_path):
+    set_hooks(tmp_path, PRINCIPALS_HOOK)
+    ask.post(spec(mention=["alice", "bob"]))
+    payload = ask.calls[0][2]
+    assert payload["content"] == "<@1002> <@1003>"
+    assert payload["allowed_mentions"] == {"users": ["1002", "1003"]}
+
+
+def test_mention_owner_and_a_mention_of_the_same_id_ping_once(ask, tmp_path):
+    set_hooks(tmp_path, PRINCIPALS_HOOK)
+    ask.post(spec(mention_owner=True, mention=["mike", "alice"]))
+    payload = ask.calls[0][2]
+    assert payload["content"] == "<@1001> <@1002>"
+    assert payload["allowed_mentions"] == {"users": ["1001", "1002"]}
+
+
+def test_mention_owner_uses_the_owner_ids_hook(ask, tmp_path):
+    set_hooks(tmp_path, "def owner_ids():\n    return ['1004', '1005']\n")
+    ask.post(spec(mention_owner=True))
+    assert ask.calls[0][2]["allowed_mentions"] == {"users": ["1004", "1005"]}
+
+
+def test_buttons_ask_posts_rows_of_five_and_no_reactions(ask):
+    opts = [{"label": "x" * 100}] + [{"label": f"opt{i}"} for i in range(1, 7)]
+    a = ask.post(spec(options=opts, recommendation=0, ui="buttons"))
+    rows = ask.calls[0][2]["components"]
+    assert [len(r["components"]) for r in rows] == [5, 2] and all(r["type"] == 1 for r in rows)
+    btns = [b for r in rows for b in r["components"]]
+    assert [b["style"] for b in btns] == [1] + [2] * 6          # recommendation 0 is primary
+    assert btns[0]["label"] == ("1. " + "x" * 100)[:80] and btns[1]["label"] == "2. opt1"
+    assert [c[0] for c in ask.calls].count("PUT") == 0
+    assert a["ui"] == "buttons" and a["embed"]["footer"]["text"] == f"Press a button to answer · ask {a['id']}"
+
+
+def test_buttons_ask_seeds_no_reactions_and_poll_reads_none(ask):
+    a = ask.post(spec(ui="buttons"))
+    assert a["ui"] == "buttons" and ask.calls[0][2]["components"]
+    assert [c[0] for c in ask.calls].count("PUT") == 0
+    ask.calls.clear()
+    ask.poll()
+    assert not any("/reactions/" in c[1] for c in ask.calls)
+
+
+def test_ui_for_hook_picks_the_mode(ask, tmp_path):
+    set_hooks(tmp_path, "def ui_for(raw):\n    return 'reactions' if raw.get('title') == 'Protected' else None\n")
+    a = ask.post(spec(title="Protected"))
+    payload = ask.calls[0][2]
+    assert a["ui"] == "reactions" and not payload["components"]
+    assert [c[0] for c in ask.calls].count("PUT") == 2
+    assert ask.post(spec())["ui"] == "both"
+
+
+def test_bad_spec_ui_is_refused(ask):
+    with pytest.raises(ask.SpecError, match="ui must be"):
+        ask.validate(spec(ui="sometimes"))
+
+
+def test_passthrough_keys_are_copied_and_nothing_else(ask, tmp_path):
+    _merge_asks_config(tmp_path, passthrough_keys=["extra", "status"])
+    a = ask.post(spec(extra={"n": 1}, blocked_waiter="amos", status="answered"))
+    assert a["extra"] == {"n": 1} and ask.load(a["id"])["extra"] == {"n": 1}
+    assert "blocked_waiter" not in a and a["status"] == "pending"
+
+
+def test_validate_spec_hook_sees_the_raw_spec_and_the_ask(ask, tmp_path):
+    set_hooks(tmp_path, "def validate_spec(raw, clean):\n    clean['checked_by'] = raw['title']\n")
+    assert ask.post(spec())["checked_by"] == "T"
+
+
+def test_decorate_embed_hook_recolours_the_open_embed(ask, tmp_path):
+    set_hooks(tmp_path, "def decorate_embed(ask, embed):\n    embed['color'] = 0xFEE75C\n    return embed\n")
+    a = ask.post(spec())
+    assert ask.calls[0][2]["embeds"][0]["color"] == 0xFEE75C and a["embed"]["color"] == 0xFEE75C
+
+
+def test_on_posting_runs_before_the_post_and_may_raise(ask, tmp_path):
+    set_hooks(tmp_path, "def on_posting(ask):\n"
+                        "    if ask['title'] == 'Stop':\n"
+                        "        raise RuntimeError('not posted')\n"
+                        "    ask['stamp'] = ask['id']\n")
+    with pytest.raises(RuntimeError):
+        ask.post(spec(title="Stop"))
+    assert ask.calls == []
+    a = ask.post(spec())
+    assert a["stamp"] == a["id"] and ask.load(a["id"])["stamp"] == a["id"]
