@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -76,6 +77,15 @@ def test_validate_refuses_each_case_distinctly(ask, over, needle):
 
 def test_null_recommendation_with_reason_ok(ask):
     ask.validate(spec(recommendation=None, no_recommendation="coin flip"))
+    a = ask.post(spec(recommendation=None, no_recommendation="Only the owner knows."))
+    assert {"name": "No recommendation", "value": "Only the owner knows."} in a["embed"]["fields"]
+
+
+def test_null_recommendation_without_reason_rejected(ask):
+    with pytest.raises(ask.SpecError, match="no_recommendation"):
+        ask.validate(spec(recommendation=None))
+    with pytest.raises(ask.SpecError, match="no_recommendation"):
+        ask.validate(spec(recommendation=None, no_recommendation="   "))
 
 
 def test_embed_marks_recommended_and_recolours(ask, tmp_path):
@@ -769,3 +779,181 @@ def test_cli_post_without_server_id_prints_no_url_line(ask, tmp_path, capsys):
     assert ask.main(["post", "--spec", str(f)]) == 0
     cap = capsys.readouterr()
     assert cap.out.strip().startswith("ask-") and cap.err == ""
+
+
+# ---- spec validation: format gate, answer route, options -------------------------------
+
+@pytest.mark.parametrize("bad", [
+    {"options": [{"label": "only"}]},
+    {"options": [{"label": str(i)} for i in range(10)]},
+    {"recommendation": 7},
+    {"title": ""},
+])
+def test_bad_spec_rejected(ask, bad):
+    with pytest.raises(ask.AskError):
+        ask.post(spec(**bad))
+    assert ask.calls == [] and ask.all_asks() == []
+
+
+@pytest.mark.parametrize("bad,needle", [
+    ({"problem": "  "}, "problem"),
+    ({"options": [{"label": "only"}]}, "options"),
+    ({"options": [{"label": str(i)} for i in range(10)]}, "options"),
+    ({"options": [{"label": "A"}, {"label": " "}]}, "label"),
+    ({"recommendation": 9}, "recommendation"),
+    ({"recommendation": -1}, "recommendation"),
+])
+def test_cli_post_rejects_format_violations_exit_2(ask, tmp_path, capsys, bad, needle):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec(**bad)))
+    assert ask.main(["post", "--spec", str(f)]) == 2
+    assert needle in capsys.readouterr().err
+    assert ask.calls == [] and ask.all_asks() == []
+
+
+def test_cli_post_lists_every_gap(ask, tmp_path, capsys):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec(problem="", options=[{"label": "x"}], recommendation=4)))
+    assert ask.main(["post", "--spec", str(f)]) == 2
+    err = capsys.readouterr().err
+    assert "ask spec rejected, missing/invalid:" in err
+    assert "problem" in err and "options" in err and "recommendation" in err
+
+
+def test_command_allowlist_enforced(ask, tmp_path):
+    _merge_asks_config(tmp_path, allowed_commands=["bin/example-card-hook.py"])
+    for argv in (["/bin/rm", "-rf", "x"], ["bin/other.sh"], ["bin/example-card-hook.py-evil"],
+                 ["../bin/example-card-hook.py"], []):
+        with pytest.raises(ask.SpecError):
+            ask.validate(spec(on_answer={"type": "command", "argv": argv}))
+    with pytest.raises(ask.SpecError, match="allowed_commands"):
+        ask.validate(spec(on_answer={"type": "command", "argv": ["/bin/rm", "-rf", "x"]}))
+    with pytest.raises(ask.SpecError, match="allowed_commands"):
+        ask.validate(spec(options=[{"label": "A", "action": ["/bin/sh", "-c", "x"]}, {"label": "B"}]))
+    ask.validate(spec(on_answer={"type": "command", "argv": ["bin/example-card-hook.py", "approve", "x"]}))
+    ask.validate(spec(options=[{"label": "A", "action": ["bin/example-card-hook.py", "approve"]}, {"label": "B"}]))
+
+
+def test_no_command_accepted_without_allowed_commands(ask, tmp_path):
+    with pytest.raises(ask.SpecError, match="none configured"):
+        ask.validate(spec(on_answer={"type": "command", "argv": ["bin/example-card-hook.py"]}))
+
+
+def test_null_recommendation_gap_is_collected_with_others(ask):
+    with pytest.raises(ask.SpecError) as e:
+        ask.validate(spec(problem="", recommendation=None))
+    assert "problem" in str(e.value) and "no_recommendation" in str(e.value)
+
+
+def test_bare_string_options_are_labels(ask):
+    a = ask.post(spec(options=["Yes", "No"], recommendation=0))
+    assert [o["label"] for o in a["options"]] == ["Yes", "No"]
+    assert a["options"][0]["rationale"] == ""
+    assert [f["name"] for f in a["embed"]["fields"]] == [
+        f"{ask.NUMBER_EMOJI[0]} Yes (recommended)", f"{ask.NUMBER_EMOJI[1]} No"]
+
+
+def test_footer_is_stored_and_shown(ask):
+    a = ask.post(spec(footer="For the owner · also on your phone"))
+    assert a["footer"] == "For the owner · also on your phone"
+    assert ask.build_embed(a)["footer"]["text"] == "For the owner · also on your phone"
+
+
+def test_post_buttons_are_numbered_with_primary_for_the_recommended_only(ask):
+    a = ask.post(spec(options=["A", "B", "C"], recommendation=2))
+    btns = [b for row in ask.calls[0][2]["components"] for b in row["components"]]
+    assert [(b["label"], b["style"]) for b in btns] == [("1. A", 2), ("2. B", 2), ("3. C", 1)]
+
+
+URL_OPTIONS = [{"label": "Add password", "url": "https://hub.example/save/{ask_id}"}, {"label": "Skip"}]
+
+
+def test_url_option_renders_a_style_5_link_button_with_the_ask_id(ask, tmp_path):
+    a = ask.post(spec(options=URL_OPTIONS, recommendation=1))
+    btns = [b for row in ask.calls[0][2]["components"] for b in row["components"]]
+    assert btns[0] == {"type": 2, "style": 5, "label": "Add password",
+                       "url": f"https://hub.example/save/{a['id']}"}
+    assert btns[1]["custom_id"] == f"kask2:{a['id']}:1" and btns[1]["style"] == 1
+    assert btns[1]["label"] == "2. Skip"
+    assert _stored(ask, a["id"])["options"][0]["url"] == f"https://hub.example/save/{a['id']}"
+    puts = [c for c in ask.calls if c[0] == "PUT"]
+    assert len(puts) == 1                      # the link option gets no reaction
+
+
+@pytest.mark.parametrize("url", ["http://hub.example/x", "javascript:alert(1)", "hub.example", "https://a b", ""])
+def test_url_option_without_https_is_rejected(ask, url):
+    with pytest.raises(ask.SpecError, match="https"):
+        ask.validate(spec(options=[{"label": "Go", "url": url}, {"label": "No"}]))
+
+
+def test_url_option_takes_no_action(ask):
+    with pytest.raises(ask.SpecError, match="takes no action"):
+        ask.validate(spec(options=[{"label": "Go", "url": "https://hub.example/x",
+                                    "action": ["bin/example-card-hook.py"]}, {"label": "No"}]))
+
+
+def test_url_option_is_never_an_answer(ask, tmp_path):
+    a = ask.post(spec(options=URL_OPTIONS, recommendation=1))
+    assert ask.cmd_answer(a["id"], 0, "1001") == "ignored"
+    assert ask.load(a["id"])["status"] == "pending"
+    assert ask.cmd_answer(a["id"], 1, "1001") == "answered"
+
+
+def test_option_emojis_used_for_field_names_and_validated(ask):
+    a = ask.post(spec(recommendation=None, no_recommendation="x",
+                      options=[{"label": "Approve", "emoji": "✅"}, {"label": "Deny", "emoji": "🚫"}]))
+    assert [f["name"] for f in a["embed"]["fields"]][:2] == ["✅ Approve", "🚫 Deny"]
+    assert ask._emoji(a, 0) == "✅" and ask._emoji(a, 1) == "🚫"
+    assert ask._emoji({"options": [{"label": "x"}]}, 0) == ask.NUMBER_EMOJI[0]
+    reactions = [c[1] for c in ask.calls if c[0] == "PUT"]
+    assert reactions[0].endswith(f"{urllib.parse.quote('✅')}/@me")
+    assert reactions[1].endswith(f"{urllib.parse.quote('🚫')}/@me")
+    with pytest.raises(ask.SpecError, match="emoji"):
+        ask.validate(spec(options=[{"label": "A", "emoji": "🔥"}, {"label": "B"}]))
+    with pytest.raises(ask.SpecError, match="emoji"):
+        ask.validate(spec(options=[{"label": "A", "emoji": "✅"}, {"label": "B", "emoji": "✅"}]))
+
+
+def test_cli_post_refuses_ask_with_no_answer_route(ask, tmp_path, monkeypatch, capsys):
+    for k in ("KARAKOS_AGENT", "KARAKOS_SHARD"):
+        monkeypatch.delenv(k, raising=False)
+    bare = {k: v for k, v in spec().items() if k != "on_answer"}
+    with pytest.raises(ask.SpecError, match="answer route"):
+        ask.require_answer_route(bare)
+    ask.require_answer_route({**bare, "poll_only": True})
+    ask.require_answer_route({**bare, "on_answer": {"type": "buzz", "shard": "main"}})
+    acts = [{"label": o["label"], "action": ["bin/example-card-hook.py"]} for o in spec()["options"]]
+    ask.require_answer_route({**bare, "options": acts})
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(bare))
+    assert ask.main(["post", "--spec", str(f)]) == 2
+    assert "answer route" in capsys.readouterr().err and ask.calls == []
+    monkeypatch.setenv("KARAKOS_AGENT", "main")          # the default route satisfies the gate
+    ask.require_answer_route(bare)
+    assert ask.main(["post", "--spec", str(f)]) == 0
+
+
+def test_poll_only_ask_is_stored_without_on_answer(ask, monkeypatch):
+    monkeypatch.delenv("KARAKOS_AGENT", raising=False)
+    bare = {k: v for k, v in spec().items() if k != "on_answer"}
+    a = ask.post({**bare, "poll_only": True})
+    assert a["poll_only"] is True and a["on_answer"] is None
+    with pytest.raises(ask.SpecError, match="on_answer"):
+        ask.validate(bare)
+
+
+def test_placeholder_args_pass_validation_and_are_stored(ask, tmp_path):
+    _merge_asks_config(tmp_path, allowed_commands=["bin/example-card-hook.py"])
+    s = spec(options=[{"label": "Approve it", "action": ["bin/example-card-hook.py", "approve", "{label}-{index}"]},
+                      {"label": "Deny"}])
+    ask.validate(s)
+    a = ask.post(s)
+    assert a["options"][0]["action"] == {"type": "command",
+                                         "argv": ["bin/example-card-hook.py", "approve", "{label}-{index}"]}
+
+
+def test_post_api_does_not_run_the_cli_gate(ask, monkeypatch):
+    def gate_ran(spec):
+        raise AssertionError("the answer-route gate ran for post()")
+    monkeypatch.setattr(ask, "require_answer_route", gate_ran)
+    ask.post(spec())
