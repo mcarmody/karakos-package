@@ -182,7 +182,7 @@ A note is prose and is read from a file with `--note-file PATH`, or from stdin w
 | `cancelled` | `cancel` | `"status": "cancelled"` |
 | `resolved` | `resolve` | `"status": "resolved"` |
 
-`list` and `poll` read only `pending` asks. An answer to any other ask gets `already` or `closed`. A file from an older version loads with `open` read as `pending`.
+`list` shows pending asks only. `poll` reads reactions and expiry for pending asks, and it retries a failed `buzz` or `poke` wake on an answered ask. An answer to any ask that is not pending gets `already` or `closed`. Files from older versions load through a normaliser: `open` reads as `pending`, and `created` and `expires` read as `created_at` and `expires_at`.
 
 The `wake` field tracks delivery of the answer's route: `pending` (not run yet), `sent`, or `wake_failed` (a `buzz` or `poke` route that did not deliver; retried by `poll` and `watch`).
 
@@ -210,7 +210,7 @@ Each ask is `<state_dir>/<id>.json`, written atomically under a per-ask lock. Th
 | `answer` | the answer record (see below); `null` until answered, and absent after a dismissal or a resolve | `{"index": 0, "label": "local", ...}` |
 | `wake` | `pending`, `sent` or `wake_failed` | `"wake": "sent"` |
 | `action_result` | what the answer ran: `{type, exit, out, err}`, or `{type, exit: null, error}` when it could not run | `{"type": "poke", "exit": 0, "out": "", "err": ""}` |
-| `note` | the cancel, resolve or dismiss note | `"note": "no longer needed"` |
+| `note` | the note from cancel, resolve or dismiss, or the note `poll` sets on expiry (`No answer before the ask expired.` or `message deleted`) | `"note": "no longer needed"` |
 | `kind` | the kind, when given | `"kind": "ticket"` |
 | `grant` | the grant block, for `edit-grant` | `{"agent": "main", "paths": ["config/*.json"], "ttl_min": 30}` |
 | `visuals` | stored visuals: `n`, `kind`, `name`, `mime`, `bytes`, `caption`, `stored` (relative to the ask dir) | `{"n": 0, "kind": "image", "name": "chart.png", "stored": "ask-7c1e0f3a9b/visual-0.png"}` |
@@ -245,7 +245,7 @@ The install owns `asks.json`, in the config directory. The package ships only `c
 | Key | Default | Meaning | Example |
 |---|---|---|---|
 | `state_dir` | `"data/asks"` | where ask files live, under the workspace root. Absolute or escaping paths are refused | `"state_dir": "data/asks"` |
-| `custom_id_prefix` | `"kask2"` | prefix of the answer buttons' custom ids | `"custom_id_prefix": "kask2"` |
+| `custom_id_prefix` | `"kask2"` | prefix of the answer buttons' custom ids. The relay's button handler matches only `kask2:`, so keep the default unless the relay changes with it | `"custom_id_prefix": "kask2"` |
 | `default_ui` | `"both"` | UI mode when neither the hook nor the spec sets `ui` | `"default_ui": "buttons"` |
 | `allowed_commands` | `[]` | relative script paths under the workspace root that an option action, `on_answer` command, or kind hook may run. Compared after normalising. With none, no command is accepted | `"allowed_commands": ["scripts/build-host.sh"]` |
 | `kinds` | `{}` | kinds: `{"<name>": {"min_options": 1, "on_dismiss": [...], "on_text": [...]}}`. `min_options` is 1 to 9 (default 2). `on_dismiss` and `on_text` are argv lists; `{ask_id}` and `{text_file}` are filled in. `{text_file}` is a private temp file holding the words of a text answer, deleted afterwards | `"kinds": {"ticket": {"min_options": 1, "on_dismiss": ["scripts/tickets.sh", "{ask_id}"]}}` |
