@@ -935,11 +935,18 @@ def test_cli_post_refuses_ask_with_no_answer_route(ask, tmp_path, monkeypatch, c
 
 def test_poll_only_ask_is_stored_without_on_answer(ask, monkeypatch):
     monkeypatch.delenv("KARAKOS_AGENT", raising=False)
+    monkeypatch.delenv("KARAKOS_SHARD", raising=False)
     bare = {k: v for k, v in spec().items() if k != "on_answer"}
     a = ask.post({**bare, "poll_only": True})
     assert a["poll_only"] is True and a["on_answer"] is None
     with pytest.raises(ask.SpecError, match="on_answer"):
         ask.validate(bare)
+
+
+def test_poll_only_ask_gets_no_default_route_inside_an_agent(ask, monkeypatch):
+    monkeypatch.setenv("KARAKOS_AGENT", "main")       # an agent's default route must not wake it
+    bare = {k: v for k, v in spec().items() if k != "on_answer"}
+    assert ask.post({**bare, "poll_only": True})["on_answer"] is None
 
 
 def test_placeholder_args_pass_validation_and_are_stored(ask, tmp_path):
