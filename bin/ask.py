@@ -663,7 +663,7 @@ def _stored_option(o, ask_id):
 def post(spec):
     """Validate, post and store an ask. Returns the stored ask; its `id` is the handle."""
     spec = dict(spec)
-    if not spec.get("on_answer") and default_route():
+    if not spec.get("on_answer") and not _answer_optional(spec) and default_route():
         spec["on_answer"] = default_route()
     validate(spec)
     cid = channel_id(spec["channel"])
