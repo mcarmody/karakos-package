@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -11,6 +12,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+import ask_config  # noqa: E402
 
 
 @pytest.fixture(params=[None, "state/asks"], ids=["state-unset", "state-set"])
@@ -81,7 +84,7 @@ def test_embed_marks_recommended_and_recolours(ask, tmp_path):
     a = ask.load(aid)
     e = ask.build_embed(a)
     assert e["color"] == ask.BLUE
-    assert any("(recommended)" in f["name"] and f["name"].startswith("2.") for f in e["fields"])
+    assert any("(recommended)" in f["name"] and f["name"].startswith(ask.NUMBER_EMOJI[1]) for f in e["fields"])
     assert ask.cmd_answer(aid, 0, "1001") == "answered"
     assert ask.build_embed(ask.load(aid))["color"] == ask.GREEN
     aid2 = post(ask, tmp_path)
@@ -92,7 +95,7 @@ def test_embed_marks_recommended_and_recolours(ask, tmp_path):
 def test_owner_answer_fires_once_second_refused_nonowner_ignored(ask, tmp_path):
     aid = post(ask, tmp_path)
     assert ask.cmd_answer(aid, 0, "2002") == "ignored"
-    assert ask.load(aid)["status"] == "open"
+    assert ask.load(aid)["status"] == "pending"
     assert ask.cmd_answer(aid, 1, "1001") == "answered"
     assert ask.cmd_answer(aid, 0, "1001") == "already"
     assert ask.wakes == [aid]
@@ -132,7 +135,7 @@ def test_cancel_resolve_expiry(ask, tmp_path):
     ask.close(a1, "cancelled", "x")
     ask.close(a2, "resolved", "settled elsewhere")
     d = ask.load(a3)
-    d["expires"] = 1
+    d["expires_at"] = 1
     ask.save(d)                      # expired while the process was down
     ask.cmd_poll()
     assert [ask.load(i)["status"] for i in (a1, a2, a3)] == ["cancelled", "resolved", "expired"]
@@ -267,7 +270,7 @@ def test_resolve_empty_note_refused(ask, tmp_path):
     note = tmp_path / "empty.txt"
     note.write_text("  \n", encoding="utf-8")
     assert ask.main(["resolve", aid, "--note-file", str(note)]) == 1
-    assert ask.load(aid)["status"] == "open"
+    assert ask.load(aid)["status"] == "pending"
 
 
 def test_cancel_note_file(ask, tmp_path):
@@ -351,3 +354,230 @@ def test_state_dir_from_config_moves_the_ask_files(ask, tmp_path):
     assert (tmp_path / "state" / "asks" / f"{aid}.json").exists()
     assert not (tmp_path / "data" / "asks" / f"{aid}.json").exists()
     assert ask.load(aid)["id"] == aid
+
+
+# ---- schema, rendering, edit_open, list, exit codes -------------------------------
+
+def _stored_file(ask, ask_id):
+    return ask.ask_dir() / f"{ask_id}.json"
+
+
+def _edit(ask, ask_id, **fields):
+    p = _stored_file(ask, ask_id)
+    j = json.loads(p.read_text())
+    j.update(fields)
+    p.write_text(json.dumps(j))
+
+
+def test_post_builds_embed_buttons_and_state(ask):
+    a = ask.post({**spec(), "mention_owner": True})
+    method, path, payload = ask.calls[0]
+    assert method == "POST" and path == "/channels/555/messages"
+    assert payload["content"] == "<@1001>" and payload["allowed_mentions"] == {"users": ["1001"]}
+    assert "flags" not in payload                     # rich embed: SUPPRESS_EMBEDS must not be set
+    e = payload["embeds"][0]
+    assert e["title"] == "T" and e["description"] == "P"
+    assert [f["name"] for f in e["fields"]] == [f"{ask.NUMBER_EMOJI[0]} A", f"{ask.NUMBER_EMOJI[1]} B (recommended)"]
+    assert e["fields"][0]["value"] == "ra"
+    assert e["footer"]["text"] == f"Press a button to answer · ask {a['id']}"
+    assert [c[0] for c in ask.calls].count("PUT") == 2      # one reaction per option
+    assert _stored(ask, a["id"])["status"] == "pending" and _stored(ask, a["id"])["message_id"] == "900"
+
+
+def test_expiry_after_14_days(ask, tmp_path):
+    a = post(ask, tmp_path)
+    created = time.time() - 15 * 86400
+    _edit(ask, a, created_at=created, expires_at=created + 14 * 86400)
+    ask.reactions = {0: [1001]}                       # a late answer must not resurrect it
+    ask.calls.clear()
+    assert ask.poll()["expired"] == 1
+    assert ask.all_asks()[0]["status"] == "expired"
+    patch = [c for c in ask.calls if c[0] == "PATCH"][0]
+    assert patch[2]["embeds"][0]["color"] == ask.GREY
+
+
+def test_cli_post_prints_id(ask, tmp_path, capsys):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps(spec()))
+    assert ask.main(["post", "--spec", str(f)]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("ask-") and ask.all_asks()[0]["id"] == out
+    assert ask.main(["list"]) == 0 and out in capsys.readouterr().out
+
+
+def test_poll_and_list_skip_cancelled(ask, tmp_path, capsys):
+    a = ask.post(spec())
+    b = ask.post(spec())
+    _edit(ask, b["id"], status="cancelled")
+    ask.calls.clear()
+    assert ask.poll()["pending"] == 1
+    assert len(ask.calls) == len(a["options"])       # reaction GETs for the one pending ask only
+    capsys.readouterr()
+    assert ask.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert a["id"] in out and b["id"] not in out
+
+
+def test_valid_index_has_no_no_recommendation_field(ask):
+    a = ask.post({**spec(), "recommendation": 0, "no_recommendation": "ignored"})
+    assert a["no_recommendation"] == ""
+    assert all(f["name"] != "No recommendation" for f in a["embed"]["fields"])
+
+
+def test_every_closing_edit_clears_components(ask):
+    for close in (lambda i: ask.close(i, "cancelled", "n"), lambda i: ask.close(i, "resolved", "n")):
+        ask.calls.clear()
+        close(ask.post(spec())["id"])
+        patch = [c for c in ask.calls if c[0] == "PATCH"][0]
+        assert patch[2]["components"] == [] and patch[2]["embeds"]
+
+
+# ---- the on_close hook: a real hooks file, written per test -----------------------
+
+RECORDING_HOOK = ("def on_close(ask):\n"
+                  "    with open(OUT, 'a') as f:\n"
+                  "        f.write(ask['id'] + '\\n')\n")
+RAISING_HOOK = "def on_close(ask):\n    raise RuntimeError('hub on fire')\n"
+
+
+class Closed:
+    """The ids the on_close hook was called with, one per line in a file the hook appends to."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def ids(self):
+        return self.path.read_text().split() if self.path.exists() else []
+
+    def clear(self):
+        if self.path.exists():
+            self.path.unlink()
+
+
+def _hooks(tmp_path, body):
+    """Point config/asks.json `hooks` at a file holding `body`, keeping the other keys."""
+    rec = tmp_path / "closed.txt"
+    (tmp_path / "hooks.py").write_text(f"OUT = {str(rec)!r}\n" + body)
+    cfg_path = tmp_path / "config" / "asks.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    cfg["hooks"] = "hooks.py"
+    cfg_path.write_text(json.dumps(cfg))
+    return Closed(rec)
+
+
+def test_answering_a_pending_ask_clears_once(ask, tmp_path):
+    closed = _hooks(tmp_path, RECORDING_HOOK)
+    a = ask.post(spec())
+    assert ask.cmd_answer(a["id"], 1, "1001") == "answered"
+    assert closed.ids() == [a["id"]]     # the answer saves twice; only the first save closes it
+
+
+def test_cancel_resolve_dismiss_and_expiry_each_clear_once(ask, tmp_path):
+    closed = _hooks(tmp_path, RECORDING_HOOK)
+    a = ask.post(spec())
+    ask.close(a["id"], "cancelled", "n")
+    assert closed.ids() == [a["id"]]
+    closed.clear()
+    b = ask.post(spec())
+    ask.close(b["id"], "resolved", "done in chat")
+    assert closed.ids() == [b["id"]]
+    closed.clear()
+    c = ask.post(spec())
+    ask.close(c["id"], "dismissed", "Dismissed in the app")
+    assert closed.ids() == [c["id"]]
+    closed.clear()
+    e = ask.post(spec())
+    created = time.time() - 15 * 86400
+    _edit(ask, e["id"], created_at=created, expires_at=created + 14 * 86400)
+    assert ask.poll()["expired"] == 1
+    assert closed.ids() == [e["id"]]
+
+
+def test_posting_or_resaving_does_not_clear(ask, tmp_path):
+    closed = _hooks(tmp_path, RECORDING_HOOK)
+    a = ask.post(spec())
+    assert closed.ids() == []                                   # a new ask has no old file
+    ask.save(json.loads(_stored_file(ask, a["id"]).read_text()))
+    assert closed.ids() == []                                   # still pending
+    ask.close(a["id"], "cancelled", "n")
+    closed.clear()
+    ask.save(json.loads(_stored_file(ask, a["id"]).read_text()))
+    assert closed.ids() == []                                   # already closed
+
+
+def test_a_bad_status_file_counts_as_no_status(ask, tmp_path):
+    closed = _hooks(tmp_path, RECORDING_HOOK)
+    a = ask.post(spec())
+    closed.clear()
+    _stored_file(ask, a["id"]).write_text("{not json")
+    ask.save({"id": a["id"], "status": "cancelled"})
+    assert closed.ids() == []
+
+
+def test_a_raising_hook_does_not_stop_the_save(ask, tmp_path):
+    _hooks(tmp_path, RAISING_HOOK)
+    a = ask.post(spec())
+    ask.close(a["id"], "cancelled", "n")
+    assert json.loads(_stored_file(ask, a["id"]).read_text())["status"] == "cancelled"
+    assert "on_close-error" in ask.LOG.read_text() and "hub on fire" in ask.LOG.read_text()
+
+
+def test_legacy_open_file_loads_as_pending(ask):
+    ask.ask_dir().mkdir(parents=True, exist_ok=True)
+    legacy = {"id": "ask-legacy001", "status": "open", "created": 1000.0, "expires": 1000.0 + 86400,
+              "channel_id": "555", "channel_name": "main", "title": "T", "problem": "P",
+              "options": [{"label": "A", "rationale": ""}, {"label": "B", "rationale": ""}],
+              "recommendation": 1, "no_recommendation": "", "on_answer": {"type": "poke", "agent": "main"},
+              "message_id": "900", "answer": None, "wake": "pending"}
+    (ask.ask_dir() / "ask-legacy001.json").write_text(json.dumps(legacy))
+    a = ask.load("ask-legacy001")
+    assert a["status"] == "pending"
+    assert a["created_at"] == 1000.0 and a["expires_at"] == 1000.0 + 86400
+    assert [x["id"] for x in ask.all_asks()] == ["ask-legacy001"]
+
+
+def test_edit_open_patches_stored_embed_and_keeps_buttons(ask):
+    a = ask.post(spec())
+    ask.calls.clear()
+    assert ask.edit_open(a) is True
+    method, path, body = ask.calls[-1]
+    assert method == "PATCH" and path == "/channels/555/messages/900"
+    assert body["embeds"] == [a["embed"]]
+    assert body["components"] and body["components"][0]["components"][0]["custom_id"] == f"kask2:{a['id']}:0"
+
+
+def test_edit_open_sends_an_edited_embed(ask):
+    a = ask.post(spec())
+    a["embed"]["title"] = "Edited"
+    ask.save(a)
+    ask.calls.clear()
+    assert ask.edit_open(ask.load(a["id"])) is True
+    assert ask.calls[-1][2]["embeds"][0]["title"] == "Edited"
+
+
+def test_list_line_format_and_all(ask, capsys):
+    a = ask.post(spec())
+    assert ask.main(["list"]) == 0
+    assert capsys.readouterr().out.strip() == f"{a['id']}  #main  0h  T  [A | B]"
+    ask.close(a["id"], "cancelled", "n")
+    assert ask.main(["list"]) == 0 and capsys.readouterr().out == ""
+    assert ask.main(["list", "--all"]) == 0
+    assert capsys.readouterr().out.strip() == f"{a['id']}  cancelled  #main  0h  T  [A | B]"
+
+
+def test_spec_error_exits_2_and_stores_nothing(ask, tmp_path):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({**spec(), "options": [{"label": "A"}]}))
+    assert ask.main(["post", "--spec", str(f)]) == 2
+    assert ask.calls == [] and ask.all_asks() == []
+
+
+def test_other_errors_exit_1(ask):
+    assert ask.main(["resolve", "ask-missing001", "--note", "x"]) == 1
+
+
+def test_custom_id_prefix_from_config(ask, tmp_path):
+    cfg = tmp_path / "config" / "asks.json"
+    cfg.write_text(json.dumps({"custom_id_prefix": "ask"}))
+    a = ask.post(spec())
+    assert ask.components(a)[0]["components"][0]["custom_id"] == f"ask:{a['id']}:0"
