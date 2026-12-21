@@ -479,6 +479,42 @@ def test_mention_only_unmapped_role_mention_is_silent(adapter):
     assert adapter.routed == []
 
 
+class FakeMe:
+    def __init__(self, role_ids):
+        self.roles = [FakeRole(r) for r in role_ids]
+
+
+def _in_guild_where_bot_holds(message, role_ids):
+    guild = FakeGuild()
+    guild.me = FakeMe(role_ids)
+    message.guild = guild
+    return message
+
+
+def test_mention_only_unmapped_role_the_bot_holds_routes(adapter):
+    """A shared role ("all bots") reaches the agent with no role_id_env mapping."""
+    msg = FakeMessage(MIKE, "<@&778> anyone?", channel_id=MENTION_ONLY_CHANNEL,
+                      role_mentions=[FakeRole(UNMAPPED_ROLE_ID)])
+    deliver(adapter, _in_guild_where_bot_holds(msg, [UNMAPPED_ROLE_ID]))
+    assert adapter.routed == [("amos", "<@&778> anyone?")]
+
+
+def test_mention_only_unmapped_role_the_bot_lacks_is_silent(adapter):
+    msg = FakeMessage(MIKE, "<@&778> anyone?", channel_id=MENTION_ONLY_CHANNEL,
+                      role_mentions=[FakeRole(UNMAPPED_ROLE_ID)])
+    deliver(adapter, _in_guild_where_bot_holds(msg, [999]))
+    assert adapter.routed == []
+
+
+def test_role_mention_agent_prefers_the_mapped_role(adapter, relay):
+    msg = _in_guild_where_bot_holds(
+        FakeMessage(MIKE, "x", role_mentions=[FakeRole(UNMAPPED_ROLE_ID), FakeRole(ROLE_ID)]),
+        [UNMAPPED_ROLE_ID])
+    assert relay._role_mention_agent(msg, adapter.user) == "amos"
+    assert relay._role_mention_agent(FakeMessage(MIKE, "x"), adapter.user) is None
+    assert relay._role_mention_agent(msg, None) == "amos"
+
+
 def test_mention_only_beats_reply_gate_when_both_are_set(adapter):
     """A channel that sets both keys is mention_only: no gate, no name-opener."""
     deliver(adapter, FakeMessage(MIKE, "amos, add milk", channel_id=BOTH_KEYS_CHANNEL))

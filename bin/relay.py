@@ -910,6 +910,34 @@ def _own_bot_ids(agent, user=None) -> set:
     return ids
 
 
+def _role_mention_agent(message, user=None):
+    """The agent a role mention addresses, or None.
+
+    A role mapped by `discord.role_id_env` wins. Otherwise a mentioned role
+    that the relay's own bot member holds in this guild addresses the agent
+    that posts as that bot, so a shared role such as "all bots" reaches it
+    with no config and no judgement call by the model.
+    """
+    roles = getattr(message, "role_mentions", None) or ()
+    for role in roles:
+        agent = discord_role_id_to_agent.get(role.id)
+        if agent:
+            return agent
+    if not roles or user is None:
+        return None
+    me = getattr(getattr(message, "guild", None), "me", None)
+    held = {getattr(r, "id", None) for r in (getattr(me, "roles", None) or ())}
+    if not any(role.id in held for role in roles):
+        return None
+    agent = discord_id_to_agent.get(user.id)
+    if agent is None and registry_obj is not None:
+        try:
+            agent = getattr(registry_obj.primary(), "name", None)
+        except Exception:
+            agent = None
+    return agent
+
+
 _GRANT_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?/\[\]-]+")
 
 
@@ -1130,11 +1158,7 @@ class DiscordAdapter(discord.Client):
                 target_agent = discord_id_to_agent[mention.id]
                 break
         if target_agent is None:
-            for role in getattr(message, "role_mentions", None) or ():
-                agent = discord_role_id_to_agent.get(role.id)
-                if agent:
-                    target_agent = agent
-                    break
+            target_agent = _role_mention_agent(message, getattr(self, "user", None))
 
         # System commands run here, not in the agent. An agent that has stopped
         # reading its queue cannot process its own `/clear`, and that is the
@@ -2246,9 +2270,8 @@ class DiscordAdapter(discord.Client):
             "is_bot": message.author.bot,
             "content": content,
             "message_id": str(message.id),
-            "mentions_agent": any(m.id in discord_id_to_agent for m in message.mentions) or any(
-                r.id in discord_role_id_to_agent
-                for r in getattr(message, "role_mentions", None) or ()),
+            "mentions_agent": any(m.id in discord_id_to_agent for m in message.mentions) or (
+                _role_mention_agent(message, getattr(self, "user", None)) is not None),
             "attachments": attachments,
         }
         if thread_parent:
