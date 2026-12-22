@@ -118,8 +118,9 @@ def test_server_records_people_per_server_and_notes_a_new_name(harness):
         async with h:
             h.script(default={"text": "ok", "delay_ms": 0})
             await _put(h, "m1", "alice_old", IAN, "G1")
+            # The end state, not in-progress (1): a turn can finish between two polls.
             await h.wait_for(lambda: h._query(
-                "SELECT processed FROM message_queue WHERE message_id='m1'")[0]["processed"] == 1)
+                "SELECT processed FROM message_queue WHERE message_id='m1'")[0]["processed"] == 2)
             await _put(h, "m2", "Alice", IAN, "G2")
             await _put(h, "m3", "Alice", IAN, "G2")
             await _put(h, "m4", "a bot", "99", is_bot=True)
