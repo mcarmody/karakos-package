@@ -298,6 +298,16 @@ def test_setup_sh_accepts_answers_and_never_prompts_in_that_mode():
     assert r.returncode == 2 and "needs a file" in r.stderr
 
 
+def test_setup_sh_stamps_the_data_folder_before_anything_writes_into_it():
+    text = (ROOT / "setup.sh").read_text()
+    stamp = text.index("-m lib.graph init \"${SCRIPT_DIR}/data\"")
+    assert stamp < text.index("lib/buildq.py\" init")
+    # An agent is registered on its channels, so the channels come first.
+    channels = text.index("jq '.' > \"$CHANNELS_CONFIG\"")
+    agents = text.index("bin/create-agent.sh")
+    assert stamp < channels < agents
+
+
 def test_install_sh_pins_main_and_passes_answers_through():
     s = (ROOT / "install.sh").read_text()
     assert 'KARAKOS_BRANCH="${KARAKOS_BRANCH:-main}"' in s

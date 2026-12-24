@@ -13,7 +13,7 @@ packages. `bin/setup-server.py` serves this folder on 127.0.0.1 and answers the 
 | `js/api.js` | requests, and the one place that reads reply shapes |
 | `google.html` | where Google's sign-in ends: `google.html?result=ok` or `google.html?result=failed` |
 | `style.css`, `mark.svg`, `fonts/` | the look. Source Sans 3 is under the Open Font License (`fonts/OFL.txt`) |
-| `dev/` | a mock server and a browser walk. Do not serve this folder |
+| `dev/` | a mock server, the real server with stand-ins (`real-server.py`) and a browser walk. The setup server does not serve this folder |
 
 Labels, help texts, order and defaults come from `GET /api/schema`. A section or field the code
 does not know is still drawn, from the schema alone.
@@ -34,6 +34,9 @@ python3 wizard/dev/walk.py /tmp/shots
 python3 wizard/dev/walk.py /tmp/shots --dark
 python3 wizard/dev/walk.py /tmp/shots --width 390 --height 844
 ```
+
+`walk.py OUT_DIR --server real` runs the same walk against `lib/setup_server/`, with stand-ins for
+Discord, Google, `claude`, the connection tests and `setup.sh`. Use it after a change to the server.
 
 The mock prints an address to open; its opening comment lists the values it refuses. `walk.py` needs Playwright with
 Chromium. It goes through every page as a person would, saves a picture of each, and fails on low

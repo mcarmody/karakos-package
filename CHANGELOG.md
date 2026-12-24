@@ -18,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Windows WSL2 installer and VM control (`install.ps1`, `bin/vm/karakos-vm.ps1`): WSL2 is now the default install path (`-Docker` keeps the Docker Desktop path), with SHA-256 verified Ubuntu 24.04 rootfs import, `/etc/karakos-vm` marker guard, opt-in `.wslconfig` updates with backup, a sign-in task that keeps it running, a Start menu shortcut, `--progress-json`-style output for the app, and tests with a fake `wsl.exe` in `tests/test_windows_vm.py`.
 
+- Installer: setup server (`bin/setup-server.py`, `lib/setup_server/`) on 127.0.0.1:8790 serves the setup pages and their API: a one-time start address, saved drafts with secrets never sent back, connection tests, Claude and Google sign-in, and `setup.sh --native` run with its progress streamed and secrets removed. It stops ten minutes after a finished install.
 - Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
 
 ### Added
