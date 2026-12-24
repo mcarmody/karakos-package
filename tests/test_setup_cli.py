@@ -1,6 +1,7 @@
 """Tests for bin/setup-cli.py driven through a real pty with fake connectors."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import pty
@@ -50,23 +51,23 @@ def fake_bot(token):
     if token == BAD_TOKEN:
         raise ConnectorError("Discord refused the bot token. Copy it again from the Developer Portal.")
     return {
-        "bot_id": "111222333444555666",
+        "bot_id": "1" * 18,
         "name": "HearthBot",
         "avatar_url": "",
         "message_content_intent": True,
     }
 
 def fake_guilds(token):
-    return [{"id": "222333444555666777", "name": "Hearth Home"}]
+    return [{"id": "2" * 18, "name": "Hearth Home"}]
 
 def fake_channels(token, guild):
-    return [{"id": "333444555666777888", "name": "signals"}]
+    return [{"id": "3" * 18, "name": "signals"}]
 
 def fake_create_channel(token, guild, name):
-    return {"id": "444555666777888999", "name": name}
+    return {"id": "4" * 18, "name": name}
 
 def fake_guild_owner(token, guild):
-    return {"id": "555666777888999000", "name": "Alex"}
+    return {"id": "5" * 18, "name": "Alex"}
 
 discord_conn.bot = fake_bot
 discord_conn.guilds = fake_guilds
@@ -330,8 +331,8 @@ def test_full_run_answers_only(tmp_path: Path):
     assert errors == [], errors
     assert loaded["system_name"] == "Hearth"
     assert loaded["owner_name"] == "Alex"
-    assert loaded["channel_general"] == "444555666777888999"
-    assert loaded["owner_discord_id"] == "555666777888999000"
+    assert loaded["channel_general"] == "4" * 18
+    assert loaded["owner_discord_id"] == "5" * 18
     assert loaded["mail_provider"] == "gmail"
 
 
@@ -411,10 +412,10 @@ def test_resume_saved_progress(tmp_path: Path):
         s.wait_for_new("Press Enter to begin...", pos)
         pos = len(s.buf)
         s.sendline("")
-        s.wait_for_new(r"Default: Hearth[\s\S]*?> ", pos)
+        s.wait_for_new(r"Now: Hearth[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("")  # keep Hearth
-        s.wait_for_new(r"Default: Alex[\s\S]*?> ", pos)
+        s.wait_for_new(r"Now: Alex[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("")  # keep Alex
         s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
@@ -454,6 +455,9 @@ def test_wrong_discord_token_then_fix(tmp_path: Path):
         s.wait_for_new(r"\[p\]aste token, Enter keeps current, \[b\] back: ", pos)
         pos = len(s.buf)
         s.sendline("")
+        s.wait_for_new(r"Go on without it for now\? \[y/N\]: ", pos)
+        pos = len(s.buf)
+        s.sendline("y")
         s.wait_for_new(r"Model for your assistant[\s\S]*?Choose 1-3: ", pos)
         pos = len(s.buf)
         s.sendline("")
@@ -482,7 +486,7 @@ def test_wrong_discord_token_then_fix(tmp_path: Path):
     assert rc == 130
     state = tmp_path / "home" / ".config" / "karakos-setup" / "answers.json"
     saved = json.loads(state.read_text(encoding="utf-8"))
-    assert saved["discord_bot_id"] == "111222333444555666"
+    assert saved["discord_bot_id"] == "1" * 18
 
 
 def test_ctrl_c_keeps_progress(tmp_path: Path):
@@ -548,22 +552,70 @@ def test_google_oauth_helpers():
     t.join(timeout=3.0)
     assert holder.get("code") == "auth-code-123"
 
-    # Loopback callback state mismatch
+    # A wrong state is refused and does not end the wait for the real answer.
     holder2: dict = {}
 
-    def _listen_bad():
-        try:
-            holder2["code"] = google_conn.wait_for_callback("expected-state", port=port, timeout=5.0)
-        except Exception as exc:
-            holder2["err"] = exc
+    def _listen_again():
+        holder2["code"] = google_conn.wait_for_callback("expected-state", port=port, timeout=5.0)
 
-    t2 = threading.Thread(target=_listen_bad, daemon=True)
+    t2 = threading.Thread(target=_listen_again, daemon=True)
     t2.start()
     time.sleep(0.15)
+    base = f"http://127.0.0.1:{port}/oauth/google/callback"
     with pytest.raises(urllib.error.HTTPError) as exc_info:
-        urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/oauth/google/callback?state=wrong-state&code=auth-code-123"
-        )
+        urllib.request.urlopen(f"{base}?state=wrong-state&code=stolen")
     assert exc_info.value.code == 400
+    urllib.request.urlopen(f"{base}?state=expected-state&code=right").close()
     t2.join(timeout=3.0)
-    assert "state did not match" in str(holder2.get("err", "")).lower()
+    assert holder2.get("code") == "right"
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("setup_cli_unit", ROOT / "bin" / "setup-cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GOOD = {
+    "system_name": "Hearth", "owner_name": "Alex", "discord_bot_token": "fake", "discord_bot_id": "1" * 18,
+    "discord_server_id": "2" * 18, "channel_general": "3" * 18, "channel_signals": "4" * 18, "owner_discord_id": "5" * 18,
+}
+
+
+def test_problems_are_found_before_the_install_and_name_no_keys():
+    cli = _module()
+    assert cli._problems(GOOD) == []
+    found = cli._problems({**GOOD, "owner_name": "", "discord_bot_token": ""})
+    assert [title for title, _ in found] == ["Names and place", "Discord"]
+    assert found[1][1] == "Bot token is missing."
+    found = cli._problems({**GOOD, "mail_provider": "gmail"})
+    assert all("_" not in text for _, text in found) and len(found) == 2
+
+
+def test_skipping_a_section_leaves_it_as_it_was(tmp_path, monkeypatch):
+    cli = _module()
+    mail = next(s for s in cli.schema.SECTIONS if s.id == "mail")
+    wizard = cli.Wizard({"mail_provider": "none"}, tmp_path / "answers.json")
+    monkeypatch.setitem(cli.CONNECTOR_CHECKS, "mail", lambda a: cli.CheckResult(False, "Refused.", {}))
+    replies = iter(["2", "alex@example.com", "1", "s"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "app-password")
+    assert wizard.run_section(mail) == cli.NAV_SKIP
+    assert wizard.answers["mail_provider"] == "none" and not wizard.answers["mail_password"]
+    assert wizard._section_status(mail) == "skipped"
+    assert cli._problems({**GOOD, **wizard.answers}) == []
+
+
+def test_token_is_found_when_claude_wraps_to_the_terminal(tmp_path, monkeypatch):
+    cli = _module()
+    token = "sk-ant-oat01-" + "a1B2" * 25
+    fake = tmp_path / "claude"
+    fake.write_text(f"#!{sys.executable}\n"
+                    "import os, textwrap\n"
+                    f"print('\\n'.join(textwrap.wrap('{token}', os.get_terminal_size(1).columns)))\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    with open(os.devnull) as nothing:
+        monkeypatch.setattr(cli.sys, "stdin", nothing)
+        assert cli._run_claude_setup_token() == token

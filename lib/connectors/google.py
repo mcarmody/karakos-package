@@ -115,9 +115,9 @@ def wait_for_callback(expected_state: str, *, host: str = CALLBACK_HOST,
             state = (params.get("state") or [""])[0]
             if not state or not hmac.compare_digest(state, expected_state):
                 self._reply(400, "Sign-in failed",
-                            "The sign-in check did not match. Close this tab and try again.")
-                outcome["error"] = "Google sign-in state did not match. Try again."
-                return
+                            "This address belongs to another sign-in. Close this tab and use the "
+                            "newest link.")
+                return  # Any program may call this port: go on waiting for the real answer.
             if params.get("error"):
                 self._reply(400, "Sign-in cancelled",
                             "Google did not finish sign-in. Close this tab and return to the terminal.")

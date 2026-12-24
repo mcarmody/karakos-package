@@ -12,6 +12,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import getpass
 import json
 import os
@@ -19,6 +21,7 @@ import pty
 import re
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -177,15 +180,33 @@ def _read_line(prompt: str, *, secret: bool = False) -> str:
     return input(prompt)
 
 
+def _plain_error(err: str) -> str:
+    """The answers module names keys; a person knows the label."""
+    def label(match):
+        field = schema.field_by_key(match.group(1))
+        return field.label if field else match.group(0)
+    text = re.sub(r" \(or '[a-z0-9_]+_env'\)$", "", err)
+    text = re.sub(r"'([a-z0-9]+(?:_[a-z0-9]+)+)'", label, text)
+    text = re.sub(r"\b([a-z0-9]+(?:_[a-z0-9]+)+)\b", label, text)
+    text = re.sub(r"^missing required field (.+)$", r"\1 is missing", text)
+    return text[:1].upper() + text[1:] + "."
+
+
 def _format_current(field: schema.Field, value: str) -> str:
     if schema.is_secret(field):
         return "set" if value else "not set"
     if not value:
-        return field.default or "not set"
+        if not field.default:
+            return "not set"
+        value = field.default
     if field.type == "choice":
         for k, label in field.choices:
             if k == value:
-                return f"{k} ({label})"
+                return label
+    if field.type == "bool":
+        return "yes" if value == "true" else "no"
+    if field.type == "multiline":
+        return ", ".join(line for line in value.split("\n") if line)
     return value
 
 
@@ -204,8 +225,12 @@ def _validate_single_field(field: schema.Field, answers: dict) -> str:
     needle = f"'{field.key}'"
     for err in errors:
         if needle in err:
-            return err
+            return _plain_error(err)
     return ""
+
+
+def _clearable(field: schema.Field) -> bool:
+    return not field.required and field.type not in ("choice", "bool")
 
 
 def _show_more_help(field: schema.Field) -> None:
@@ -213,23 +238,24 @@ def _show_more_help(field: schema.Field) -> None:
     _print_wrapped(f"Help for {field.label}:", indent="  ")
     if field.help:
         _print_wrapped(field.help, indent="    ")
-    _print_wrapped(f"Type: {field.type}", indent="    ")
     if field.required:
         _print_wrapped("This setting is required.", indent="    ")
     if field.default:
-        _print_wrapped(f"Default: {field.default}", indent="    ")
+        _print_wrapped(f"Default: {_format_current(field, field.default)}", indent="    ")
     if field.link:
         _print_wrapped(f"Where to find it: {field.link}", indent="    ")
     if field.type == "choice" and field.choices:
         _print_wrapped("Options:", indent="    ")
         for idx, (k, label) in enumerate(field.choices, 1):
-            _print_wrapped(f"{idx}) {k}: {label}", indent="      ")
+            _print_wrapped(f"{idx}) {label}", indent="      ")
     elif field.type == "bool":
         _print_wrapped("Enter y (yes) or n (no).", indent="    ")
     elif field.type == "snowflake":
         _print_wrapped("A Discord ID is 15 to 25 digits.", indent="    ")
     elif field.type == "multiline":
         _print_wrapped("Enter one item per line. Leave a line blank to finish.", indent="    ")
+    if _clearable(field):
+        _print_wrapped("Enter - to clear the value.", indent="    ")
     print()
 
 
@@ -251,9 +277,9 @@ def prompt_field(field: schema.Field, answers: dict, *, optional_section: bool =
         status = "set" if current else "not set"
         _print_wrapped(f"Current: {status}", indent="  ")
     elif effective != "":
-        _print_wrapped(f"Default: {effective}", indent="  ")
+        _print_wrapped(f"{'Now' if current else 'Default'}: {_format_current(field, effective)}", indent="  ")
 
-    hint_parts = ["Enter keeps current", "? help", "b back"]
+    hint_parts = ["Enter keeps it" if effective else "Enter leaves it empty" if not field.required else "Type a value", "? help", "b back"]
     if optional_section:
         hint_parts.append("s skip section")
     _print_wrapped("[" + ", ".join(hint_parts) + "]", indent="  ")
@@ -277,6 +303,8 @@ def prompt_field(field: schema.Field, answers: dict, *, optional_section: bool =
                 return NAV_SKIP, current
             if stripped == "":
                 return NAV_NEXT, current
+            if stripped == "-":
+                return NAV_NEXT, ""
             lines = [stripped]
             while True:
                 nxt = _read_line(f"  Line {len(lines) + 1} (blank finishes): ", secret=is_sec).strip()
@@ -306,6 +334,9 @@ def prompt_field(field: schema.Field, answers: dict, *, optional_section: bool =
                 print(_red("  This value is required."))
                 continue
             return NAV_NEXT, val
+
+        if raw == "-" and _clearable(field):
+            return NAV_NEXT, ""
 
         if field.type == "bool":
             low = raw.lower()
@@ -365,6 +396,9 @@ def _run_claude_setup_token() -> str:
 
     def _run_pty() -> int:
         master_fd, slave_fd = pty.openpty()
+        # Very wide: at 80 columns the program breaks the token and the sign-in
+        # address over several lines, and neither can be copied or found.
+        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 1000, 0, 0))
         proc = subprocess.Popen(
             ["claude", "setup-token"],
             stdin=slave_fd,
@@ -451,17 +485,16 @@ class Wizard:
             print(_green(f"  OK: {result.message}"))
             return "ok"
         print(_red(f"  Check failed: {result.message}"))
+        skip_word = "[s]kip this section, " if section.optional else ""
         while True:
-            raw = input("  What next? [f]ix, [s]kip, [k]eep anyway: ").strip().lower()
+            raw = input(f"  What next? [f]ix, {skip_word}[k]eep anyway: ").strip().lower()
             if raw in ("f", "fix", ""):
                 return "fix"
-            if raw in ("s", "skip"):
-                if section.optional:
-                    self.skipped_optional.add(section.id)
+            if raw in ("s", "skip") and section.optional:
                 return "skip"
             if raw in ("k", "keep"):
                 return "keep"
-            print(_red("  Please enter f, s, or k."))
+            print(_red("  Please enter one of the letters in brackets."))
 
     def run_welcome(self) -> None:
         print()
@@ -529,7 +562,12 @@ class Wizard:
                 self.save()
                 break
             if raw == "":
-                break
+                if cur or (Path.home() / ".claude" / ".credentials.json").is_file():
+                    break
+                _print_wrapped("Karakos cannot answer without a Claude sign-in.", indent="  ")
+                if _prompt_yes_no("  Go on without it for now?", default=False):
+                    break
+                continue
             if raw == "?":
                 _show_more_help(token_field)
                 continue
@@ -584,11 +622,9 @@ class Wizard:
                 info = discord_conn.bot(token)
             except ConnectorError as exc:
                 print(_red(f"  Discord check failed: {exc}"))
-                choice = input("  What next? [f]ix token, [m]anual IDs, [s]kip, [b] back: ").strip().lower()
+                choice = input("  What next? [f]ix token, [m]anual IDs, [b] back: ").strip().lower()
                 if choice in ("b", "back"):
                     return NAV_BACK
-                if choice in ("s", "skip"):
-                    return NAV_NEXT
                 if choice in ("m", "manual"):
                     rest = [f for f in section.fields if f.key != "discord_bot_token"]
                     return self._run_field_list(rest, optional_section=False)
@@ -763,6 +799,30 @@ class Wizard:
         return NAV_NEXT
 
     def run_section(self, section: schema.Section) -> str:
+        """Run one section. Skipping an optional one leaves it as it was before."""
+        before = {f.key: self.answers.get(f.key, "") for f in section.fields}
+        check_before = self.check_results.get(section.id)
+        nav = self._run_section(section)
+        if nav != NAV_SKIP:
+            self.skipped_optional.discard(section.id)
+            return nav
+        self.answers.update(before)
+        self.check_results.pop(section.id, None)
+        if check_before:
+            self.check_results[section.id] = check_before
+        self.skipped_optional.add(section.id)
+        self.save()
+        print(_dim(f"  Skipped {section.title}."))
+        return nav
+
+    def _is_off(self, section: schema.Section) -> bool:
+        """True when an optional section has nothing to check."""
+        switch = {"mail": "mail_provider", "calendar": "calendar_mode"}.get(section.id)
+        if switch:
+            return (self.answers.get(switch) or "none") == "none"
+        return not any(self.answers.get(f.key) for f in section.fields if schema.is_secret(f) or f.type == "url")
+
+    def _run_section(self, section: schema.Section) -> str:
         if section.id == "claude":
             return self.run_claude_section(section)
         if section.id == "discord":
@@ -780,8 +840,6 @@ class Wizard:
             if nav == NAV_BACK:
                 return NAV_BACK
             if nav == NAV_SKIP:
-                self.skipped_optional.add(section.id)
-                print(_dim(f"  Skipped {section.title}."))
                 return NAV_SKIP
 
             advanced_fields = [
@@ -792,10 +850,10 @@ class Wizard:
                 if _prompt_yes_no(f"  Configure advanced {section.title.lower()} settings?", default=False):
                     anav = self._run_field_list(advanced_fields, optional_section=section.optional)
                     if anav == NAV_SKIP:
-                        self.skipped_optional.add(section.id)
                         return NAV_SKIP
 
-            if section.check:
+            self.check_results.pop(section.id, None)
+            if section.check and not self._is_off(section):
                 outcome = self._run_check_prompt(section)
                 if outcome == "fix":
                     continue
@@ -806,17 +864,11 @@ class Wizard:
     def _section_status(self, section: schema.Section) -> str:
         if section.id in self.check_results:
             return "connected" if self.check_results[section.id].ok else "check failed"
-        if section.id in self.skipped_optional:
-            return "skipped"
-        if section.id == "mail":
-            return "set" if self.answers.get("mail_provider", "none") != "none" else "not set"
-        if section.id == "calendar":
-            return "set" if self.answers.get("calendar_mode", "none") != "none" else "not set"
         for f in section.fields:
             val = self.answers.get(f.key, "")
-            if val and val != f.default:
-                return "set"
-        return "not set"
+            if val and val != f.default and schema.is_visible(f, self.answers):
+                return "set, not checked" if section.check else "set"
+        return "skipped" if section.id in self.skipped_optional else "not set"
 
     def run_optional_menu(self) -> str:
         optional = [s for s in schema.SECTIONS if s.optional]
@@ -868,7 +920,15 @@ class Wizard:
                 f"  Enter to {action_word}, section number to edit, or 'b' back: "
             ).strip().lower()
             if raw in ("", "i", "install", "y", "yes"):
-                return NAV_NEXT
+                problems = _problems(self.answers)
+                if not problems:
+                    return NAV_NEXT
+                print()
+                print(_red("  Some answers are missing or not right yet:"))
+                for section_title, problem in problems:
+                    _print_wrapped(f"- {section_title}: {problem}", indent="  ", subsequent_indent="    ")
+                input("  Press Enter to see the sections again: ")
+                continue
             if raw == "b":
                 return NAV_BACK
             if raw.isdigit():
@@ -889,6 +949,38 @@ def _build_output_answers(draft: dict) -> dict:
         elif f.default != "" and not f.required and f.key != "primary_agent_name":
             out[f.key] = f.default
     return out
+
+
+def _problems(draft: dict) -> list[tuple[str, str]]:
+    """What setup.sh would refuse, as (section title, plain sentence)."""
+    values, errors = setup_answers.resolve(_build_output_answers(draft), {})
+    if not errors:
+        errors = setup_answers.validate(values)
+    found = []
+    for err in errors:
+        key = re.search(r"'([a-z0-9_]+)'", err)
+        title = next((s.title for s in schema.SECTIONS for f in s.fields if key and f.key == key.group(1)), "Settings")
+        found.append((title, _plain_error(err)))
+    return found
+
+
+def _setup_service(action: str) -> None:
+    """The browser wizard uses the same port and the same saved answers, so only
+    one of the two may run. Without the service this does nothing."""
+    unit = Path.home() / ".config" / "systemd" / "user" / "karakos-setup.service"
+    if unit.is_file() and shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", action, "karakos-setup.service"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+@contextlib.contextmanager
+def _browser_wizard_paused():
+    _setup_service("stop")
+    try:
+        yield
+    finally:
+        # After a finished setup the unit's own condition keeps it off.
+        _setup_service("start")
 
 
 def _run_install(answers: dict, state_path: Path) -> int:
@@ -927,13 +1019,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     answers_only = Path(args.answers_only) if args.answers_only else None
 
+    with _browser_wizard_paused():
+        return _run_wizard(answers_only)
+
+
+def _run_wizard(answers_only: Path | None) -> int:
     state_path = progress_path()
     answers = load_progress(state_path)
     if answers:
         print()
         _print_wrapped(f"Found saved progress at {state_path}.")
-        if not _prompt_yes_no("Resume where you left off?", default=True):
-            answers = {}
+        try:
+            if not _prompt_yes_no("Resume where you left off?", default=True):
+                answers = {}
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return 130
 
     wizard = Wizard(answers, state_path)
     required_sections = [s for s in schema.SECTIONS if not s.optional]
@@ -972,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_green(f"Wrote answers to {answers_only}."))
             return 0
         return _run_install(final_answers, state_path)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         wizard.save()
         print()
         _print_wrapped(
