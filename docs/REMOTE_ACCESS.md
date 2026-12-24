@@ -1,68 +1,51 @@
-# Reaching the dashboard from outside your home
+# Putting the dashboard on the web
 
-The dashboard has its own login (a password). It
-listens on `127.0.0.1` and speaks plain HTTP, so it is safe at home and
-unsafe on the internet as it stands. Remote access is wiring: something that
-terminates HTTPS and forwards to the dashboard on the same machine. Nothing in
-the package has to change.
+The dashboard has its own login and listens on `127.0.0.1` over plain HTTP. To
+reach it from anywhere, put nginx in front of it on the same machine, with a
+free HTTPS certificate. You then open `https://dash.example.com` in any browser
+and sign in. Nothing extra is installed on your phone or laptop.
 
-Do not open the dashboard by setting `DASHBOARD_BIND=0.0.0.0` and forwarding a
-router port to it. That publishes plain HTTP, and the session cookie travels
-unencrypted.
+The dashboard login is the lock, so use a long password and keep the machine
+updated. Leave `DASHBOARD_BIND` at `127.0.0.1`: nginx reaches the dashboard over
+loopback. Never forward a router port straight to the dashboard, because that
+sends your password over plain HTTP.
 
-Both options below leave `DASHBOARD_BIND` at `127.0.0.1`, because the proxy or
-Tailscale runs on the same machine and reaches the dashboard over loopback.
-The agent server stays on loopback too (see [NATIVE.md](NATIVE.md), "Network
-exposure").
+The commands are for Ubuntu or Debian. Replace `dash.example.com` with your own
+name throughout.
 
-Whichever option you pick, add this to `config/.env` once the dashboard is
-served over HTTPS, then restart the dashboard:
+## 1. Point a name at your home
+
+At your DNS provider, add an `A` record for `dash.example.com` with your home's
+public IP address (`curl -4 https://ifconfig.me` prints it). If your internet
+provider changes that address, update the record, or use a provider with a
+dynamic DNS updater.
+
+## 2. Forward two ports
+
+In your router, forward TCP ports 80 and 443 to this machine. Forward nothing
+else. Give the machine a fixed address in the router first, so the rule keeps
+working.
+
+## 3. Install nginx and certbot
 
 ```bash
-KARAKOS_COOKIE_SECURE=1
+sudo apt install nginx certbot python3-certbot-nginx
 ```
 
-Without it the session cookie is not marked `Secure`.
+If the machine has a firewall, allow both ports: `sudo ufw allow 'Nginx Full'`.
 
-## Option 1 (default): Tailscale
+## 4. Add the site
 
-Only devices signed in to your Tailscale network can reach the dashboard. No
-router ports are opened and no public DNS record is needed.
-
-1. Install Tailscale on the host and on each device you will use, and sign in
-   to the same account on all of them.
-2. In the Tailscale admin console, enable HTTPS certificates for your network.
-3. On the host, publish the dashboard (the default port is 3000; use
-   `DASHBOARD_PORT` if you changed it):
-
-   ```bash
-   sudo tailscale serve --bg 3000
-   tailscale serve status
-   ```
-
-   `status` prints the address, which looks like `https://host.tailnet-name.ts.net`.
-4. Set `KARAKOS_COOKIE_SECURE=1` as above and restart the dashboard.
-5. Open the address from a device on your Tailscale network and sign in.
-
-Do not use `tailscale funnel`: it publishes the dashboard to the whole
-internet, which is Option 2 without the control.
-
-## Option 2: nginx on a public address
-
-Use this only if you need a public URL. The dashboard login is then the only
-lock, so choose a long password and keep the host patched.
-
-Requirements: a DNS name pointing at your home address (for example
-`dash.example.com`), ports 80 and 443 forwarded to the host, and a
-certificate. certbot with its renewal timer handles the certificate.
-
-A minimal server block:
+Create `/etc/nginx/sites-available/karakos`. Change `3000` if you set
+`DASHBOARD_PORT`.
 
 ```nginx
 server {
-    listen 443 ssl;
+    listen 80;
+    listen [::]:80;
     server_name dash.example.com;
-    # ssl_certificate and ssl_certificate_key: written by certbot
+
+    client_max_body_size 26m;       # chat attachments
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -80,24 +63,51 @@ server {
 }
 ```
 
-Then:
+Turn it on:
 
-- Set `KARAKOS_COOKIE_SECURE=1` and restart the dashboard.
-- Redirect port 80 to 443.
-- Rate-limit the login route at the proxy, for example with `limit_req`.
-- Firewall the dashboard port so only the proxy can reach it.
+```bash
+sudo ln -s /etc/nginx/sites-available/karakos /etc/nginx/sites-enabled/karakos
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Do not sign in yet: this address is plain HTTP until the next step.
+
+## 5. Add HTTPS
+
+```bash
+sudo certbot --nginx --redirect -d dash.example.com
+```
+
+certbot gets the certificate, adds the port 443 settings to the file above,
+sends plain HTTP visitors to HTTPS, and renews the certificate on a timer.
+
+## 6. Mark the cookie secure
+
+Add this line to `config/.env`, then restart the dashboard:
+
+```bash
+KARAKOS_COOKIE_SECURE=1
+```
+
+```bash
+systemctl --user restart karakos-dashboard.service
+```
 
 ## Checking it
 
-- From outside your network the address should load over HTTPS and show the
-  login page. The plain `http://` address should redirect or refuse.
-- `curl -sI https://your-address` should return 200 or a redirect to `/login`,
-  and the session cookie set after login should carry `Secure`.
-- From the same network, `http://host:3000` should fail unless you meant
-  to open it (`DASHBOARD_BIND`).
+- With your phone off the home Wi-Fi, open `https://dash.example.com`. It should
+  show the login page.
+- `curl -sI https://dash.example.com` should return 200 or a redirect to `/login`.
+- `sudo certbot renew --dry-run` should succeed.
+- From another device at home, `http://<machine>:3000` should fail.
 
 ## If something is wrong
 
+- **certbot cannot verify the name:** the DNS record is wrong or has not spread
+  yet, or port 80 is not reaching this machine.
+- **It works away from home but not at home:** some routers do not send traffic
+  for your own public address back inside. Add a local DNS entry for the name
+  that points at the machine's home address.
 - **The page loads but chat hangs or stops mid-reply:** the proxy is buffering
   or timing out. Check `proxy_buffering off` and the read timeout.
 - **You are logged out on every request:** the cookie is `Secure` and the
