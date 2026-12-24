@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# bin/git-remote — authenticated git wrapper for remote operations
+# (Mnemosyne friction proposal P-2, 2026-09-01).
+#
+# Deliberately NOT named `git` — git has real local-only uses (status, log,
+# diff, commit, branch) that talk to no remote and must never carry a
+# credential header. This is a separate command an agent chooses
+# explicitly for anything that touches a remote (fetch/pull/push/clone/
+# ls-remote/etc.), replacing the hand-built
+# `git -c http.extraHeader="AUTHORIZATION: basic $(...)" ...` prefix
+# (12 of those in 7 days, all retyped from CLAUDE.md prose).
+#
+# Token is read fresh for this one call only, via git_authed() (an ephemeral
+# GIT_CONFIG_KEY/VALUE header, never argv, never written to any git config
+# file) — same posture as 2026-08-29's hardening, this only removes the
+# retyping. Since 2026-11-08 the token is a GitHub App installation token
+# (bin/gh-app-token) when the App is installed on the remote's owner, else the
+# PAT (owners without an App installation, unparseable remote, any mint error).
+set -euo pipefail
+WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC1091
+source "$WS/bin/lib/gh-auth.sh"
+git_authed "$@"

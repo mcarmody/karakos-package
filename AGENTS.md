@@ -17,6 +17,7 @@ Operating, repairing or contributing to an install: read
 | `wizard/` | Browser setup wizard pages (plain HTML/CSS/JS, served by `bin/setup-server.py`) |
 | `vm/` | Lima VM template (`vm/lima/karakos.yaml`) and systemd user unit for the setup server (`vm/karakos-setup.service`) |
 | `desktop/` | Native desktop wrappers: `desktop/macos/` (`Karakos.app`, Swift/AppKit) and `desktop/windows/` (`KarakosSetup.exe`, .NET 4.8 WinForms) |
+| `fleet/` | A snapshot of tools from a running household installation, with its own `README.md` and tests. Nothing here imports it. Do not edit: the next export replaces it |
 | `mcp/` | MCP tool servers (`tools-server.py` discovers `skills/`) |
 | `skills/` | Agent tools: `skills/<name>/tools.json` + `scripts/` (not Claude Code's `SKILL.md` feature) |
 | `agents/` | `templates/*.md` (primary, monitor, builder, reviewer, shard, onboarding), `CORE.md`, `HOUSE_STYLE.md`; per-agent dirs are created by setup |

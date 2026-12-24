@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""llm — talk to the local LLM on the desktop via Ollama.
+
+Usage:
+    llm "prompt"                          # default model (llama3:8b), to stdout
+    llm -m qwen3:32b "prompt"             # specific model
+    llm --list                             # list available models
+    llm --status                           # check server health
+    echo "prompt" | llm                    # read from stdin
+    llm -s "you are X" -m llama3:8b "..." # custom system prompt
+
+Env:
+    OLLAMA_HOST           default http://<desktop-ip>:11434
+    OLLAMA_DEFAULT_MODEL  default llama3:8b
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import requests
+
+_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+import hosts as _hosts  # noqa: E402
+
+DEFAULT_HOST = os.environ.get("OLLAMA_HOST", f"http://{_hosts.windows_host_ip()}:11434")
+DEFAULT_MODEL = os.environ.get("OLLAMA_DEFAULT_MODEL", "llama3:8b")
+
+
+def cmd_status(host):
+    try:
+        r = requests.get(f"{host}/api/tags", timeout=5)
+        r.raise_for_status()
+        models = [m.get("name") for m in r.json().get("models", [])]
+        print(f"Host: {host}")
+        print(f"Default model: {DEFAULT_MODEL}")
+        print(f"Reachable: yes")
+        print(f"Models ({len(models)}):")
+        for m in models:
+            print(f"  - {m}")
+        return 0
+    except Exception as e:
+        print(f"Host: {host}")
+        print(f"Reachable: NO ({e})", file=sys.stderr)
+        return 1
+
+
+def cmd_list(host):
+    try:
+        r = requests.get(f"{host}/api/tags", timeout=5)
+        r.raise_for_status()
+        for m in r.json().get("models", []):
+            d = m.get("details", {})
+            size_gb = round((m.get("size") or 0) / 1e9, 1)
+            print(f"{m.get('name'):<40s} {size_gb:>5.1f} GB  {d.get('parameter_size','?'):<7s}  {d.get('quantization_level','?')}")
+        return 0
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_generate(host, prompt, model, system, max_tokens, temperature, stream, raw, timeout):
+    body = {
+        "model": model,
+        "prompt": prompt,
+        "stream": stream,
+    }
+    if system:
+        body["system"] = system
+    opts = {}
+    if max_tokens is not None:
+        opts["num_predict"] = max_tokens
+    if temperature is not None:
+        opts["temperature"] = temperature
+    if opts:
+        body["options"] = opts
+    try:
+        if stream:
+            with requests.post(f"{host}/api/generate", json=body, stream=True, timeout=timeout) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    sys.stdout.write(chunk.get("response", ""))
+                    sys.stdout.flush()
+                    if chunk.get("done"):
+                        break
+                sys.stdout.write("\n")
+        else:
+            r = requests.post(f"{host}/api/generate", json=body, timeout=timeout)
+            r.raise_for_status()
+            data = r.json()
+            if raw:
+                print(json.dumps(data, indent=2))
+            else:
+                print(data.get("response", ""))
+        return 0
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("prompt", nargs="?", help="The prompt (or read from stdin if omitted)")
+    ap.add_argument("-m", "--model", default=DEFAULT_MODEL, help=f"Model name (default: {DEFAULT_MODEL})")
+    ap.add_argument("-s", "--system", help="System prompt")
+    ap.add_argument("-n", "--max-tokens", type=int, help="Max tokens to generate")
+    ap.add_argument("-t", "--temperature", type=float, help="Sampling temperature")
+    ap.add_argument("--host", default=DEFAULT_HOST, help=f"Ollama host (default: {DEFAULT_HOST})")
+    ap.add_argument("--list", action="store_true", help="List available models")
+    ap.add_argument("--status", action="store_true", help="Check server status")
+    ap.add_argument("--no-stream", action="store_true", help="Wait for full response instead of streaming")
+    ap.add_argument("--raw", action="store_true", help="Print full JSON response (with --no-stream)")
+    ap.add_argument("--timeout", type=int, default=300, help="HTTP timeout in seconds")
+    args = ap.parse_args()
+
+    if args.status:
+        return cmd_status(args.host)
+    if args.list:
+        return cmd_list(args.host)
+
+    if args.prompt is None:
+        if sys.stdin.isatty():
+            ap.print_help()
+            return 1
+        prompt = sys.stdin.read().strip()
+    else:
+        prompt = args.prompt
+
+    if not prompt:
+        print("Error: empty prompt", file=sys.stderr)
+        return 1
+
+    return cmd_generate(
+        args.host,
+        prompt,
+        args.model,
+        args.system,
+        args.max_tokens,
+        args.temperature,
+        not args.no_stream,
+        args.raw,
+        args.timeout,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,135 @@
+#!/bin/bash
+# engine-sync — keep the package engine checkout ($KARAKOS_ENGINE, default
+# ~/.karakos/core) at the SHA named by engine.pin in the household repo, and
+# leave that checkout read-only. Contract 02 (pin mechanism):
+#   specs/helcaraxe-contracts/02-pin-mechanism.md
+#
+# usage: engine-sync [--check] [--dry-run]
+#   (no flag)   clone if missing, fetch the pinned tag, check out the pinned SHA,
+#               make the tree read-only
+#   --check     no network, no writes: report whether the checkout is at the pin
+#   --dry-run   after the local-edits check, print what would be done; write nothing
+#
+# Exit codes:
+#   0  ok (synced, or already at the pin, or --check/--dry-run passed)
+#   1  checkout failure (clone/fetch/checkout failed, or HEAD is not the pin after checkout)
+#   2  engine.pin missing, unreadable or invalid
+#   3  pinned tag does not resolve to the pinned SHA (or the tag is absent)
+#   4  local edits in the checkout; never auto-cleaned
+#   5  --check: checkout missing or not at the pin
+#   64 usage error (unknown flag)
+#
+# Gitops runs this (bin/gitops-pull-and-restart.py, ensure_engine) after a pull
+# and on every cycle while engine.pin exists. Nothing hand-copies the engine.
+# docs/engine-pin.md has the bump and rollback procedure.
+set -euo pipefail
+
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/paths.sh"
+
+CHECK=0
+DRY=0
+for arg in "$@"; do
+  case "$arg" in
+    --check) CHECK=1 ;;
+    --dry-run) DRY=1 ;;
+    *) echo "usage: engine-sync [--check] [--dry-run]" >&2; exit 64 ;;
+  esac
+done
+
+PIN="$KARAKOS_HOME/engine.pin"
+if [ ! -r "$PIN" ] || ! pin_fields=$(python3 -c '
+import json, sys
+p = json.load(open(sys.argv[1]))
+for k in ("repo", "tag", "sha"):
+    print(p.get(k) or "")
+' "$PIN" 2>/dev/null); then
+  echo "engine-sync: no readable engine.pin at $PIN" >&2
+  exit 2
+fi
+{ read -r repo; read -r tag; read -r sha; } <<<"$pin_fields"
+[ -n "$repo" ] || { echo "engine-sync: engine.pin field 'repo' is empty" >&2; exit 2; }
+[ -n "$tag" ] || { echo "engine-sync: engine.pin field 'tag' is empty" >&2; exit 2; }
+[ -n "$sha" ] || { echo "engine-sync: engine.pin field 'sha' is empty" >&2; exit 2; }
+if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "engine-sync: engine.pin field 'tag' must match vMAJOR.MINOR.PATCH, got '$tag'" >&2
+  exit 2
+fi
+if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "engine-sync: engine.pin field 'sha' must be 40 lowercase hex, got '$sha'" >&2
+  exit 2
+fi
+
+DIR="$KARAKOS_ENGINE"
+# KARAKOS_ENGINE_REMOTE exists for tests only; production always clones from GitHub.
+REMOTE="${KARAKOS_ENGINE_REMOTE:-https://github.com/$repo.git}"
+
+if [ "$CHECK" = 1 ]; then
+  if [ ! -d "$DIR/.git" ]; then
+    echo "engine-sync: $DIR missing"
+    exit 5
+  fi
+  head=$(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+  if [ "$head" = "$sha" ]; then
+    echo "engine-sync: ok $tag $sha"
+    exit 0
+  fi
+  echo "engine-sync: $DIR at $head, pin is $sha"
+  exit 5
+fi
+
+if [ -d "$DIR/.git" ]; then
+  dirty=$(git -C "$DIR" status --porcelain --untracked-files=normal)
+  if [ -n "$dirty" ]; then
+    echo "engine-sync: local edits in $DIR; never auto-cleaned"
+    echo "$dirty" | head -n 10
+    exit 4
+  fi
+fi
+
+if [ "$DRY" = 1 ]; then
+  if [ -d "$DIR/.git" ]; then
+    echo "engine-sync: dry run: would fetch $tag from $REMOTE into $DIR and check out $sha (detached)"
+  else
+    echo "engine-sync: dry run: would clone $REMOTE into $DIR (no checkout), fetch $tag, and check out $sha (detached)"
+  fi
+  exit 0
+fi
+
+if [ ! -d "$DIR/.git" ]; then
+  mkdir -p "$(dirname "$DIR")"
+  if ! git clone --quiet --no-checkout "$REMOTE" "$DIR"; then
+    echo "engine-sync: clone of $REMOTE failed" >&2
+    exit 1
+  fi
+fi
+
+if ! git -C "$DIR" fetch --quiet --force origin "refs/tags/$tag:refs/tags/$tag"; then
+  echo "engine-sync: fetch of tag $tag from $REMOTE failed" >&2
+  exit 1
+fi
+if ! tag_sha=$(git -C "$DIR" rev-parse "refs/tags/$tag^{commit}" 2>/dev/null); then
+  echo "engine-sync: tag $tag not found in $REMOTE" >&2
+  exit 3
+fi
+if [ "$tag_sha" != "$sha" ]; then
+  echo "engine-sync: tag $tag points at $tag_sha, pin says $sha"
+  exit 3
+fi
+
+# Writable only for the checkout itself; .git stays out of the chmod so fetch keeps working.
+# Symlinks are skipped so chmod never reaches a target outside the checkout.
+find "$DIR" -path "$DIR/.git" -prune -o ! -type l -exec chmod u+w {} +
+if ! git -C "$DIR" checkout --quiet --detach "$sha"; then
+  echo "engine-sync: checkout of $sha failed" >&2
+  exit 1
+fi
+head=$(git -C "$DIR" rev-parse HEAD)
+if [ "$head" != "$sha" ]; then
+  echo "engine-sync: checkout landed on $head, wanted $sha"
+  exit 1
+fi
+
+find "$DIR" -path "$DIR/.git" -prune -o -type d -exec chmod 0555 {} +
+find "$DIR" -path "$DIR/.git" -prune -o -type f -exec chmod a-w {} +
+
+echo "engine-sync: $tag $sha at $DIR"

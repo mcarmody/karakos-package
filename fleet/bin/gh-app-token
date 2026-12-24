@@ -1,0 +1,255 @@
+#!/usr/bin/env -S python3 -I
+"""gh-app-token — mint (or reuse) a GitHub App installation token for one owner.
+
+Usage:  gh-app-token <owner>
+
+Prints an installation token for <owner> to stdout (newline-terminated) and
+exits 0. Exit 2 with nothing on stdout and ONE line on stderr when the owner
+has no installation, the App files are missing/unreadable, the kill switch is
+on, or anything in the HTTP/sign path fails. Callers (bin/lib/gh-auth.sh,
+bin/lib/gh_auth.py) treat any non-zero exit as "use the PAT".
+
+The App is described in docs/github-credentials.md. Secrets live in
+$GH_APP_DIR (the app id file and the private key). The App JWT is RS256, signed with `openssl dgst -sha256
+-sign` (PyJWT is not on every host). HTTP is urllib only.
+
+Caches (dir 0700, files 0600, temp-then-os.replace so a concurrent reader never
+sees a half-written file), under $GH_APP_STATE_DIR (default
+~/.karakos/state/gh-app):
+  installations.json   {login-lowercase: id}, reused for 6 hours
+  <owner-lowercase>.json {"token", "expires_at"}, reused while > 10 min remain
+
+Kill switch: env GH_AUTH_NO_APP=1, or the file config/gh-app-disabled in the
+workspace this script lives in.
+
+The token goes to stdout and nowhere else: never logged, never in argv.
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+INSTALLATIONS_TTL = 6 * 3600
+TOKEN_MIN_REMAINING = 10 * 60
+HTTP_TIMEOUT = 15
+# Re-list installations on an owner miss only if the cached list is older than
+# this, so a newly installed owner is picked up without a 6 h wait and an
+# uninstalled owner does not hit the API on every call.
+MISS_REFRESH_AFTER = 5 * 60
+
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+
+
+class Fail(Exception):
+    pass
+
+
+def _home() -> Path:
+    return Path(os.path.expanduser("~"))
+
+
+def _app_dir() -> Path:
+    return Path(os.environ.get("GH_APP_DIR") or _home() / ".karakos/secrets/github-app")
+
+
+def _state_dir() -> Path:
+    return Path(os.environ.get("GH_APP_STATE_DIR") or _home() / ".karakos/state/gh-app")
+
+
+def _api() -> str:
+    return (os.environ.get("GH_APP_API") or "https://api.github.com").rstrip("/")
+
+
+def _kill_switch() -> bool:
+    if os.environ.get("GH_AUTH_NO_APP") == "1":
+        return True
+    ws = Path(__file__).resolve().parents[2]
+    return (ws / "config" / "gh-app-disabled").exists()
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def make_jwt(app_id: str, pem: Path) -> str:
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(
+        json.dumps({"iat": now - 60, "exp": now + 540, "iss": app_id}, separators=(",", ":")).encode()
+    )
+    signing_input = f"{header}.{payload}".encode()
+    try:
+        r = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", str(pem)],
+            input=signing_input, capture_output=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Fail(f"openssl failed: {type(e).__name__}")
+    if r.returncode != 0 or not r.stdout:
+        raise Fail("openssl could not sign the JWT")
+    return f"{header}.{payload}.{_b64url(r.stdout)}"
+
+
+def _request(method: str, path: str, jwt: str):
+    req = urllib.request.Request(
+        _api() + path,
+        method=method,
+        data=b"" if method == "POST" else None,
+        headers={
+            "Authorization": f"Bearer {jwt}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "karakos-gh-app-token",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        raise Fail(f"GitHub API {method} {path} -> HTTP {e.code}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Fail(f"GitHub API {method} {path} failed: {type(e).__name__}")
+
+
+def _ensure_state_dir() -> Path:
+    d = _state_dir()
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def _write_atomic(path: Path, obj) -> None:
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(obj, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _parse_ts(s: str) -> float:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+def _cached_token(path: Path):
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return None
+    token, exp = data.get("token"), data.get("expires_at")
+    if not isinstance(token, str) or not token or not isinstance(exp, str):
+        return None
+    try:
+        remaining = _parse_ts(exp) - time.time()
+    except ValueError:
+        return None
+    return token if remaining > TOKEN_MIN_REMAINING else None
+
+
+def _installation_id(owner_l: str, state: Path, jwt_fn):
+    cache = state / "installations.json"
+    data = _read_json(cache)
+    age = None
+    if isinstance(data, dict) and isinstance(data.get("map"), dict) and isinstance(data.get("fetched_at"), (int, float)):
+        age = time.time() - data["fetched_at"]
+        if 0 <= age < INSTALLATIONS_TTL:
+            iid = data["map"].get(owner_l)
+            if iid is not None:
+                return iid
+            if age < MISS_REFRESH_AFTER:
+                return None
+    # Stale cache, or a miss on an old-enough cache: re-list.
+    listing = _request("GET", "/app/installations?per_page=100", jwt_fn())
+    if not isinstance(listing, list):
+        raise Fail("unexpected /app/installations response")
+    mapping = {}
+    for inst in listing:
+        try:
+            mapping[str(inst["account"]["login"]).lower()] = inst["id"]
+        except (KeyError, TypeError):
+            continue
+    _write_atomic(cache, {"fetched_at": time.time(), "map": mapping})
+    return mapping.get(owner_l)
+
+
+def run(owner: str) -> str:
+    if not OWNER_RE.match(owner):
+        raise Fail("invalid owner")
+    if _kill_switch():
+        raise Fail("App tokens disabled (kill switch)")
+    owner_l = owner.lower()
+    app_dir = _app_dir()
+    try:
+        app_id = str(json.loads((app_dir / "app.json").read_text())["id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Fail("App credentials missing or unreadable")
+    pem = app_dir / "private-key.pem"
+    if not os.access(pem, os.R_OK):
+        raise Fail("App private key missing or unreadable")
+
+    state = _ensure_state_dir()
+    tok_path = state / f"{owner_l}.json"
+    token = _cached_token(tok_path)
+    if token:
+        return token
+
+    jwt_cache = []
+
+    def jwt_fn():
+        if not jwt_cache:
+            jwt_cache.append(make_jwt(app_id, pem))
+        return jwt_cache[0]
+
+    iid = _installation_id(owner_l, state, jwt_fn)
+    if iid is None:
+        raise Fail(f"no App installation for owner {owner}")
+    resp = _request("POST", f"/app/installations/{int(iid)}/access_tokens", jwt_fn())
+    token = resp.get("token") if isinstance(resp, dict) else None
+    exp = resp.get("expires_at") if isinstance(resp, dict) else None
+    if not isinstance(token, str) or not token or not isinstance(exp, str):
+        raise Fail("unexpected access_tokens response")
+    _write_atomic(tok_path, {"token": token, "expires_at": exp})
+    return token
+
+
+def main(argv) -> int:
+    if len(argv) != 2 or not argv[1]:
+        print("usage: gh-app-token <owner>", file=sys.stderr)
+        return 2
+    try:
+        token = run(argv[1])
+    except Fail as e:
+        print(f"gh-app-token: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # any other failure must still mean "use the PAT"
+        print(f"gh-app-token: {type(e).__name__}", file=sys.stderr)
+        return 2
+    sys.stdout.write(token + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

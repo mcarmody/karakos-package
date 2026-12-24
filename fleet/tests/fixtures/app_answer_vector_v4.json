@@ -1,0 +1,34 @@
+{
+  "comment": "ANNATAR quick answer (signed answer v4). Signed by a throwaway P-256 key whose private half was discarded; collector_pubkey is its public half (base64 SPKI DER).",
+  "signed": {
+    "v": 4,
+    "kind": "option",
+    "ask_id": "ask-0a1b2c",
+    "index": 0,
+    "label": "Do it",
+    "text": "",
+    "ts": 1793500000,
+    "nonce": "quick-nonce-000000001",
+    "device_id": "dev_0123456789ab",
+    "content_sha256": "46274690c88a1b0abb60d24a6dbcf6e71dc060f5c2bd30276bee87187b4b1135",
+    "signature": "MEQCIAQswPcgYcv48SCNkPtngaxU3nFiv49lcOUdqwIMbW/JAiB44AT6XywvanxdqiJ2g/ptfj5+BngoVpFnZpwtWUNdPw=="
+  },
+  "collector_pubkey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgWBMNe1zK565/BipKJHAdJk0gQTzJsrXhX2PvA/goh4eK3gnKSmL4CaCqknRLomof/VLL9rDEimFwuO/l5iiCw==",
+  "ask": {
+    "id": "ask-0a1b2c",
+    "title": "Keep the porch light on?",
+    "problem": "It has been on since Tuesday.",
+    "status": "pending",
+    "options": [
+      {
+        "label": "Do it"
+      },
+      {
+        "label": "Later"
+      },
+      {
+        "label": "No"
+      }
+    ]
+  }
+}
