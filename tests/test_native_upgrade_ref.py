@@ -80,7 +80,14 @@ def test_claude_dir_is_added_to_path_when_missing(tmp_path):
     exe = home / ".local" / "bin" / "claude"
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
-    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+    # The system tools without the host's own claude: /usr/bin/claude would already be on the path.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for d in ("/usr/bin", "/bin"):
+        for f in os.scandir(d):
+            if f.name != "claude" and not (tools / f.name).is_symlink():
+                (tools / f.name).symlink_to(f.path)
+    env = {"HOME": str(home), "PATH": str(tools)}
     r = sh(tmp_path, 'ensure_claude_on_path; command -v claude', env=env)
     assert r.returncode == 0 and r.stdout.strip() == str(exe)
 

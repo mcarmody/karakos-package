@@ -151,6 +151,9 @@ class TestDockerCompose:
         import shutil
         if not shutil.which("docker"):
             pytest.skip("docker not installed")
+        # docker can be installed without the compose v2 plugin.
+        if subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=30).returncode != 0:
+            pytest.skip("docker compose plugin not installed")
         env_path = PACKAGE_ROOT / "config" / ".env"
         created_env = False
 
