@@ -1,0 +1,69 @@
+/* Drawings, not product code. 1 CSS px = 1 pt on the Mac, 1 px at 96 dpi on Windows.
+   The real apps use the system fonts; the drawings stand in with Inter and Selawik when those are missing. */
+* { box-sizing: border-box; margin: 0; }
+body { background: #cfc6ba; font: 13px/1.38 system-ui; color: #2b231b; }
+.board { padding: 32px; } .board h1 { font-size: 20px; margin-bottom: 20px; }
+.grid { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+figcaption { padding-top: 8px; font-size: 12px; color: #54483b; }
+.icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.mark { fill: #e0a35c; display: block; } .mark .ray { fill: #6d5235; } .mark .ray.is-lit { fill: #ffc67f; } .mark .ray.is-busy { fill: #b98a52; }
+.band { flex: none; background: radial-gradient(circle at 88% -20%, rgba(224,163,92,.5), rgba(224,163,92,.1) 46%, transparent 72%), #1d1612; color: #f2e3d1; display: flex; align-items: center; gap: 16px; }
+ul { list-style: none; padding: 0; } i { font-style: normal; display: inline-block; flex: none; }
+.gap { flex: 1; } .end { display: flex; align-items: center; }
+.app { background: #241c17; display: grid; place-items: center; }
+
+/* Mac: 520 wide; 440 tall for the form, 344 for every other state. */
+.mac { --bg: #ececec; --ink: #1d1d1f; --soft: #56565b; --line: #d4d4d6; --box: #fff; --ctl: #fff; --acc: #0067d9; --accink: #fff;
+  font-family: -apple-system, "SF Pro Text", "Inter Drawn", system-ui; position: relative; width: 520px; height: 344px; border-radius: 10px; overflow: hidden; background: var(--bg); color: var(--ink); display: flex; flex-direction: column; box-shadow: 0 0 0 .5px rgba(0,0,0,.35), 0 14px 34px rgba(0,0,0,.28); }
+.mac.tall { height: 440px; } .win.tall { height: 472px !important; }
+.sub { display: flex; gap: 8px; align-items: center; padding-left: 21px; } .sub .tf:nth-child(3) { margin-left: 16px; }
+.dark .mac { --bg: #2a2a2c; --ink: #f5f5f7; --soft: #b9b9bf; --line: #434346; --box: #353538; --ctl: #5a5a5e; --acc: #0a6fe0; }
+.mac .lights { position: absolute; left: 13px; top: 13px; display: flex; gap: 8px; } .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #6b6058; }
+.mac .band { height: 96px; padding: 24px 24px 0 28px; } .mac .band .mark { width: 74px; } .mac .band b { font-size: 20px; font-weight: 600; }
+.mac .in { flex: 1; display: flex; flex-direction: column; padding: 18px 24px 20px 28px; }
+.mac h2 { font-size: 17px; font-weight: 600; line-height: 22px; } .mac p { margin-top: 4px; line-height: 18px; color: var(--soft); }
+.mac .txt { flex: 1; }
+.mac .rows { margin-top: 12px; background: var(--box); border-radius: 8px; border: .5px solid var(--line); padding: 0 12px; }
+.mac .r { display: flex; gap: 12px; align-items: center; min-height: 40px; padding: 5px 0; border-top: .5px solid var(--line); } .mac .r:first-child { border: 0; }
+.lab { flex: 1; } .lab b { font-weight: 500; display: block; } small { font-size: 11px; line-height: 14px; display: block; color: var(--soft); }
+.ctl { display: flex; align-items: center; gap: 8px; } .val { font-weight: 500; width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.slider { width: 130px; height: 4px; border-radius: 2px; background: var(--line); position: relative; } .slider i { height: 4px; border-radius: 2px; background: var(--acc); position: absolute; } .slider u { position: absolute; top: -8px; margin-left: -10px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.2), 0 1px 3px rgba(0,0,0,.3); }
+.tf { min-width: 58px; height: 22px; padding: 0 7px; background: var(--ctl); border: .5px solid #a9a9ad; border-radius: 5px; display: inline-flex; align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.stp { display: grid; height: 22px; width: 15px; background: var(--ctl); border: .5px solid #a9a9ad; border-radius: 5px; place-items: center; } .stp .icon { width: 9px; height: 9px; } .stp .icon:first-child { transform: rotate(180deg); }
+.sw { width: 38px; height: 22px; border-radius: 11px; background: #c4c4c8; position: relative; } .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; }
+.mac .b { height: 28px; min-width: 84px; padding: 0 14px; border-radius: 6px; background: var(--ctl); box-shadow: 0 0 0 .5px rgba(0,0,0,.22), 0 1px 1px rgba(0,0,0,.12); display: inline-grid; place-items: center; font-weight: 500; } .mac .end { gap: 10px; }
+.mac .b.main { background: var(--acc); color: var(--accink); } .mac .b.danger { background: #c4281c; color: #fff; } .b.off { opacity: .45; }
+.bar { margin-top: 18px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; } .bar i { display: block; height: 100%; background: var(--acc); }
+.mac ul { margin-top: 14px; display: grid; gap: 9px; } li { display: flex; gap: 9px; align-items: center; } li.done { color: var(--soft); } li.now { font-weight: 500; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--acc); }
+.more { display: inline-flex; align-items: center; gap: 4px; color: var(--acc); } .dark .more { color: #6cb1ff; }
+.txt .wait { display: flex; gap: 9px; align-items: center; margin-top: 20px; color: var(--ink); }
+pre { margin-top: 14px; padding: 10px 12px; border-radius: 6px; background: var(--box); border: 1px solid var(--line); font: 12px/17px "SF Mono", Consolas, "DejaVu Sans Mono", monospace; white-space: pre-wrap; }
+label { display: grid; gap: 6px; margin-top: 18px; font-weight: 500; } .tf.wide { width: 220px; justify-content: flex-start; }
+.mac.alert { width: 260px; height: auto; border-radius: 12px; } .mac.alert .in { padding: 20px 16px 16px; align-items: center; text-align: center; } .mac.alert .app { width: 56px; height: 56px; border-radius: 13px; margin-bottom: 12px; } .app .mark { width: 72%; } .mac.alert h2 { font-size: 13px; line-height: 17px; } .mac.alert p { font-size: 11px; line-height: 14px; } .mac.alert .end { margin-top: 16px; width: 100%; } .mac.alert .b { flex: 1; min-width: 0; padding: 0 6px; }
+
+/* Windows: client area 560 wide at 96 dpi; 440 tall for the form, 328 for the rest. */
+.win { --bg: #fff; --ink: #1a1a1a; --soft: #505050; --line: #d6d6d6; --box: #f5f5f5; --acc: #005fb8; font: 12px/16px "Segoe UI", "Selawik Drawn", system-ui; width: 562px; height: 360px; background: var(--bg); color: var(--ink); border: 1px solid #8a8a8a; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 12px 30px rgba(0,0,0,.25); }
+.win header { height: 31px; background: #f3f3f3; display: flex; align-items: center; gap: 8px; padding-left: 10px; flex: none; } .win header .app { width: 16px; height: 16px; border-radius: 3px; } .win header s { text-decoration: none; width: 46px; text-align: center; font-size: 17px; } .win header s:first-of-type { margin-left: auto; }
+.win .band { height: 72px; padding: 0 24px; flex: none; } .win .band .mark { width: 72px; } .win .band b { font-size: 20px; font-weight: 600; }
+.win .in { flex: 1; display: flex; flex-direction: column; } .win .txt { flex: 1; padding: 18px 24px 0; }
+.win h2 { font-size: 18.7px; font-weight: 600; line-height: 24px; } .win p { margin-top: 4px; font-size: 12px; line-height: 17px; }
+.win .end { height: 56px; background: #f3f3f3; border-top: 1px solid #dfdfdf; padding: 0 24px; gap: 8px; }
+.win .b { height: 28px; min-width: 92px; padding: 0 14px; border: 1px solid #adadad; background: #fdfdfd; border-radius: 3px; display: inline-flex; gap: 6px; align-items: center; justify-content: center; } .win .b.main { border: 2px solid var(--acc); }
+.win .rows { margin-top: 14px; display: grid; gap: 14px; } .win .r { display: flex; gap: 12px; align-items: flex-start; } .win .r.col { display: grid; gap: 6px; } .win .lab b, .win .r b { font-weight: 600; } .win small { font-size: 12px; line-height: 16px; }
+.rad { display: flex; gap: 8px; align-items: center; } .rad i { width: 13px; height: 13px; border-radius: 50%; border: 1px solid #5f5f5f; } .rad.on i { border: 4px solid var(--acc); }
+.box { width: 13px; height: 13px; border: 1px solid #5f5f5f; margin-top: 2px; } .win .r.chk { gap: 8px; }
+.win .tf { height: 23px; border: 1px solid #7a7a7a; border-radius: 0; padding: 0 0 0 7px; justify-content: space-between; min-width: 72px; background: #fff; } .win .stp { height: 21px; border-radius: 0; border-width: 0 0 0 1px; width: 17px; }
+.win .bar { height: 15px; border-radius: 0; border: 1px solid #bcbcbc; background: #e6e6e6; } .win .bar i { background: #06b025; } .win ul { margin-top: 14px; display: grid; gap: 8px; }
+.win .spin { width: 13px; height: 13px; } .shield { width: 13px; height: 15px; background: conic-gradient(#ffc400 25%, #1769c2 0 50%, #ffc400 0 75%, #1769c2 0); clip-path: polygon(50% 0, 100% 14%, 100% 58%, 50% 100%, 0 58%, 0 14%); }
+.win.alert { width: 380px; height: auto; } .win.alert .in { padding: 0; } .win.alert h2, .win.alert p { padding: 0 24px; } .win.alert h2 { margin-top: 20px; font-size: 16px; } .win.alert .end { margin-top: 20px; }
+
+/* Menus */
+.macmenu, .winmenu { width: 250px; } .strip { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
+.macmenu { font: 13px/18px -apple-system, "SF Pro Text", "Inter Drawn", system-ui; color: #1d1d1f; } .macmenu .strip { height: 24px; background: #f4efe8; padding: 0 12px; font-weight: 500; } .spot { position: relative; padding: 3px 6px; border-radius: 4px; }
+.macmenu .spot { background: rgba(0,0,0,.12); } .tray { width: 23px; } .macmenu .tray, .macmenu .tray .ray.is-lit { fill: #1d1d1f; } .macmenu .stopped .tray { opacity: .55; }
+.macmenu .list { width: 220px; margin: 2px 0 0 8px; background: #f6f6f6; border-radius: 7px; padding: 5px; box-shadow: 0 0 0 .5px rgba(0,0,0,.25), 0 8px 20px rgba(0,0,0,.22); }
+.list span { display: block; padding: 3px 10px; } .list .status { color: #5b5b60; } .list hr { border: 0; border-top: 1px solid #dcdcdc; margin: 5px 10px; }
+.bang { position: absolute; right: 0; top: 0; width: 11px; height: 11px; border-radius: 50%; background: #c4281c; color: #fff; font: 700 9px/11px sans-serif; text-align: center; }
+.winmenu { font: 12px/16px "Segoe UI", "Selawik Drawn", system-ui; color: #1a1a1a; } .winmenu .strip { height: 40px; background: #e9edf2; padding: 0 12px; } .winmenu .list { width: 220px; background: #f9f9f9; border: 1px solid #c8c8c8; padding: 3px; margin: 0 0 4px 22px; box-shadow: 0 4px 12px rgba(0,0,0,.18); } .winmenu .list span { padding: 4px 10px 4px 28px; } .winmenu .strong { font-weight: 600; }
+.winmenu .tray { width: 17px; } .winmenu .tray, .winmenu .tray .ray.is-lit { fill: #96500f; } .winmenu .stopped .tray { fill: #6b6b6b; }

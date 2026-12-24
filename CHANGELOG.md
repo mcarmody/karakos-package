@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
+
 ### Added
 
 - Guest bootstrap for Ubuntu 24.04 VMs (`bin/vm/guest-bootstrap.sh`, `bin/vm/guest-status.sh`, `vm/karakos-setup.service`) with idempotent step skips, `--progress-json`, signed NodeSource Node 22 apt install, three download retries, and sha256 stamps reused by `bin/native-install.sh`.
