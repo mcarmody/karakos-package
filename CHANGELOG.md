@@ -18,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Terminal setup wizard (`bin/setup-cli.py`) using `lib/settings_schema.py`, `lib/setup_answers.py` and `lib/connectors/`, with guided Discord, Claude and Google Calendar sign-in (`lib/connectors/google.py` OAuth PKCE and loopback callback helpers), resume support (mode `0600`), `--answers-only`, `NO_COLOR`, and 80-column layout.
 - Installer settings schema (`lib/settings_schema.py`), schema-derived `lib/setup_answers.py` with typed and conditional validation, and `lib/setup_env.py` to write `config/.env` with quoting compatible with both bash and systemd `EnvironmentFile=`. `lib/registry.py init` accepts `--primary-model` and `--monitor-model`; `setup.sh --answers` calls `lib/setup_env.py` and optionally registers builder and reviewer agents.
 - Connectors for mail, calendar, Home Assistant, alerts, Discord and GitHub (`lib/connectors/`), with four agent skills (`mail`, `calendar`, `home-assistant`, `notify`). Mail writing, calendar changes and home control are off until switched on. Guide: [Connectors](docs/CONNECTORS.md).
 - Guest bootstrap for Ubuntu 24.04 VMs (`bin/vm/guest-bootstrap.sh`, `bin/vm/guest-status.sh`, `vm/karakos-setup.service`) with idempotent step skips, `--progress-json`, signed NodeSource Node 22 apt install, three download retries, and sha256 stamps reused by `bin/native-install.sh`.
