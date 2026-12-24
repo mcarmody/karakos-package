@@ -21,7 +21,8 @@ _DASH_EXTRA = ("KillMode=mixed\n"
 PROGRAMS = {
     "agent-server": ("{python} {home}/bin/agent-server.py", ".", 45, ""),
     "relay": ("{python} {home}/bin/relay.py", ".", 10, ""),
-    "dashboard": ("/bin/bash -c 'exec npx next start -p $${{DASHBOARD_PORT:-3000}}'", "dashboard", 10, _DASH_EXTRA),
+    "dashboard": ("/bin/bash -c 'exec npx next start -p $${{DASHBOARD_PORT:-3000}}"
+                  " $${{DASHBOARD_BIND:+-H $$DASHBOARD_BIND}}'", "dashboard", 10, _DASH_EXTRA),
     "scheduler": ("{python} {home}/bin/scheduler.py", ".", 5, ""),
 }
 

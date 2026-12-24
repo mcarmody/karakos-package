@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Walks the whole setup in a real browser against the mock server.
+"""Walks the whole setup in a real browser against the mock server, or with
+--server real against the product's own server (see real-server.py).
 
-    python3 wizard/dev/walk.py OUT_DIR [--dark] [--width 1280 --height 800]
+    python3 wizard/dev/walk.py OUT_DIR [--server real] [--dark] [--width 1280 --height 800]
 
 Fills every kind of field, takes each refusal once, installs, and saves one
 picture per screen. Every screen is measured: text contrast (APCA), clipped
@@ -35,13 +36,14 @@ AUDIT = r"""() => {
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", type=Path); ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--server", choices=("mock", "real"), default="mock")
     ap.add_argument("--width", type=int, default=1280); ap.add_argument("--height", type=int, default=800); ap.add_argument("--port", type=int, default=8791)
     o = ap.parse_args(); o.out.mkdir(parents=True, exist_ok=True)
     base = f"http://127.0.0.1:{o.port}"; found = []
     tag = f"{o.width}{'-dark' if o.dark else ''}"
 
     def serve(*flags):
-        p = subprocess.Popen([sys.executable, str(HERE / "mock-server.py"), "--port", str(o.port), "--fast", *flags], stdout=subprocess.PIPE, text=True)
+        p = subprocess.Popen([sys.executable, str(HERE / f"{o.server}-server.py"), "--port", str(o.port), "--fast", *flags], stdout=subprocess.PIPE, text=True)
         p.stdout.readline(); return p
 
     with sync_playwright() as pw:
