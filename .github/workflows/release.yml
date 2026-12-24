@@ -169,3 +169,26 @@ jobs:
           path: |
             desktop/windows/out/KarakosSetup.exe
             desktop/windows/out/KarakosSetup.exe.sha256
+
+  build-macos-app:
+    needs: [gate]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Run Core unit tests
+        run: bash desktop/macos/build.sh --test
+
+      - name: Build Karakos.app
+        run: bash desktop/macos/build.sh
+
+      - name: Upload macOS app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: karakos-macos-app
+          path: |
+            desktop/macos/build/Karakos.zip
+            desktop/macos/build/Karakos.zip.sha256

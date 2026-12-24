@@ -297,13 +297,18 @@ def test_progress_json_is_the_only_stdout(tmp_path):
 
 
 def test_the_machine_leaves_the_shared_program_formats_alone():
-    """systemd-binfmt in one distribution empties the table of all of them; the
-    mask must be there before the machine first starts with systemd."""
-    text = VM_PS1.read_text(encoding="utf-8-sig")
-    mask = text.index("ln -sfn /dev/null /etc/systemd/system/systemd-binfmt.service")
+    """systemd in one distribution empties the table of all of them, at start and at
+    every stop. The guard must be there before the machine first starts with systemd."""
+    text = VM_PS1.read_text(encoding="ascii")
     start = text.index("function Write-GuestWslConf")
-    assert start < text.index("cat > /etc/wsl.conf", start) < mask
-    assert mask < text.index('@("--terminate", $script:VmName)', start)
+    body = text[start:text.index('@("--terminate", $script:VmName)', start)]
+    assert "ExecStart=/bin/umount -l /proc/sys/fs/binfmt_misc" in body
+    assert "sysinit.target.wants/karakos-binfmt.service" in body
+    for unit in ("systemd-binfmt.service", "proc-sys-fs-binfmt_misc.automount",
+                 "proc-sys-fs-binfmt_misc.mount"):
+        assert unit in body
+    # `$ keeps PowerShell from filling in the shell's own variables.
+    assert not re.search(r"(?<!`)\$(units|unit)\b", body)
 
 
 def test_install_script_starts_the_control_script_in_its_own_process():

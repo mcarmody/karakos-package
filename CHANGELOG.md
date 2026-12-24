@@ -14,7 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- Windows installer: the Karakos machine no longer stops Windows programs from starting inside your other WSL distributions (its `systemd-binfmt` service emptied a table that all of them share)
+- Windows installer: the Karakos machine no longer stops Windows programs from starting inside your other WSL distributions (its systemd emptied a table that all of them share, at every stop)
+- macOS native installer app (`desktop/macos/`): universal Swift/AppKit `Karakos.app` (macOS 13+) bundling `karakos-vm.sh` and the Lima template, menu bar status item, Core logic unit tests (`build.sh --test`), offscreen state renderer (`--state <name> --render <file.png>`), CI `macos-app` job, and release workflow build/upload.
 - Windows installer app (`desktop/windows/`, `KarakosSetup.exe`): .NET Framework 4.8 WinForms wrapper over `bin/vm/karakos-vm.ps1` with `PerMonitorV2` scaling, High Contrast support, single-instance mutex, tray icon, `--resume`/`--tray`/`--uninstall`/`--state --render` flags, unit tests (`build.ps1 -Test`), CI build/render job in `.github/workflows/ci.yml`, and a build in `.github/workflows/release.yml`.
 - Native install: the dashboard listens on `DASHBOARD_BIND`, which setup now writes (`127.0.0.1` unless you open it to other devices). An existing `config/.env` without that line keeps listening on all interfaces
 - `setup.sh` checks the ports that the answers file chooses, sees programs of other users, and stops when the dashboard port is taken

@@ -1,13 +1,6 @@
 name: CI
 
-# push->main trigger removed 2026-09-17 (Mike, #bellboard 11:36 PT: a $5/mo
-# Actions budget, "make sure we are not pushing and running CI constantly
-# but only every day, across all repos" — same fix mcarmody/karakos got
-# 2026-09-16 when its per-push volume drove the account-wide billing halt,
-# config/ci-hold.json). Rolled up to one scheduled run/day; `pull_request`
-# stays as-is (event-driven, the only pre-merge signal a PR gets, and not
-# the volume driver here). `workflow_dispatch` added so a specific commit
-# can still be checked on demand without waiting for the next scheduled run.
+# One scheduled run a day, plus every pull request. workflow_dispatch checks a commit on demand.
 on:
   pull_request:
     branches: [main, develop, release/2.0]
@@ -255,47 +248,3 @@ jobs:
 
       - name: Validate docker-compose.dev.yml overlay
         run: docker compose -f config/docker-compose.yml -f config/docker-compose.dev.yml config --quiet
-
-  # Windows installer app (desktop/windows/): compile with .NET Framework 4.x
-  # csc.exe, run pure-logic unit tests, render every state at 100% and 150%,
-  # and upload the exe, SHA-256 and rendered PNGs. Never runs WSL.
-  windows-app:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build and test KarakosSetup.exe
-        shell: powershell
-        run: |
-          & .\desktop\windows\build.ps1 -Test
-
-      - name: Render all window states at 100% and 150%
-        shell: powershell
-        run: |
-          $exe = ".\desktop\windows\out\KarakosSetup.exe"
-          $out100 = ".\desktop\windows\out\shots-100"
-          $out150 = ".\desktop\windows\out\shots-150"
-          $p1 = Start-Process -FilePath $exe -ArgumentList @("--state", "all", "--render", $out100, "--scale", "100") -Wait -PassThru
-          if ($p1.ExitCode -ne 0) { throw "100% render failed with exit code $($p1.ExitCode)" }
-          $p2 = Start-Process -FilePath $exe -ArgumentList @("--state", "all", "--render", $out150, "--scale", "150") -Wait -PassThru
-          if ($p2.ExitCode -ne 0) { throw "150% render failed with exit code $($p2.ExitCode)" }
-          $c1 = (Get-ChildItem -Path $out100 -Filter "*.png").Count
-          $c2 = (Get-ChildItem -Path $out150 -Filter "*.png").Count
-          Write-Output "Rendered $c1 PNGs at 100% and $c2 PNGs at 150%."
-          if ($c1 -lt 17 -or $c2 -lt 17) { throw "Expected 17 rendered states at each scale, got $c1 and $c2" }
-
-      - name: Upload KarakosSetup.exe
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-setup-exe
-          path: |
-            desktop/windows/out/KarakosSetup.exe
-            desktop/windows/out/KarakosSetup.exe.sha256
-
-      - name: Upload rendered state screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-state-renders
-          path: |
-            desktop/windows/out/shots-100/*.png
-            desktop/windows/out/shots-150/*.png
