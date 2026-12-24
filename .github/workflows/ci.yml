@@ -1,13 +1,6 @@
 name: CI
 
-# push->main trigger removed 2026-09-17 (Mike, #bellboard 11:36 PT: a $5/mo
-# Actions budget, "make sure we are not pushing and running CI constantly
-# but only every day, across all repos" — same fix mcarmody/karakos got
-# 2026-09-16 when its per-push volume drove the account-wide billing halt,
-# config/ci-hold.json). Rolled up to one scheduled run/day; `pull_request`
-# stays as-is (event-driven, the only pre-merge signal a PR gets, and not
-# the volume driver here). `workflow_dispatch` added so a specific commit
-# can still be checked on demand without waiting for the next scheduled run.
+# One scheduled run a day, plus every pull request. workflow_dispatch checks a commit on demand.
 on:
   pull_request:
     branches: [main, develop, release/2.0]
@@ -255,30 +248,3 @@ jobs:
 
       - name: Validate docker-compose.dev.yml overlay
         run: docker compose -f config/docker-compose.yml -f config/docker-compose.dev.yml config --quiet
-
-  # macOS native installer app (desktop/macos/): Core tests, universal build,
-  # ad-hoc sign, zip + sha256, and rendered state previews.
-  macos-app:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Run Core unit tests (no AppKit)
-        run: bash desktop/macos/build.sh --test
-
-      - name: Build Karakos.app and render states
-        run: bash desktop/macos/build.sh --render desktop/macos/build/renders
-
-      - name: Upload Karakos.zip and SHA-256
-        uses: actions/upload-artifact@v4
-        with:
-          name: karakos-macos-app
-          path: |
-            desktop/macos/build/Karakos.zip
-            desktop/macos/build/Karakos.zip.sha256
-
-      - name: Upload rendered state screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: karakos-macos-renders
-          path: desktop/macos/build/renders/*.png

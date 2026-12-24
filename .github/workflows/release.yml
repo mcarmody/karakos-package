@@ -148,6 +148,28 @@ jobs:
           docker run --rm --platform ${{ matrix.platform }} --entrypoint node \
             "$IMAGE" --version
 
+  windows-app:
+    needs: [gate]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Build and test KarakosSetup.exe
+        shell: powershell
+        run: |
+          & .\desktop\windows\build.ps1 -Test
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-exe
+          path: |
+            desktop/windows/out/KarakosSetup.exe
+            desktop/windows/out/KarakosSetup.exe.sha256
+
   build-macos-app:
     needs: [gate]
     runs-on: macos-latest
