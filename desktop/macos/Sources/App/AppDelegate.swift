@@ -16,12 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastCreateArguments: [String]?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let renderReq = KarakosLogic.cliRenderOptions(from: CommandLine.arguments) {
-            let wc = MainWindowController()
-            let ok = wc.renderState(renderReq.stateName, to: renderReq.outputPath)
-            exit(ok ? 0 : 1)
-        }
-
         let wc = MainWindowController()
         windowController = wc
         wireCallbacks(wc)
