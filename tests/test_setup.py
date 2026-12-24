@@ -225,3 +225,15 @@ def test_setup_checks_the_chosen_ports():
     assert 'port_in_use "$dash_port"' in text and 'port_in_use "$agent_port"' in text
     assert "get_state dashboard_port" in text and "get_state agent_server_port" in text
     assert "\nDASHBOARD_BIND=127.0.0.1\n" in text
+
+
+def test_last_lines_name_the_chosen_dashboard_port(tmp_path):
+    text = (Path(__file__).resolve().parent.parent / "setup.sh").read_text(encoding="utf-8")
+    assert "Dashboard: http://localhost:3000" not in text
+    body = text[text.index("chosen_dashboard_port() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    env_file = tmp_path / ".env"
+    for content, want in (("DASHBOARD_PORT=3000\nDASHBOARD_PORT=3010\n", "3010"), ("DASHBOARD_PORT='3011'\n", "3011"), ("", "3000")):
+        env_file.write_text(content)
+        r = subprocess.run(["bash", "-c", f'ENV_FILE="{env_file}"\n{body}\nchosen_dashboard_port'], capture_output=True, text=True)
+        assert r.stdout.strip() == want, r.stderr

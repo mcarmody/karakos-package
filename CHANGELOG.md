@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- macOS and Windows: `--answers FILE` (`-Answers`) without `--cli` or `--gui` installs without questions again, inside the virtual machine. With one of them, setup now starts from the answers in the file. On Windows `-Lan` also switches on `dashboard_lan` in setup, which the dashboard needs before other devices can reach it (`bin/vm/guest-answers.sh`).
+- Installer documentation: updated `README.md`, `docs/QUICKSTART.md`, `docs/DISCORD_SETUP.md`, `docs/AGENT_GUIDE.md`, `docs/ARCHITECTURE.md`, `AGENTS.md`, and `index.html`; added `docs/VM.md` and generated `docs/SETTINGS.md` (`bin/gen-settings-doc.py`, checked by `tests/test_settings_doc.py`).
 - Windows installer: the Karakos machine no longer stops Windows programs from starting inside your other WSL distributions (its systemd emptied a table that all of them share, at every stop)
 - macOS native installer app (`desktop/macos/`): universal Swift/AppKit `Karakos.app` (macOS 13+) bundling `karakos-vm.sh` and the Lima template, menu bar status item, Core logic unit tests (`build.sh --test`), offscreen state renderer (`--state <name> --render <file.png>`), CI `macos-app` job, and release workflow build/upload.
 - Windows installer app (`desktop/windows/`, `KarakosSetup.exe`): .NET Framework 4.8 WinForms wrapper over `bin/vm/karakos-vm.ps1` with `PerMonitorV2` scaling, High Contrast support, single-instance mutex, tray icon, `--resume`/`--tray`/`--uninstall`/`--state --render` flags, unit tests (`build.ps1 -Test`), CI build/render job in `.github/workflows/ci.yml`, and a build in `.github/workflows/release.yml`.

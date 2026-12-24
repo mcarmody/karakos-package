@@ -87,31 +87,50 @@ Full technical reference: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Install
 
-**Linux / macOS**
+**macOS** (13+, Apple silicon or Intel) runs Karakos in its own small Linux machine. Docker is not needed.
+
+- **App:** download `Karakos.zip` from the latest [release](https://github.com/mcarmody/karakos-package/releases) and unpack it. macOS asks the next steps once, because Karakos is not registered with Apple.
+  1. Open Karakos. macOS says it cannot check the app. Choose Done.
+  2. Open System Settings, then Privacy & Security. Scroll down to the line about Karakos and choose Open Anyway.
+  3. Choose Open, and confirm with your password or Touch ID.
+- **Terminal:** the command below. Add `--cli` to answer the questions in the terminal instead of the browser, or `--docker` to use Docker Desktop.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash
 ```
 
-**Windows** (PowerShell as administrator)
+**Windows** (10 build 19041 or later, or 11) runs Karakos in its own WSL2 distribution. Docker is not needed.
+
+- **App:** download `KarakosSetup.exe` from the latest [release](https://github.com/mcarmody/karakos-package/releases). Windows asks the next steps because it has not seen this file often. Download it only from the Karakos page.
+  1. Open KarakosSetup.exe. A blue window says "Windows protected your PC".
+  2. Choose More info, then Run anyway.
+- **Terminal:** the command below, in a normal PowerShell window. Windows asks for permission only if WSL is not installed yet. `-Cli` asks the questions in the terminal, and `-Docker` uses Docker Desktop.
 
 ```powershell
 irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex
 ```
 
-The installer checks prerequisites (Docker, Git, jq), clones the repo to
+**Linux** (Docker)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash
+```
+
+On Linux, the installer checks prerequisites (Docker, Git, jq), clones the repo to
 `~/karakos`, then hands off to the setup wizard, which asks you for a system
 name, an Anthropic login, your Discord bot token and channel IDs, and your
 spend caps. It finishes by pulling the prebuilt image from GHCR (~1.2 GB, no
-local build) and starting the container.
+local build) and starting the container. Pass `--native` for a systemd install
+without Docker ([docs/NATIVE.md](docs/NATIVE.md)).
 
 When it's done, open **http://localhost:3000** and log in as `admin` with the
-password the wizard printed.
+password the wizard printed (or run the `password` verb in
+[docs/VM.md](docs/VM.md#seeing-the-dashboard-password-again)).
 
 The dashboard listens on `127.0.0.1` only and serves plain HTTP. To reach it from another device, set
-`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart, and put an HTTPS proxy in front of it
-(set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are throttled: five wrong passwords from one
-address lock that address out for up to 15 minutes.
+`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart (on macOS and Windows see
+[Ports and network access](docs/VM.md#ports-and-network-access)), and put an HTTPS proxy in front of it (set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are
+throttled: five wrong passwords from one address lock that address out for up to 15 minutes.
 
 Prefer to drive it yourself, or already have the repo?
 
@@ -122,8 +141,9 @@ cd ~/karakos
 make install        # preflight, pull, start
 ```
 
-Step-by-step walkthrough, including the Discord bot: **[docs/QUICKSTART.md](docs/QUICKSTART.md)**
-and **[docs/DISCORD_SETUP.md](docs/DISCORD_SETUP.md)**.
+Step-by-step walkthrough, VM controls, settings reference, and the Discord bot:
+**[docs/QUICKSTART.md](docs/QUICKSTART.md)**, **[docs/VM.md](docs/VM.md)**,
+**[docs/SETTINGS.md](docs/SETTINGS.md)**, and **[docs/DISCORD_SETUP.md](docs/DISCORD_SETUP.md)**.
 
 ---
 
@@ -277,6 +297,8 @@ To loosen or tighten the default list, edit `permissions.deny` in `config/claude
 | Doc | Read it when |
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | Installing for the first time |
+| [VM.md](docs/VM.md) | Managing the macOS Lima VM or Windows WSL2 machine |
+| [SETTINGS.md](docs/SETTINGS.md) | Every installer setting, generated from `lib/settings_schema.py` |
 | [DISCORD_SETUP.md](docs/DISCORD_SETUP.md) | Creating and inviting the bot |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | You want to know how it actually works |
 | [EXTENDING.md](docs/EXTENDING.md) | Adding skills, tools or agents |

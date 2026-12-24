@@ -1010,21 +1010,18 @@ rm -f "`$boot"
 }
 
 function Copy-AnswersToGuest {
-    param([string]$Path)
-    $text = [System.IO.File]::ReadAllText($Path)
-    $b64 = [Convert]::ToBase64String($script:Utf8.GetBytes($text))
-    $dir = "/home/$($script:GuestUser)/.config/karakos-setup"
+    param([string]$Text, [string]$Option = "")
+    $b64 = [Convert]::ToBase64String($script:Utf8.GetBytes($Text))
     # The shell reads this from stdin, and base64 is given to a here-document,
     # so the answers never show up in a process list.
     $script = @"
-set -e
-umask 077
-mkdir -p $dir
-base64 -d > $dir/answers.json <<'KARAKOS_EOF'
+set -eo pipefail
+base64 -d <<'KARAKOS_EOF' | bash $($script:CheckoutDir)/bin/vm/guest-answers.sh $Option 2>&1
 $b64
 KARAKOS_EOF
 "@
-    return ((Invoke-Guest -Script $script).ExitCode -eq 0)
+    $res = Invoke-Guest -Script $script -OnLine { param($line) [Console]::Error.WriteLine("    $line") }
+    return ($res.ExitCode -eq 0)
 }
 
 function Get-GuestStatusObject {
@@ -1204,11 +1201,27 @@ function Invoke-Create {
     if ($bootCode -ne 0) { return $bootCode }
 
     if ($Answers) {
-        if (-not (Copy-AnswersToGuest -Path $Answers)) {
-            Write-ProgressEvent -Step "answers" -Status "failed" -Text "The answers file could not be copied."
-            return 1
+        $answersText = [System.IO.File]::ReadAllText($Answers)
+        if ($Cli -or $Gui) {
+            if (-not (Copy-AnswersToGuest -Text $answersText)) {
+                Write-ProgressEvent -Step "answers" -Status "failed" -Text "The answers file could not be copied."
+                return 1
+            }
+            Write-ProgressEvent -Step "answers" -Status "done" -Text "The answers file is copied." -Percent 94
+        } else {
+            Write-ProgressEvent -Step "answers" -Status "running" -Text "Setting up Karakos from the answers file." -Percent 92
+            if (-not (Copy-AnswersToGuest -Text $answersText -Option "--install")) {
+                Write-ProgressEvent -Step "answers" -Status "failed" -Text "Karakos could not be set up from the answers file. The lines above say why."
+                return 1
+            }
+            Write-ProgressEvent -Step "answers" -Status "done" -Text "Karakos is set up." -Percent 97
         }
-        Write-ProgressEvent -Step "answers" -Status "done" -Text "The answers file is copied." -Percent 94
+    } elseif ($Lan) {
+        # Mirrored networking shows other devices only what listens on the
+        # network, so setup starts with that choice switched on.
+        if (-not (Copy-AnswersToGuest -Text '{"dashboard_lan": "true"}' -Option "--only-if-none")) {
+            Write-PlainNote "In setup, turn on 'Open the dashboard from other devices'."
+        }
     }
 
     New-StartMenuShortcut

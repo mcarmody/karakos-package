@@ -134,6 +134,7 @@ $env:LOCALAPPDATA = $env:FAKE_HOME; $env:USERPROFILE = $env:FAKE_HOME
 $global:calls = New-Object System.Collections.Generic.List[string]
 $global:distros = @(); $global:running = $false; $global:marker = $true
 $global:conf = $false; $global:importOutput = ''; $global:bootExit = 0; $global:guestStatus = ''
+$global:gotAnswers = ''; $global:gotExit = 0
 function Reply($code, $out = '') { [PSCustomObject]@{ ExitCode = $code; Output = $out; StdOut = $out; StdErr = '' } }
 function Invoke-Wsl {
     param([string[]]$Arguments = @(), [string]$InputText = '', [scriptblock]$OnLine = $null, [switch]$Interactive)
@@ -156,6 +157,12 @@ function Invoke-Wsl {
         if ($InputText -match 'guest-bootstrap.sh') {
             & $OnLine '{"step":"node","status":"done","text":"Installed Node.js 22.","percent":50}'
             return (Reply $global:bootExit)
+        }
+        if ($InputText -match 'guest-answers\.sh ?(\S*)') {
+            $global:calls.Add("answers $($Matches[1])")
+            $b64 = ($InputText -split "`n" | Where-Object { $_ -match '^[A-Za-z0-9+/=]{12,}$' })
+            $global:gotAnswers = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+            return (Reply $global:gotExit)
         }
         return (Reply 0)
     }
@@ -229,6 +236,21 @@ Assert ((Invoke-Create) -eq 0) 'exit 0'
 $all = $global:calls -join "`n"
 Assert ($all -match '(?s)--import karakos .*--exec touch /etc/karakos-vm.*--terminate karakos') 'import, mark, restart'
 Assert ($all -notmatch '--shutdown') 'other distributions keep running'
+""",
+    "create_answers": r"""
+$Answers = Join-Path $env:FAKE_HOME 'a.json'; Set-Content -Path $Answers -Value '{"system_name":"Hearth"}' -NoNewline
+Assert ((Invoke-Create) -eq 0) 'exit 0'
+Assert ($global:calls -contains 'answers --install') 'without -Cli or -Gui the file is installed'
+Assert ($global:gotAnswers -eq '{"system_name":"Hearth"}') $global:gotAnswers
+$global:gotExit = 1
+Assert ((Invoke-Create) -eq 1) 'a failed install is exit 1'
+""",
+    "create_lan": r"""
+function Update-WslConfig { $true }
+$Lan = $true
+Assert ((Invoke-Create) -eq 0) 'exit 0'
+Assert ($global:calls -contains 'answers --only-if-none') 'a saved choice is kept'
+Assert ($global:gotAnswers -eq '{"dashboard_lan": "true"}') $global:gotAnswers
 """,
     "create_taken": r"""
 $global:distros = @('Ubuntu', 'karakos'); $global:marker = $false

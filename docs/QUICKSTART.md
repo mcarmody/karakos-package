@@ -8,8 +8,8 @@ of that is Discord's bot-creation screens, not this software.
 | | |
 |---|---|
 | **A machine that stays on** | Raspberry Pi 4/5, mini PC, or a VM. 4 GB RAM minimum, 8 GB recommended; 10 GB free disk |
-| **OS** | Ubuntu 22.04+, Debian 12+, macOS 12+, or Windows 10/11 (via Docker Desktop + WSL2) |
-| **Docker** | Engine 24+ with Compose v2 — check with `docker compose version` |
+| **OS** | Ubuntu 22.04+, Debian 12+, macOS 13+ (Lima VM), or Windows 10 build 19041+/11 (WSL2) |
+| **Docker** | Linux default (Engine 24+ with Compose v2, `docker compose version`). Optional on macOS (`--docker`) and Windows (`-Docker`) |
 | **`git` and `openssl`** | Almost always already present. The wizard installs `jq` and Node/npm itself if they're missing |
 | **An Anthropic account** | Login happens through the Claude Code CLI. No API key to paste |
 | **A Discord bot** | Token, bot user ID, server ID — [DISCORD_SETUP.md](DISCORD_SETUP.md) walks through it |
@@ -19,20 +19,30 @@ partway through and it is easier to have it ready than to go and get it.
 
 ## Install
 
-The one-line installer handles prerequisites, clones the repo to `~/karakos`,
-and launches the wizard:
+On **macOS** and **Windows**, the easiest path is the desktop app (`Karakos.app` or
+`KarakosSetup.exe`), which creates a private Ubuntu 24.04 machine (Lima on macOS,
+WSL2 on Windows) and opens the browser setup wizard. See the [README](../README.md#install)
+for download and first-run warning steps, and [VM.md](VM.md) for sizing, logs,
+upgrades, uninstall, and exit codes.
+
+From a terminal:
 
 ```bash
+# macOS (Lima VM by default; pass --docker for Docker Desktop, --cli for terminal wizard)
+# Linux (Docker by default; pass --native for systemd without Docker)
 curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash
 ```
 
-On Windows, in PowerShell as administrator:
+On Windows (PowerShell; WSL2 by default, pass `-Docker` for Docker Desktop, `-Cli` for terminal wizard):
 
 ```powershell
 irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex
 ```
 
-Or do it by hand — same result:
+Every setting in the browser wizard, terminal wizard, and answers file is listed
+in [SETTINGS.md](SETTINGS.md).
+
+Or do it by hand on Linux (Docker) — same result:
 
 ```bash
 git clone https://github.com/mcarmody/karakos-package.git ~/karakos

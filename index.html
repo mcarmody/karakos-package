@@ -42,17 +42,29 @@ description: Karakos packages session persistence, graph memory, several coopera
 <section class="install" id="install">
   <div class="wrap">
     <h2>Install</h2>
-    <p class="sub">The installer handles Docker, Git and jq, clones the repo, runs the setup wizard, pulls the prebuilt image from GHCR and starts the system.</p>
+    <p class="sub">On macOS and Windows, install with the app or one terminal command (runs in a private Ubuntu 24.04 machine, no Docker needed). On Linux, one command installs with Docker (pass <code>--native</code> for systemd).</p>
 
     <div class="tabs" role="tablist">
-      <button class="tab" role="tab" aria-selected="true" data-target="sh">Linux / macOS</button>
-      <button class="tab" role="tab" aria-selected="false" data-target="ps">Windows</button>
+      <button class="tab" role="tab" aria-selected="true" data-target="mac">macOS</button>
+      <button class="tab" role="tab" aria-selected="false" data-target="win">Windows</button>
+      <button class="tab" role="tab" aria-selected="false" data-target="linux">Linux</button>
     </div>
 
-<pre class="code" id="pane-sh"><span class="prompt">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash</span></pre>
-<pre class="code" id="pane-ps" hidden><span class="prompt">PS&gt; </span><span class="cmd">irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex</span></pre>
+    <div id="pane-mac">
+      <p class="note"><strong>App:</strong> Download <code>Karakos.zip</code> from <a href="https://github.com/mcarmody/karakos-package/releases">Releases</a>. First open: (1) Open Karakos; macOS says it cannot check the app, choose Done. (2) Open System Settings, then Privacy &amp; Security, and choose Open Anyway. (3) Choose Open and confirm with your password or Touch ID. <em>macOS asks this once, because Karakos is not registered with Apple.</em></p>
+      <pre class="code"><span class="prompt">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash</span></pre>
+    </div>
 
-    <p class="note">When it finishes, open <a href="http://localhost:3000">http://localhost:3000</a>. Windows needs an elevated PowerShell.</p>
+    <div id="pane-win" hidden>
+      <p class="note"><strong>App:</strong> Download <code>KarakosSetup.exe</code> from <a href="https://github.com/mcarmody/karakos-package/releases">Releases</a>. First open: (1) Open KarakosSetup.exe; a blue window says "Windows protected your PC". (2) Choose More info, then Run anyway. <em>Windows asks this because it has not seen this file often. Download it only from the Karakos page.</em></p>
+      <pre class="code"><span class="prompt">PS&gt; </span><span class="cmd">irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex</span></pre>
+    </div>
+
+    <div id="pane-linux" hidden>
+      <pre class="code"><span class="prompt">$ </span><span class="cmd">curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash</span></pre>
+    </div>
+
+    <p class="note">When it finishes, open <a href="http://localhost:3000">http://localhost:3000</a>.</p>
   </div>
 </section>
 
@@ -154,7 +166,11 @@ description: Karakos packages session persistence, graph memory, several coopera
 <script>
 (function () {
   var tabs = document.querySelectorAll('.tab');
-  var panes = { sh: document.getElementById('pane-sh'), ps: document.getElementById('pane-ps') };
+  var panes = {
+    mac: document.getElementById('pane-mac'),
+    win: document.getElementById('pane-win'),
+    linux: document.getElementById('pane-linux')
+  };
   tabs.forEach(function (t) {
     t.addEventListener('click', function () {
       tabs.forEach(function (o) { o.setAttribute('aria-selected', String(o === t)); });

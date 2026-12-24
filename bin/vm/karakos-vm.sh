@@ -539,10 +539,17 @@ EOF
     emit "bootstrap" "done" "Karakos is ready inside the virtual machine." 90
 
     if [ -n "$answers" ]; then
-        emit "answers" "running" "Copying answers file into the virtual machine." 92
-        guest bash -c "umask 077 && mkdir -p ${GUEST_HOME}/.config/karakos-setup && cat > ${GUEST_HOME}/.config/karakos-setup/answers.json" < "$answers" \
-            || die 1 "Could not copy the answers file into the virtual machine." "answers"
-        emit "answers" "done" "Answers file copied." 94
+        if [ -n "$mode" ]; then
+            emit "answers" "running" "Copying answers file into the virtual machine." 92
+            guest bash "${GUEST_CHECKOUT}/bin/vm/guest-answers.sh" < "$answers" >&2 \
+                || die 1 "Could not copy the answers file into the virtual machine." "answers"
+            emit "answers" "done" "Answers file copied." 94
+        else
+            emit "answers" "running" "Setting up Karakos from the answers file." 92
+            guest bash "${GUEST_CHECKOUT}/bin/vm/guest-answers.sh" --install < "$answers" >&2 \
+                || die 1 "Karakos could not be set up from the answers file. The lines above say why." "answers"
+            emit "answers" "done" "Karakos is set up." 97
+        fi
     fi
 
     install_launch_agent "$installed_script"

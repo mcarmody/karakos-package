@@ -110,7 +110,7 @@ case "$1" in
       *DASHBOARD_PASSWORD*)
         echo 'test-pass-value'
         ;;
-      *answers.json*)
+      *guest-answers.sh*)
         cat > "{tmp_path}/copied_answers.json"
         ;;
       *KARAKOS_BRANCH=*)
@@ -363,12 +363,22 @@ def test_install_sh_macos_vm_default_and_flags(tmp_path):
     assert r_nat.returncode == 4
     assert "not supported on macOS" in (r_nat.stdout + r_nat.stderr)
 
+    # An answers file without --cli or --gui installs without questions
+    r = _run(["bash", str(INSTALL_SCRIPT), "--answers", str(answers)], env, stdin_data="")
+    assert r.returncode == 0, r.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "guest-answers.sh --install" in calls
+    assert "open http" not in calls and "setup-cli-ran" not in calls
+    assert (tmp_path / "copied_answers.json").read_text(encoding="utf-8") == answers.read_text(encoding="utf-8")
+    log.write_text("", encoding="utf-8")
+    _run(["bash", str(VM_SCRIPT), "uninstall", "--yes"], env)
+
     # Default on macOS without a terminal uses VM + --gui and passes options through
     r = _run(
         [
             "bash", str(INSTALL_SCRIPT),
             "--memory", "6", "--disk", "35", "--cpus", "3",
-            "--lan", "--answers", str(answers),
+            "--lan", "--gui", "--answers", str(answers),
         ],
         env,
         stdin_data="",
@@ -420,3 +430,42 @@ def test_guest_setup_url_asks_the_server_then_falls_back_to_the_file(tmp_path):
             assert _run(["bash", str(script)], env).stdout.strip().endswith("t=new")
             thread.join(5)
             assert asked == [b"url\n"]
+
+
+def test_guest_answers_saves_keeps_and_installs(tmp_path):
+    script = ROOT / "bin" / "vm" / "guest-answers.sh"
+    app, fake, log = tmp_path / "karakos", tmp_path / "fake", tmp_path / "log"
+    (app / "config").mkdir(parents=True)
+    (app / ".venv" / "bin").mkdir(parents=True)
+    fake.mkdir()
+    # The script sets its own PATH for setup.sh; the first entry is the checkout's.
+    for place in (fake, app / ".venv" / "bin"):
+        exe = place / "systemctl"
+        exe.write_text(f'#!/bin/sh\necho "systemctl $*" >> "{log}"\n'
+                       f'case "$*" in *is-active*) [ -f "{tmp_path}/active" ];; esac\n')
+        exe.chmod(0o755)
+    setup = app / "setup.sh"
+    setup.write_text(f'#!/bin/sh\necho "setup $*" >> "{log}"\n[ ! -f "{tmp_path}/broken" ]\n')
+    setup.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{fake}:/usr/bin:/bin"}
+    saved = tmp_path / ".config" / "karakos-setup" / "answers.json"
+
+    def go(text, *args):
+        log.write_text("")
+        r = _run(["bash", str(script), *args], env, stdin_data=text)
+        return r.returncode, log.read_text()
+
+    code, calls = go("one")
+    assert code == 0 and "try-restart karakos-setup" in calls and "setup --native" not in calls
+    assert saved.read_text() == "one" and saved.stat().st_mode & 0o777 == 0o600
+    code, _ = go("two", "--only-if-none")
+    assert code == 0 and saved.read_text() == "one"
+    code, calls = go("three", "--install")
+    assert code == 0 and f"setup --native --answers {saved}" in calls
+    assert saved.read_text() == "three"
+    (tmp_path / "broken").touch()
+    code, calls = go("four", "--install")
+    assert code == 1 and calls.rstrip().endswith("start karakos-setup.service")
+    (tmp_path / "active").touch()
+    code, calls = go("five", "--install")
+    assert code == 0 and "setup --native" not in calls and saved.read_text() == "four"

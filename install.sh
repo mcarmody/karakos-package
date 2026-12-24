@@ -104,7 +104,8 @@ if [ "$PLATFORM" = "mac" ] && [ -z "$INSTALL_MODE" ]; then
 fi
 
 if [ "$PLATFORM" = "mac" ] && [ "$INSTALL_MODE" = "vm" ]; then
-    if [ -z "$VM_SETUP_MODE" ]; then
+    # An answers file without --cli or --gui installs without questions.
+    if [ -z "$VM_SETUP_MODE" ] && [ -z "$ANSWERS_FILE" ]; then
         if (: < /dev/tty) 2>/dev/null; then
             read -p "Set up in your browser (recommended) or in this terminal? " -r VM_CHOICE < /dev/tty || VM_CHOICE=""
             case "$VM_CHOICE" in
@@ -129,7 +130,8 @@ if [ "$PLATFORM" = "mac" ] && [ "$INSTALL_MODE" = "vm" ]; then
         curl -fsSL "${RAW_BASE}/vm/lima/karakos.yaml" -o "${APP_SUPPORT}/vm-template/karakos.yaml" || { err "Could not download karakos.yaml."; exit 5; }
     fi
 
-    VM_ARGS=(create "--${VM_SETUP_MODE}" --branch "$KARAKOS_BRANCH")
+    VM_ARGS=(create --branch "$KARAKOS_BRANCH")
+    [ -n "$VM_SETUP_MODE" ] && VM_ARGS+=("--${VM_SETUP_MODE}")
     [ -n "$VM_MEMORY" ] && VM_ARGS+=(--memory "$VM_MEMORY")
     [ -n "$VM_DISK" ] && VM_ARGS+=(--disk "$VM_DISK")
     [ -n "$VM_CPUS" ] && VM_ARGS+=(--cpus "$VM_CPUS")
