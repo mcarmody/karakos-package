@@ -77,6 +77,22 @@ error() {
     echo -e "${RED}Error:${NC} $*" >&2
 }
 
+# True when something listens on this port. lsof does not see the programs of
+# other users (or of another WSL distribution), so try to take the port as well.
+port_in_use() {
+    lsof -Pi ":$1" -sTCP:LISTEN -t >/dev/null 2>&1 && return 0
+    python3 - "$1" <<'PY_EOF'
+import errno, socket, sys
+with socket.socket() as s:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("127.0.0.1", int(sys.argv[1])))
+    except OSError as exc:
+        sys.exit(0 if exc.errno == errno.EADDRINUSE else 1)
+sys.exit(1)
+PY_EOF
+}
+
 # Prerequisites check
 check_prerequisites() {
     log "Checking prerequisites..."
@@ -175,20 +191,26 @@ check_prerequisites() {
         log "PyYAML installed"
     fi
 
-    # Check ports
-    if lsof -Pi :3000 -sTCP:LISTEN -t >/dev/null 2>&1; then
-        warn "Port 3000 already in use. Dashboard won't start."
+    # Check ports: the chosen ones, when an answers file sets them.
+    local dash_port agent_port
+    dash_port=$(get_state dashboard_port); dash_port="${dash_port:-3000}"
+    agent_port=$(get_state agent_server_port); agent_port="${agent_port:-18791}"
+    if port_in_use "$dash_port"; then
         if [ -z "$ANSWERS_FILE" ]; then
+            warn "Port $dash_port already in use. Dashboard won't start."
             read -p "Continue anyway? (y/N) " -n 1 -r
             echo
             if [[ ! $REPLY =~ ^[Yy]$ ]]; then
                 exit 1
             fi
+        else
+            error "Another program already uses port $dash_port. Choose another dashboard port, or stop that program."
+            exit 1
         fi
     fi
 
-    if lsof -Pi :18791 -sTCP:LISTEN -t >/dev/null 2>&1; then
-        error "Port 18791 already in use. Cannot continue."
+    if port_in_use "$agent_port"; then
+        error "Another program already uses port $agent_port. Choose another agent server port, or stop that program."
         exit 1
     fi
 
@@ -490,6 +512,7 @@ WORKSPACE_ROOT=/workspace
 
 # Network
 DASHBOARD_PORT=3000
+DASHBOARD_BIND=127.0.0.1
 AGENT_SERVER_PORT=18791
 TZ=UTC
 

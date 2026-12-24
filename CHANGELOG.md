@@ -15,6 +15,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Windows installer app (`desktop/windows/`, `KarakosSetup.exe`): .NET Framework 4.8 WinForms wrapper over `bin/vm/karakos-vm.ps1` with `PerMonitorV2` scaling, High Contrast support, single-instance mutex, tray icon, `--resume`/`--tray`/`--uninstall`/`--state --render` flags, unit tests (`build.ps1 -Test`), CI build/render job in `.github/workflows/ci.yml`, and a build in `.github/workflows/release.yml`.
+- Native install: the dashboard listens on `DASHBOARD_BIND`, which setup now writes (`127.0.0.1` unless you open it to other devices). An existing `config/.env` without that line keeps listening on all interfaces
+- `setup.sh` checks the ports that the answers file chooses, sees programs of other users, and stops when the dashboard port is taken
 
 - Windows WSL2 installer and VM control (`install.ps1`, `bin/vm/karakos-vm.ps1`): WSL2 is now the default install path (`-Docker` keeps the Docker Desktop path), with SHA-256 verified Ubuntu 24.04 rootfs import, `/etc/karakos-vm` marker guard, opt-in `.wslconfig` updates with backup, a sign-in task that keeps it running, a Start menu shortcut, `--progress-json`-style output for the app, and tests with a fake `wsl.exe` in `tests/test_windows_vm.py`.
 
