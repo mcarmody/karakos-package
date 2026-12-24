@@ -151,8 +151,6 @@ jobs:
   build-macos-app:
     needs: [gate]
     runs-on: macos-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -172,18 +170,3 @@ jobs:
           path: |
             desktop/macos/build/Karakos.zip
             desktop/macos/build/Karakos.zip.sha256
-
-      - name: Attach Karakos.zip to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              desktop/macos/build/Karakos.zip \
-              desktop/macos/build/Karakos.zip.sha256 \
-              --clobber
-          else
-            echo "::notice::No GitHub release exists for $TAG yet; skipping asset upload."
-          fi
