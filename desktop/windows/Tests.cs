@@ -57,7 +57,7 @@ namespace KarakosSetup
             CheckEqual("\"\"", Logic.QuoteArgument(""), "quote empty");
             CheckEqual("\"two words\"", Logic.QuoteArgument("two words"), "quote spaces");
             CheckEqual("\"a\\\"b\"", Logic.QuoteArgument("a\"b"), "quote embedded quote");
-            CheckEqual("\"C:\\\\path with spaces\\\\\"", Logic.QuoteArgument("C:\\\\path with spaces\\\\"), "quote trailing backslash");
+            CheckEqual("\"C:\\path with spaces\\\\\"", Logic.QuoteArgument("C:\\path with spaces\\"), "quote trailing backslash");
             CheckEqual(
                 "-NoProfile -File \"C:\\Program Files\\Karakos\\karakos-vm.ps1\"",
                 Logic.BuildArgumentString(new string[] { "-NoProfile", "-File", "C:\\Program Files\\Karakos\\karakos-vm.ps1" }),
