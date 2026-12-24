@@ -1,0 +1,43 @@
+name: macOS app
+
+# Its own workflow, so that it runs only when the app or the scripts inside it change.
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "desktop/macos/**"
+      - "bin/vm/karakos-vm.sh"
+      - "vm/lima/**"
+      - ".github/workflows/macos-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # macOS native installer app (desktop/macos/): Core tests, universal build,
+  # ad-hoc sign, zip + sha256, and rendered state previews.
+  macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Core unit tests (no AppKit)
+        run: bash desktop/macos/build.sh --test
+
+      - name: Build Karakos.app and render states
+        run: bash desktop/macos/build.sh --render desktop/macos/build/renders
+
+      - name: Upload Karakos.zip and SHA-256
+        uses: actions/upload-artifact@v4
+        with:
+          name: karakos-macos-app
+          path: |
+            desktop/macos/build/Karakos.zip
+            desktop/macos/build/Karakos.zip.sha256
+
+      - name: Upload rendered state screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: karakos-macos-renders
+          path: desktop/macos/build/renders/*.png
