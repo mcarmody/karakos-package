@@ -1,6 +1,6 @@
 """After 4.2b only the migrator (lib/migrate) opens a 1.x memory.db.
 
-Walks every tracked .py/.sh/.ts file outside tests/ and lib/migrate/ and fails
+Walks every tracked .py/.sh/.ts file outside EXCLUDED_PREFIXES and fails
 on a memory.db reference or a 1.x table statement.
 """
 import subprocess
@@ -10,7 +10,8 @@ from conftest import PACKAGE_ROOT
 NEEDLES = ("memory.db", "memory/memory.db", "FROM episodes", "FROM facts", "FROM patterns",
            "INTO episodes", "INTO facts")
 SUFFIXES = (".py", ".sh", ".ts")
-EXCLUDED_PREFIXES = ("tests/", "lib/migrate/", "docs/")
+# fleet/ is a snapshot that no install runs, and its "patterns" table is in another database.
+EXCLUDED_PREFIXES = ("tests/", "lib/migrate/", "docs/", "fleet/")
 # Nothing is allowlisted: the migrator (lib/migrate) is the only 1.x memory.db reader.
 ALLOWLIST = set()
 # Dev tooling that BUILDS 1.x installs as migrator test fixtures (step 7.1). It
