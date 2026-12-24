@@ -24,6 +24,8 @@ Denies commands that have destroyed data or killed unrelated processes:
   * printing a .env file (cat/head/tail/sed/awk/jq ... on .env or
     .env.<name>, or grep/rg that prints its lines), unless piped into
     wc or a hash; .env.example/.sample/.template/.dist are allowed
+  * printing a file in the secrets folder (config/secrets, or SECRETS_DIR) the
+    same way; passing its path to a program is allowed
   * a commit message or PR/issue body read from a fixed name under /tmp or
     /var/tmp (git commit -F, git commit -m "$(cat /tmp/...)", gh pr|issue
     create|edit|comment|review --body-file/-F); a `$f` (mktemp) path or `-`
@@ -394,6 +396,40 @@ _ENV_PIPE_OK = {"wc", "sha256sum", "sha1sum", "md5sum"}
 _GREP_VALUE_OPTS = set("efmABCgtTdDjM")
 
 
+# The drop box folder (docs/SECRETS.md): every file in it is a credential.
+_SECRETS_PATH_RE = re.compile(r"(?:^|/)config/+(?:\./+)*secrets(?:/|$)")
+_SECRET_FILE_REASON = (
+    "This command would print a file from the secrets folder into the transcript. "
+    "Pass the path to the program that needs it (`--credentials "
+    "config/secrets/<name>`), or have the owner map it into your env with "
+    "`${secret:<name>}` in config/agents.yaml.")
+
+
+def _secret_file_arg(args, env, cwd):
+    """True when a file argument is the secrets folder or inside it."""
+    ws = env.get("WORKSPACE_ROOT")
+    folders = [os.path.join(ws, "config", "secrets")] if ws else []
+    if env.get("SECRETS_DIR"):
+        folders.append(env["SECRETS_DIR"])
+    folders = [os.path.realpath(d) for d in folders]
+    for a in args:
+        if str(a).startswith("-"):
+            continue
+        if _SECRETS_PATH_RE.search(str(a)):
+            return True
+        if cwd is None:  # a remote path: nothing here to resolve it against
+            continue
+        path = bashcmd.expand_word(a, env, env.get("HOME") or None)
+        if path is None and getattr(a, "glob", False) and "$" not in a:
+            path = os.path.dirname(a)  # `secrets/*`: where the glob looks
+        if path is None:
+            continue
+        real = os.path.realpath(os.path.join(cwd, path))
+        if any(real == d or real.startswith(os.path.join(d, "")) for d in folders):
+            return True
+    return False
+
+
 def _env_file_arg(args):
     for a in args:
         a = str(a)
@@ -449,7 +485,8 @@ def _grep_prints_lines(args):
     return True
 
 
-def _check_env_dump(argv):
+def _check_env_dump(argv, env=None, cwd=None):
+    env = env or {}
     name = os.path.basename(argv[0])
     hit = ("env-dump",
            "This command would print a .env file into the transcript, and a .env holds "
@@ -457,20 +494,29 @@ def _check_env_dump(argv):
            "config/.env` (or `grep -l`), compare with `sha256sum`, and pass a value to "
            "the command that needs it without printing it: "
            "`cmd --token \"$(grep '^NAME=' config/.env | cut -d= -f2-)\"`.")
+    secret_hit = ("env-dump", _SECRET_FILE_REASON)
     if name in ("echo", "printf"):
         # echo "$(cat .env)" prints what the substitution read.
         for w in argv[1:]:
             for body in getattr(w, "subs", ()):
-                if any(_env_file_arg(st[1:]) for st in bashcmd.stages(body)):
-                    return hit
+                for st in bashcmd.stages(body):
+                    if _env_file_arg(st[1:]):
+                        return hit
+                    if os.path.basename(st[0]) in _ENV_DUMP_CMDS | _ENV_GREP_CMDS \
+                            and _secret_file_arg(st[1:], env, cwd):
+                        return secret_hit
         return None
     if name not in _ENV_DUMP_CMDS and name not in _ENV_GREP_CMDS:
         return None
     if getattr(argv, "subst", False):
         return None  # its output feeds the enclosing command, not the transcript
-    args = [str(a) for a in argv[1:]]
-    if not _env_file_arg(_grep_operands(args) if name in _ENV_GREP_CMDS else args):
-        return None
+    words = list(argv[1:])
+    args = [str(a) for a in words]
+    files = _grep_operands(words) if name in _ENV_GREP_CMDS else words
+    if not _env_file_arg(files):
+        if not _secret_file_arg(files, env, cwd):
+            return None
+        hit = secret_hit
     if name == "sed" and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place(=.*)?", a) for a in args):
         return None
     if name in _ENV_GREP_CMDS and not _grep_prints_lines(args):
@@ -806,7 +852,8 @@ def evaluate(command, env, cwd):
                     _check_rm(argv, env, home, cwd), _check_git_push(argv, cwd),
                     _check_find_root(argv), _check_docker_prune(argv),
                     _check_dev_file(argv), _check_zero_sink(argv),
-                    _check_systemctl_show(argv), _check_bare_cat(argv), _check_env_dump(argv),
+                    _check_systemctl_show(argv), _check_bare_cat(argv),
+                    _check_env_dump(argv, env, cwd),
                     _check_shared_tmp_msg_file(argv), _check_prose_in_argv(argv)):
             if hit:
                 return hit

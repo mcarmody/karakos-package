@@ -527,6 +527,65 @@ def test_env_dump_allowed(cmd, env, ws):
     assert ev(cmd, env, ws) is None
 
 
+# ---- the secrets folder -------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    "cat config/secrets/gog-keyring-password",
+    "cat $WORKSPACE_ROOT/config/secrets/abc",
+    "head -c 5 ./config/secrets/client_secret.json",
+    "tail config/secrets/*",
+    "jq . config/secrets/client_secret.json",
+    "grep -r . config/secrets",
+    "grep -rn token config/secrets/",
+    "base64 config/secrets/abc",
+    "cat config/secrets/abc | sort",
+    "bash -c 'cat config/secrets/abc'",
+    'echo "$(cat config/secrets/abc)"',
+    "ssh host cat /srv/karakos/config/secrets/abc",
+])
+def test_bash_safety_denies_printing_a_secret(cmd, env, ws):
+    hit = ev(cmd, env, ws)
+    assert hit and hit[0] == "env-dump", cmd
+    assert "secrets folder" in hit[1]
+
+
+@pytest.mark.parametrize("cmd", [
+    "gog auth credentials set config/secrets/client_secret.json",
+    "gog --password-file=config/secrets/abc list",
+    'gog --password "$(cat config/secrets/abc)" list',
+    'echo "$(gog auth credentials set config/secrets/client_secret.json)"',
+    "ls -la config/secrets/",
+    "stat -c %a config/secrets/abc",
+    "cat config/secrets/abc | wc -c",
+    "sha256sum config/secrets/abc",
+    "grep -c . config/secrets/abc",
+    "cat docs/SECRETS.md",
+    "rg -n 'config/secrets' docs/",
+    "cat config/secrets-allow.txt",
+    "cat dashboard/app/settings/secrets/page.tsx",
+    "echo config/secrets/abc",
+])
+def test_bash_safety_allows_using_a_secret_by_path(cmd, env, ws):
+    assert ev(cmd, env, ws) is None, cmd
+
+
+def test_bash_safety_secrets_resolved_from_cwd_link_and_override(env, ws, tmp_path):
+    folder = ws / "config" / "secrets"
+    folder.mkdir(parents=True)
+    (folder / "abc").write_text("marker")
+    assert ev("cat secrets/abc", env, ws / "config") is not None
+    assert ev("cat secrets/*", env, ws / "config") is not None
+    assert ev("cat abc", env, folder) is not None
+    (ws / "shortcut").symlink_to(folder)
+    assert ev("cat shortcut/abc", env, ws) is not None
+    other = tmp_path / "vault"
+    other.mkdir()
+    override = {**env, "SECRETS_DIR": str(other)}
+    assert ev(f"cat {other}/abc", override, ws) is not None
+    assert ev("cat $SECRETS_DIR/abc", override, ws) is not None
+    assert ev(f"cat {other}/abc", env, ws) is None
+
+
 def test_stage_subst_marks_substitution_not_shell_payload():
     by_name = {s[0]: s for s in bashcmd.stages("x \"$(cat a)\"; bash -c 'head b'")}
     assert by_name["cat"].subst

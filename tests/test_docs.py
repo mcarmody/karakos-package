@@ -131,6 +131,8 @@ RUNTIME_FILES = {
     "config/recall-source", "config/jobs.yaml", "config/docker-compose.override.yml",
     "config/docker-compose.yml.pre-2.0", "config/claude-settings.json",
     "config/secrets-allow.txt",
+    # the credential drop box (docs/SECRETS.md)
+    "config/secrets", "config/secrets/", "config/secrets/client_secret.json",
     # illustrations and negative examples in the docs
     "agents/builder/inbox/", "lib/migrate/steps/NN_name.py",
 }
@@ -195,7 +197,7 @@ def test_coverage_table_covers_every_step():
 ENV_SCAN_DIRS = ["bin", "lib", "mcp", "config", "system", "skills"]
 ENV_SCAN_FILES = ["setup.sh", "Dockerfile", "Makefile", "install.sh"]
 # Read by the dashboard (dashboard/), not by the Python side.
-DASHBOARD_SIDE = {"KARAKOS_COOKIE_SECURE", "SESSION_MAX_AGE_SECONDS",
+DASHBOARD_SIDE = {"KARAKOS_COOKIE_SECURE", "SESSION_MAX_AGE_SECONDS", "DROPBOX_DIR",
                   "DASHBOARD_USER", "DASHBOARD_PASSWORD", "SESSION_SECRET"}
 # Provided by the shell, Docker or the CLI rather than read by package code.
 EXTERNAL = {"PATH", "HOME", "TZ", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",

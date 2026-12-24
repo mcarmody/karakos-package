@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, sessionUser } from "@/lib/api";
 import { agentAllowed, canAccessPath, homePathFor, permissionsFor } from "@/lib/permissions";
+import { safeNext } from "@/lib/safeNext";
 
 // The PWA plumbing is public: the matcher below excludes _next/static but
 // nothing else under public/ actually lives at "/public/*" (Next serves
@@ -25,6 +26,14 @@ const PUBLIC_PATHS = ["/login", "/api/auth", "/sw.js", "/manifest.webmanifest", 
  * where the body is readable.
  */
 
+/**
+ * The credential drop box: only an account with unrestricted `pages` may use it,
+ * even if an allowlist prefix (say "/settings") would cover it. The API route
+ * checks again.
+ */
+const UNRESTRICTED_ONLY = ["/settings/secrets", "/api/settings/secrets"];
+const unrestrictedOnly = (path: string) => UNRESTRICTED_ONLY.some((p) => path.startsWith(p));
+
 /** /api/agents/<name>[/op] — the segment middleware can enforce per-agent. */
 const AGENT_OPS_RE = /^\/api\/agents\/([^/]+)/;
 
@@ -48,7 +57,7 @@ export function middleware(request: NextRequest) {
     }
     const perms = permissionsFor(sessionUser(session));
     // Confined accounts get a hard 403 on every API outside their allowlist.
-    if (!canAccessPath(perms, pathname)) {
+    if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname))) {
       return forbidden();
     }
     // Agent-ops routes carry the target agent in the path — enforce the
@@ -63,14 +72,20 @@ export function middleware(request: NextRequest) {
 
   // Pages: redirect to /login if not authenticated
   if (!isAuthenticated(session)) {
-    return NextResponse.redirect(publicUrl(request, "/login"));
+    const dest = publicUrl(request, "/login");
+    // A link to the secrets page survives signing in (lib/safeNext.ts).
+    const want = safeNext(pathname + request.nextUrl.search);
+    if (want) dest.searchParams.set("next", want);
+    return NextResponse.redirect(dest);
   }
 
   // Confined accounts land on their home page and cannot navigate off
   // their allowlist.
   const perms = permissionsFor(sessionUser(session));
-  if (!canAccessPath(perms, pathname)) {
-    return NextResponse.redirect(publicUrl(request, homePathFor(perms)));
+  if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname))) {
+    // A home inside the unrestricted-only pages would redirect to itself.
+    const home = homePathFor(perms);
+    return NextResponse.redirect(publicUrl(request, unrestrictedOnly(home) ? "/login" : home));
   }
 
   return NextResponse.next();

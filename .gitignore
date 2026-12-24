@@ -77,6 +77,9 @@ agents/*/shards/*.generated.md
 /memory/
 /state/
 /secrets/
+# The credential drop box and its index (docs/SECRETS.md)
+/config/secrets/
+/data/dropbox/
 *.secret
 *.secrets.json
 pii_rules.json
