@@ -60,7 +60,7 @@ def test_settings_come_from_env_then_the_env_file(tmp_path):
         "# c\nHA_URL=from-file\nexport HA_TOKEN='quoted'\nOUTAGE_ALERT_WEBHOOK_URL=n\n"
         "CALENDAR_LINKS=a|b\n")
     got = connectors.load_settings(("ha_url", "ha_token", "notify_url", "calendar_links", "ha_control"),
-                                   {"WORKSPACE_ROOT": str(tmp_path), "HA_URL": "from-env"})
+                                   {"HA_URL": "from-env"}, tmp_path / "config" / ".env")
     assert got == {"ha_url": "from-env", "ha_token": "quoted", "notify_url": "n",
                    "calendar_links": "a|b"}
     assert connectors.split_list(got["calendar_links"]) == ["a", "b"]

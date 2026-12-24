@@ -23,6 +23,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from paths import workspace_root  # lib/ is on sys.path wherever this is imported
+
 from .result import TIMEOUT, CheckResult, ConnectorError
 
 __all__ = ["TIMEOUT", "CheckResult", "ConnectorError"]
@@ -62,9 +64,7 @@ def load_settings(keys, environ=None, env_file=None) -> dict:
     block names). Absent and empty settings are left out."""
     environ = os.environ if environ is None else environ
     if env_file is None:
-        root = (environ.get("KARAKOS_HOME") or environ.get("WORKSPACE_ROOT")
-                or Path(__file__).resolve().parents[2])
-        env_file = Path(root) / "config" / ".env"
+        env_file = Path(workspace_root()) / "config" / ".env"
     from_file = _env_file_values(Path(env_file))
     out = {}
     for key in keys:
