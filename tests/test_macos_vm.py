@@ -7,9 +7,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -66,6 +69,8 @@ case "$2" in
   *) exit 1 ;;
 esac
 """)
+    # macOS opens a developer tools dialog for python3: the controller must not call it.
+    _write_exe(fake / "python3", f'echo "host-python" >> "{log}"\nexit 1\n')
     _write_exe(fake / "launchctl", f'echo "launchctl $*" >> "{log}"\n')
     _write_exe(fake / "open", f'echo "open $*" >> "{log}"\n')
     _write_exe(fake / "limactl", f"""
@@ -77,6 +82,7 @@ case "$1" in
     fi
     ;;
   start)
+    echo "noise from limactl"
     for a in "$@"; do
       case "$a" in
         /tmp/*|*.yaml)
@@ -98,7 +104,7 @@ case "$1" in
       *guest-status.sh*)
         echo '{{"state":"running","setup_done":true,"dashboard_url":"http://127.0.0.1:3000","version":"v1.2.3"}}'
         ;;
-      *karakos-setup.url*)
+      *guest-setup-url.sh*)
         echo 'http://127.0.0.1:8790/?t=test-token'
         ;;
       *DASHBOARD_PASSWORD*)
@@ -154,7 +160,7 @@ def test_lima_template_requirements():
     assert data["mounts"] == []
     assert data["containerd"] == {"system": False, "user": False}
     assert data["user"]["name"] == "karakos"
-    assert data["user"]["home"] == "/home/karakos"
+    assert data["user"]["home"] == "/home/{{.User}}"
 
     images = data["images"]
     digested_arches = {img["arch"] for img in images if img.get("digest", "").startswith("sha256:")}
@@ -200,7 +206,6 @@ def test_memory_defaults_8gib_and_32gib(tmp_path):
 
 
 def test_lima_home_socket_length_fallback(tmp_path):
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="k", dir="/tmp") as short_dir:
         short_base = Path(short_dir)
         short_env, *_ = _make_env(short_base)
@@ -262,13 +267,15 @@ def test_create_options_lan_answers_cli_and_progress_json(tmp_path):
         env,
     )
     assert r.returncode == 0, r.stderr
-    assert "administrator password" in r.stdout.lower()
+    for line in r.stdout.splitlines():
+        assert set(json.loads(line)) == {"step", "status", "text", "percent"}
 
     cfg = (tmp_path / "last_config.yaml").read_text(encoding="utf-8")
     assert "cpus: 4" in cfg
     assert 'memory: "6GiB"' in cfg
     assert 'disk: "40GiB"' in cfg
-    assert "vzNAT: true" in cfg
+    ports = {f["guestPort"]: f["hostIP"] for f in yaml.safe_load(cfg)["portForwards"]}
+    assert ports == {3000: "0.0.0.0", 8790: "127.0.0.1"}
 
     assert (tmp_path / "copied_answers.json").read_text(encoding="utf-8") == answers.read_text(encoding="utf-8")
     assert "KARAKOS_BRANCH=develop" in log.read_text(encoding="utf-8")
@@ -319,6 +326,9 @@ def test_all_verbs_and_uninstall_preserves_other_paths(tmp_path):
     assert json.loads(_run(["bash", str(VM_SCRIPT), "status", "--json"], env).stdout)["state"] == "stopped"
     assert _run(["bash", str(VM_SCRIPT), "start"], env).returncode == 0
 
+    assert "host-python" not in log.read_text(encoding="utf-8")
+    assert _run(["bash", str(VM_SCRIPT), "url"], env).stdout.strip() == "http://127.0.0.1:3000"
+
     # password refused when stdout is not a terminal
     rp = _run(["bash", str(VM_SCRIPT), "password"], env)
     assert rp.returncode != 0
@@ -364,7 +374,8 @@ def test_install_sh_macos_vm_default_and_flags(tmp_path):
     assert "cpus: 3" in cfg
     assert 'memory: "6GiB"' in cfg
     assert 'disk: "35GiB"' in cfg
-    assert "vzNAT: true" in cfg
+    ports = {f["guestPort"]: f["hostIP"] for f in yaml.safe_load(cfg)["portForwards"]}
+    assert ports == {3000: "0.0.0.0", 8790: "127.0.0.1"}
 
     # --vm accepted explicitly with --cli
     r_vm = _run(["bash", str(INSTALL_SCRIPT), "--vm", "--cli"], env)
@@ -375,3 +386,31 @@ def test_install_sh_macos_vm_default_and_flags(tmp_path):
     r_dk = _run(["bash", str(INSTALL_SCRIPT), "--docker"], env)
     assert "VM" not in r_dk.stdout
     assert r_dk.returncode != 4
+
+
+def test_guest_setup_url_asks_the_server_then_falls_back_to_the_file(tmp_path):
+    script = ROOT / "bin" / "vm" / "guest-setup-url.sh"
+    with tempfile.TemporaryDirectory(prefix="k", dir="/tmp") as run_dir:  # short socket path
+        env = {**os.environ, "XDG_RUNTIME_DIR": run_dir, "KARAKOS_SETUP_WAIT": "1"}
+        r = _run(["bash", str(script)], env)
+        assert r.returncode == 1 and "not running" in r.stderr
+
+        (Path(run_dir) / "karakos-setup.url").write_text("http://127.0.0.1:8790/?t=old\n")
+        assert _run(["bash", str(script)], env).stdout.strip().endswith("t=old")
+
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"{run_dir}/karakos-setup.sock")
+            server.listen(1)
+            asked = []
+
+            def serve():
+                conn, _ = server.accept()
+                with conn:
+                    asked.append(conn.recv(100))
+                    conn.sendall(b"http://127.0.0.1:8790/?t=new\n")
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            assert _run(["bash", str(script)], env).stdout.strip().endswith("t=new")
+            thread.join(5)
+            assert asked == [b"url\n"]

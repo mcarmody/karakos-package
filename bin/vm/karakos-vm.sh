@@ -29,8 +29,8 @@ set -euo pipefail
 
 VM_NAME="karakos"
 GUEST_USER="karakos"
-GUEST_HOME="/home/karakos"
-GUEST_CHECKOUT="/home/karakos/karakos"
+GUEST_HOME="/home/${GUEST_USER}"
+GUEST_CHECKOUT="${GUEST_HOME}/karakos"
 LAUNCH_AGENT_LABEL="io.karakos.vm"
 
 # Pinned Lima release for macOS (no Homebrew required).
@@ -40,14 +40,10 @@ LIMA_VERSION="2.3.1"
 LIMA_SHA256_ARM64="79d2b6c357cfd1c4a93ead440d7f545c5b5e159d1c2090c4a2b418cfa4198bc1"
 LIMA_SHA256_X86_64="56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf"
 
-# Lima networking documentation for --lan:
-#   https://lima-vm.io/docs/config/network/
-#   https://lima-vm.io/docs/config/network/vznat/
-#   https://lima-vm.io/docs/config/network/managed/macos/
-# On macOS with vmType: vz, `vzNAT: true` exposes a host-reachable IP without
-# socket_vmnet or sudo. Reaching the VM from other hosts on the LAN requires a
-# bridged managed network backed by socket_vmnet (which needs an administrator
-# password once for `limactl sudoers`).
+# --lan: Lima's vzNAT gives an address that only this computer can reach, and its
+# bridged mode needs socket_vmnet and an administrator password
+# (https://lima-vm.io/docs/config/network/). Forwarding the dashboard port on
+# every host address reaches the home network without either.
 
 KARAKOS_REPO="${KARAKOS_REPO:-mcarmody/karakos-package}"
 KARAKOS_REPO_URL="${KARAKOS_REPO_URL:-https://github.com/${KARAKOS_REPO}.git}"
@@ -321,6 +317,14 @@ validate_positive_int() {
     esac
 }
 
+# Run a command in the guest. Without --workdir, limactl tries the caller's own
+# directory first and prints an error, because nothing is mounted.
+guest() {
+    local bin
+    bin="$(limactl_bin)" || return 1
+    "$bin" shell --workdir / "$VM_NAME" -- "$@"
+}
+
 vm_exists() {
     local bin
     bin="$(limactl_bin)" || return 1
@@ -399,17 +403,18 @@ build_instance_config() {
         -e "s/^disk:.*/disk: \"${disk}GiB\"/" \
         "$src" > "$dst"
     if [ "$lan" = 1 ]; then
-        # See https://lima-vm.io/docs/config/network/ for vzNAT vs bridged.
-        cat >> "$dst" <<'EOF'
-
-networks:
-  - vzNAT: true
-EOF
+        # The dashboard only: the setup page never leaves this computer.
+        awk '/guestPort:/ {dash = ($2 == 3000)}
+             dash && /hostIP:/ {sub(/127\.0\.0\.1/, "0.0.0.0")} {print}' \
+            "$dst" > "${dst}.lan"
+        mv "${dst}.lan" "$dst"
     fi
 }
 
-setup_lan_notice() {
-    printf '%s\n' "LAN access needs your administrator password once to configure virtual machine networking."
+# One flat JSON object of our own making (guest-status.sh). macOS has no python3
+# or jq of its own: its python3 opens a dialog that offers the developer tools.
+json_field() {
+    printf '%s' "$1" | sed -n "s/.*\"$2\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}[,}].*/\1/p"
 }
 
 cmd_create() {
@@ -462,10 +467,6 @@ cmd_create() {
         [ -f "$answers" ] || die 2 "Answers file not found: ${answers}" "args"
     fi
 
-    if [ "$lan" = 1 ]; then
-        setup_lan_notice
-    fi
-
     ensure_lima
     local bin
     bin="$(limactl_bin)" || die 1 "limactl not found after installation." "lima"
@@ -484,17 +485,16 @@ cmd_create() {
         cp "$tpl" "$installed_tpl"
     fi
 
-    local cfg_tmp
-    umask 077
-    cfg_tmp="$(mktemp)"
+    # limactl only takes a file whose name ends in .yaml.
+    local cfg_tmp="${APP_SUPPORT}/vm-template/instance.yaml"
     build_instance_config "$tpl" "$cfg_tmp" "$memory" "$disk" "$cpus" "$lan"
 
     if vm_exists; then
-        emit "vm" "running" "Starting existing Karakos virtual machine." 30
-        "$bin" start "$VM_NAME" || { rm -f "$cfg_tmp"; die 1 "Could not start the Karakos virtual machine." "vm"; }
+        emit "vm" "running" "Starting the Karakos virtual machine that is already here. Its size stays as it is." 30
+        "$bin" start --tty=false "$VM_NAME" >&2 || { rm -f "$cfg_tmp"; die 1 "Could not start the Karakos virtual machine." "vm"; }
     else
         emit "vm" "running" "Creating the Karakos virtual machine (${cpus} CPUs, ${memory} GiB memory, ${disk} GiB disk)." 30
-        "$bin" start --name="$VM_NAME" --tty=false "$cfg_tmp" \
+        "$bin" start --name="$VM_NAME" --tty=false "$cfg_tmp" >&2 \
             || { rm -f "$cfg_tmp"; die 1 "Could not create the Karakos virtual machine." "vm"; }
     fi
     rm -f "$cfg_tmp"
@@ -505,24 +505,30 @@ cmd_create() {
     if [ "$PROGRESS_JSON" = 1 ]; then
         boot_args="--progress-json"
     fi
-    "$bin" shell "$VM_NAME" -- sudo -E env \
+    local rc=0
+    guest sudo env \
         "KARAKOS_REPO_URL=${KARAKOS_REPO_URL}" \
         "KARAKOS_BRANCH=${branch}" \
-        bash -s -- $boot_args <<EOF
+        bash -s -- $boot_args <<EOF || rc=$?
 if [ -f "${GUEST_CHECKOUT}/bin/vm/guest-bootstrap.sh" ]; then
     exec bash "${GUEST_CHECKOUT}/bin/vm/guest-bootstrap.sh" ${boot_args}
 fi
 set -euo pipefail
 mkdir -p /tmp/karakos-boot
+cd /
 curl -fsSL "https://raw.githubusercontent.com/${KARAKOS_REPO}/${branch}/bin/vm/guest-bootstrap.sh" -o /tmp/karakos-boot/guest-bootstrap.sh
 bash /tmp/karakos-boot/guest-bootstrap.sh ${boot_args}
 rm -rf /tmp/karakos-boot
 EOF
+    if [ "$rc" != 0 ]; then
+        [ "$rc" = 5 ] || rc=1
+        die "$rc" "Karakos could not be set up inside the virtual machine. Run create again: it goes on where it stopped." "bootstrap"
+    fi
     emit "bootstrap" "done" "Karakos is ready inside the virtual machine." 90
 
     if [ -n "$answers" ]; then
         emit "answers" "running" "Copying answers file into the virtual machine." 92
-        "$bin" shell "$VM_NAME" -- bash -c "umask 077 && mkdir -p ${GUEST_HOME}/.config/karakos-setup && cat > ${GUEST_HOME}/.config/karakos-setup/answers.json" < "$answers" \
+        guest bash -c "umask 077 && mkdir -p ${GUEST_HOME}/.config/karakos-setup && cat > ${GUEST_HOME}/.config/karakos-setup/answers.json" < "$answers" \
             || die 1 "Could not copy the answers file into the virtual machine." "answers"
         emit "answers" "done" "Answers file copied." 94
     fi
@@ -531,7 +537,7 @@ EOF
     emit "autostart" "done" "Configured Karakos to start when you log in." 98
 
     if [ "$mode" = "cli" ]; then
-        "$bin" shell --tty "$VM_NAME" -- bash -c \
+        "$bin" shell --tty=true --workdir / "$VM_NAME" -- bash -c \
             "if [ -x '${GUEST_CHECKOUT}/.venv/bin/python3' ]; then exec '${GUEST_CHECKOUT}/.venv/bin/python3' '${GUEST_CHECKOUT}/bin/setup-cli.py'; else exec python3 '${GUEST_CHECKOUT}/bin/setup-cli.py'; fi"
     elif [ "$mode" = "gui" ]; then
         local url
@@ -553,7 +559,10 @@ cmd_start() {
     local bin
     bin="$(limactl_bin)" || die 1 "Lima is not installed. Run create first." "start"
     emit "start" "running" "Starting Karakos virtual machine." 20
-    "$bin" start "$VM_NAME" || die 1 "Could not start the Karakos virtual machine." "start"
+    "$bin" start --tty=false "$VM_NAME" >&2 || die 1 "Could not start the Karakos virtual machine." "start"
+    # The services start with the machine; this covers a machine that was already up.
+    guest bash -c "[ ! -f '${GUEST_CHECKOUT}/config/.env' ] || systemctl --user start karakos.target" >&2 \
+        || die 1 "The virtual machine runs, but Karakos did not start in it." "start"
     emit "start" "done" "Karakos virtual machine is running." 100
 }
 
@@ -568,7 +577,7 @@ cmd_stop() {
     local bin
     bin="$(limactl_bin)" || die 1 "Lima is not installed." "stop"
     emit "stop" "running" "Stopping Karakos virtual machine." 20
-    "$bin" stop "$VM_NAME" || die 1 "Could not stop the Karakos virtual machine." "stop"
+    "$bin" stop "$VM_NAME" >&2 || die 1 "Could not stop the Karakos virtual machine." "stop"
     emit "stop" "done" "Karakos virtual machine is stopped." 100
 }
 
@@ -596,21 +605,15 @@ cmd_status() {
         Stopped) state="stopped" ;;
         Running)
             state="running"
-            local bin guest_json
-            if bin="$(limactl_bin)"; then
-                guest_json="$("$bin" shell "$VM_NAME" -- bash "${GUEST_CHECKOUT}/bin/vm/guest-status.sh" 2>/dev/null || true)"
-                if [ -n "$guest_json" ]; then
-                    if command -v python3 >/dev/null 2>&1; then
-                        eval "$(GUEST_JSON="$guest_json" python3 - <<'PY' 2>/dev/null || true
-import json, os, shlex
-d = json.loads(os.environ["GUEST_JSON"])
-for k in ("state", "dashboard_url", "version"):
-    print(f"{k}={shlex.quote(str(d.get(k, '')))}")
-print(f"setup_done={'true' if d.get('setup_done') else 'false'}")
-PY
-)"
-                    fi
-                fi
+            local guest_json
+            guest_json="$(guest bash "${GUEST_CHECKOUT}/bin/vm/guest-status.sh" 2>/dev/null || true)"
+            if [ -n "$guest_json" ]; then
+                setup_done="$(json_field "$guest_json" setup_done)"
+                [ "$setup_done" = "true" ] || setup_done="false"
+                dashboard_url="$(json_field "$guest_json" dashboard_url)"
+                version="$(json_field "$guest_json" version)"
+                # Before setup nothing of Karakos runs yet, and that is not "stopped".
+                [ "$setup_done" = "false" ] || state="$(json_field "$guest_json" state)"
             fi
             ;;
         *) state="starting" ;;
@@ -636,7 +639,7 @@ PY
 cmd_url() {
     local status_json url
     status_json="$(cmd_status --json)"
-    url="$(STATUS_JSON="$status_json" python3 -c 'import json,os; print(json.loads(os.environ["STATUS_JSON"]).get("dashboard_url",""))')"
+    url="$(json_field "$status_json" dashboard_url)"
     if [ -z "$url" ]; then
         die 1 "No dashboard address is available yet." "url"
     fi
@@ -651,19 +654,11 @@ cmd_open() {
 
 cmd_setup_url() {
     check_platform
-    local bin url
-    bin="$(limactl_bin)" || die 1 "Lima is not installed." "setup-url"
-    url="$("$bin" shell "$VM_NAME" -- bash -c '
-        uid="$(id -u)"
-        url_file="/run/user/${uid}/karakos-setup.url"
-        if [ -f "$url_file" ]; then
-            cat "$url_file"
-        else
-            exit 1
-        fi
-    ' 2>/dev/null || true)"
+    local url
+    limactl_bin >/dev/null || die 1 "Lima is not installed." "setup-url"
+    url="$(guest bash "${GUEST_CHECKOUT}/bin/vm/guest-setup-url.sh" 2>/dev/null || true)"
     if [ -z "$url" ]; then
-        die 1 "Setup server URL is not available." "setup-url"
+        die 1 "The setup page is not running. Karakos may be set up already." "setup-url"
     fi
     printf '%s\n' "$url"
 }
@@ -676,8 +671,8 @@ cmd_password() {
     fi
     local bin
     bin="$(limactl_bin)" || die 1 "Lima is not installed." "password"
-    "$bin" shell "$VM_NAME" -- bash -c \
-        "grep -E '^DASHBOARD_PASSWORD=' '${GUEST_CHECKOUT}/config/.env' | tail -n1 | cut -d= -f2-"
+    guest bash -c \
+        "grep -E '^DASHBOARD_PASSWORD=' '${GUEST_CHECKOUT}/config/.env' | tail -n1 | cut -d= -f2- | sed \"s/^[\\\"']//; s/[\\\"']\$//\""
 }
 
 cmd_logs() {
@@ -685,9 +680,9 @@ cmd_logs() {
     local bin
     bin="$(limactl_bin)" || die 1 "Lima is not installed." "logs"
     if [ -t 1 ]; then
-        "$bin" shell --tty "$VM_NAME" -- journalctl --user -u 'karakos-*' -f
+        "$bin" shell --tty=true --workdir / "$VM_NAME" -- journalctl --user -u 'karakos-*' -f
     else
-        "$bin" shell "$VM_NAME" -- journalctl --user -u 'karakos-*' -n 100 --no-pager
+        guest journalctl --user -u 'karakos-*' -n 100 --no-pager
     fi
 }
 
@@ -705,7 +700,7 @@ cmd_upgrade() {
     local bin
     bin="$(limactl_bin)" || die 1 "Lima is not installed." "upgrade"
     emit "upgrade" "running" "Upgrading Karakos inside the virtual machine." 20
-    "$bin" shell "$VM_NAME" -- env "KARAKOS_REF=${branch}" bash "${GUEST_CHECKOUT}/bin/native-upgrade.sh" \
+    guest env "KARAKOS_REF=${branch}" bash "${GUEST_CHECKOUT}/bin/native-upgrade.sh" >&2 \
         || die 1 "Could not upgrade Karakos." "upgrade"
     emit "upgrade" "done" "Karakos upgrade complete." 100
 }

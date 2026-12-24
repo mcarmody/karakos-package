@@ -33,7 +33,7 @@ images:
 
 user:
   name: "karakos"
-  home: "/home/karakos"
+  home: "/home/{{.User}}"
 
 # No host directories are mounted into the guest.
 mounts: []
