@@ -1,0 +1,30 @@
+{
+  "skill_name": "notify",
+  "version": "1.0.0",
+  "description": "Send a push alert to the owner",
+  "tools": [
+    {
+      "name": "notify_send",
+      "description": "Push a short message to the configured alert address (ntfy style). For things that should reach the owner away from chat.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "One line",
+            "path_mode": "none"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message",
+            "path_mode": "none"
+          }
+        },
+        "required": [
+          "title",
+          "message"
+        ]
+      }
+    }
+  ]
+}

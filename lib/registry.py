@@ -697,7 +697,7 @@ def clean_display_name(name):
 
 def init_registry(workspace, primary_id, primary_name, monitor_id="monitor", monitor_name=None,
                   monitor_template=MONITOR_TEMPLATE, channels=None,
-                  context_budget=150000):
+                  context_budget=150000, primary_model="sonnet", monitor_model="haiku"):
     """Write a fresh config/agents.yaml (primary + monitor). Refuses an existing
     file. The document is built as a dict and dumped by yaml.safe_dump, so no name
     can break the YAML."""
@@ -717,7 +717,7 @@ def init_registry(workspace, primary_id, primary_name, monitor_id="monitor", mon
             primary_id: {
                 "name": primary_name,
                 "role": "primary",
-                "model": "sonnet",
+                "model": primary_model,
                 "max_turns": 200,
                 "timeout": 10800,
                 "prompt": {"section": f"agents/{primary_id}/SYSTEM_PROMPT.md",
@@ -732,7 +732,7 @@ def init_registry(workspace, primary_id, primary_name, monitor_id="monitor", mon
             monitor_id: {
                 "name": monitor_name,
                 "role": "monitor",
-                "model": "haiku",
+                "model": monitor_model,
                 "max_turns": 10,
                 "timeout": 300,
                 "prompt": {"section": monitor_template, "core": True, "house_style": True},
@@ -762,11 +762,14 @@ def _init_main(ws, args):
     ap.add_argument("--monitor-template", default=MONITOR_TEMPLATE)
     ap.add_argument("--channel", action="append", default=None)
     ap.add_argument("--context-budget", type=int, default=150000)
+    ap.add_argument("--primary-model", default="sonnet")
+    ap.add_argument("--monitor-model", default="haiku")
     a = ap.parse_args(args)
     try:
         pid = a.primary_id or slugify_id(a.primary_name)
         init_registry(a.workspace, pid, a.primary_name, a.monitor_id, a.monitor_name,
-                      a.monitor_template, a.channel, a.context_budget)
+                      a.monitor_template, a.channel, a.context_budget,
+                      primary_model=a.primary_model, monitor_model=a.monitor_model)
     except RegistryError as exc:
         print(exc, file=sys.stderr)
         return 1
