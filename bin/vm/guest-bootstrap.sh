@@ -39,7 +39,7 @@ cd /
 
 APT_PACKAGES=(
     git jq curl ca-certificates openssl lsof psmisc
-    python3 python3-venv python3-pip python3-yaml dbus-user-session
+    python3 python3-venv python3-pip python3-dev build-essential python3-yaml dbus-user-session
 )
 
 json_escape() {
@@ -227,6 +227,13 @@ emit "$CURRENT_STEP" "done" "$USER_MSG" 50
 # --- 5. clone repository ---
 CURRENT_STEP="clone"
 if [ -d "${APP_DIR}/.git" ]; then
+    # An installation that did not finish may have stopped on a fault that is
+    # fixed by now. After setup, versions change only through the upgrade.
+    if [ ! -f "${APP_DIR}/config/.env" ]; then
+        run_as_user git -C "$APP_DIR" fetch -q origin "$KARAKOS_BRANCH" \
+            && run_as_user git -C "$APP_DIR" merge -q --ff-only FETCH_HEAD \
+            || echo "Could not update the clone; going on with the version that is there." >&2
+    fi
     emit "$CURRENT_STEP" "done" "Repository is already cloned at ${APP_DIR}." 60
 else
     SAFE_URL="$(redact_url "$KARAKOS_REPO_URL")"

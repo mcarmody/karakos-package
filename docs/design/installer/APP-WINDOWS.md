@@ -101,7 +101,7 @@ Form in `size`:
 | Memory | 4 GB | This Mac has 16 GB. More memory lets more agents work at once. |
 | Disk | 30 GB | 212 GB is free. It takes this space only as it fills. |
 | Processors | 2 | This Mac has 8. |
-| Reach Karakos from other devices at home | off | macOS asks for an administrator password once. |
+| Reach Karakos from other devices at home | off | Other devices on your network can open the dashboard. They still need its password. |
 
 - Progress lines in the drawing: "Karakos files downloaded and checked", "Private Linux machine made", "Installing the parts Karakos needs". The script's `text` replaces them.
 - `browser` shows a small spinner with "Waiting for setup to finish".
