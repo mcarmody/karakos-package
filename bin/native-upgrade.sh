@@ -32,6 +32,7 @@ say "Now at $(git describe --tags --always)"
 
 ensure_claude_on_path
 .venv/bin/pip install -q -r requirements.txt
+rm -f .venv/.requirements.sha256   # bin/native-install.sh trusts this stamp; the venv just changed
 if [ "${KARAKOS_SKIP_DASHBOARD:-0}" != 1 ]; then
     (cd dashboard && npm ci --no-audit --no-fund && npm run build)
 fi

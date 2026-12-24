@@ -37,16 +37,45 @@ systemctl --user show-environment >/dev/null 2>&1 \
     || die "no systemd user session. On WSL enable systemd in /etc/wsl.conf; on a server run: loginctl enable-linger \$USER"
 [ -f config/.env ] || die "config/.env missing; run ./setup.sh --native first"
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# One hash over every dashboard source file: a changed page must rebuild even when the lockfile did not change.
+dashboard_hash() {
+    (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+        | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+}
+
 # --- python environment ---
 say "Python environment (.venv)"
 [ -x .venv/bin/python3 ] || "$PY" -m venv .venv
-.venv/bin/pip install -q --upgrade pip
-.venv/bin/pip install -q -r requirements.txt
+REQ_STAMP=".venv/.requirements.sha256"
+REQ_HASH="$(sha256_file requirements.txt)"
+if [ -f "$REQ_STAMP" ] && [ "$(cat "$REQ_STAMP")" = "$REQ_HASH" ]; then
+    say "Python dependencies already installed; skipping"
+else
+    .venv/bin/pip install -q --upgrade pip
+    .venv/bin/pip install -q -r requirements.txt
+    printf '%s\n' "$REQ_HASH" > "$REQ_STAMP"
+fi
 
 # --- dashboard ---
 if [ "$SKIP_DASH" = 0 ]; then
     say "Dashboard build"
-    (cd dashboard && npm ci --no-audit --no-fund && npm run build)
+    DASH_HASH="$(dashboard_hash dashboard)"
+    DASH_STAMP="dashboard/.next/.karakos-build.sha256"
+    if [ -f dashboard/.next/BUILD_ID ] && [ -f "$DASH_STAMP" ] && [ "$(cat "$DASH_STAMP")" = "$DASH_HASH" ]; then
+        say "Dashboard already built; skipping"
+    else
+        (cd dashboard && npm ci --no-audit --no-fund && npm run build)
+        mkdir -p dashboard/.next
+        printf '%s\n' "$DASH_HASH" > "$DASH_STAMP"
+    fi
 fi
 
 # --- one-time setup the container entrypoint would do ---
