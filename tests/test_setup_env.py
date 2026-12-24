@@ -175,7 +175,7 @@ def test_env_writer_replaces_existing_and_appends_groups(tmp_path):
     assert text.count("MEMORY_MAX_EPISODES=") == 1 and "MEMORY_MAX_EPISODES=20" in text
     assert text.count("MESSAGE_RETENTION_DAYS=") == 1 and "MESSAGE_RETENTION_DAYS=120" in text
 
-    assert "# Email\n" in text
+    assert "# Mail\n" in text
     assert "# Calendar\n" in text
     assert "# Home Assistant\n" in text
     assert "# Outage alerts\n" in text
@@ -208,7 +208,7 @@ def test_schema_sections_and_links():
         "https://account.apple.com/",
         "https://app.fastmail.com/settings/security/tokens",
         "https://console.cloud.google.com/apis/credentials",
-        "https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token",
+        "https://www.home-assistant.io/docs/authentication/",
     ):
         assert url in serialized, f"missing link {url}"
     assert "Outlook" in serialized and "not supported" in serialized
@@ -248,3 +248,9 @@ def test_setup_sh_wires_setup_env_and_models():
     assert "--monitor-model" in text
     assert "builder_enabled" in text
     assert "reviewer_enabled" in text
+
+
+def test_json_view_marks_every_value_that_is_never_shown_again():
+    shown = {f["key"]: f["secret"] for s in schema.as_json()["sections"] for f in s["fields"]}
+    assert {k for k, secret in shown.items() if secret} == sa.SECRET_FIELDS
+    assert shown["calendar_links"] is True

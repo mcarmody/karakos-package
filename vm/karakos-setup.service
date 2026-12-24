@@ -1,0 +1,22 @@
+[Unit]
+Description=Karakos setup wizard server
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=%h/karakos/bin/setup-server.py
+ConditionPathExists=!%h/karakos/config/.env
+
+[Service]
+Type=simple
+WorkingDirectory=%h/karakos
+Environment=WORKSPACE_ROOT=%h/karakos
+Environment=KARAKOS_HOME=%h/karakos
+Environment="PATH=%h/karakos/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/karakos/.venv/bin/python3 %h/karakos/bin/setup-server.py
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+SyslogIdentifier=karakos-setup
+
+[Install]
+WantedBy=default.target

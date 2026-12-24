@@ -34,9 +34,9 @@ class Section:
 
 
 MODEL_CHOICES = (
-    ("opus", "Opus"),
-    ("sonnet", "Sonnet"),
-    ("haiku", "Haiku"),
+    ("opus", "Opus: the most capable"),
+    ("sonnet", "Sonnet: capable and quicker"),
+    ("haiku", "Haiku: the quickest"),
 )
 
 MAIL_PROVIDERS_ACTIVE = ("gmail", "icloud", "fastmail", "yahoo", "other")
@@ -79,13 +79,13 @@ MAIL_PROVIDER_PRESETS = {
 SECTIONS: tuple[Section, ...] = (
     Section(
         id="basics",
-        title="Basics",
-        intro="Name your assistant and tell it who you are and where you live.",
+        title="Names and place",
+        intro="What to call your assistant, and what it should call you.",
         fields=(
             Field(
                 key="system_name",
-                label="System name",
-                help="The name of your assistant system (for example, Hearth).",
+                label="Name for your assistant",
+                help="People in your home will use this name.",
                 type="text",
                 required=True,
                 env="SYSTEM_NAME",
@@ -101,15 +101,15 @@ SECTIONS: tuple[Section, ...] = (
             Field(
                 key="timezone",
                 label="Time zone",
-                help="IANA time zone name such as America/Los_Angeles. Leave blank to use the host time zone.",
+                help="Taken from this computer. Change it if it is wrong.",
                 type="timezone",
                 default="",
                 env="TZ",
             ),
             Field(
                 key="location",
-                label="Location",
-                help="City, region (for local time and context).",
+                label="City and region",
+                help="For weather and local questions.",
                 type="text",
                 default="",
                 env="HOME_LOCATION",
@@ -119,19 +119,19 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="claude",
         title="Claude",
-        intro="Connect your Anthropic account and choose the default models.",
+        intro="Karakos thinks with Claude, on your own plan.",
         fields=(
             Field(
                 key="claude_oauth_token",
-                label="Claude OAuth token",
-                help="Optional. Used instead of an interactive 'claude login' session.",
+                label="Claude token",
+                help="Made with the command: claude setup-token",
                 type="secret",
                 default="",
                 env="CLAUDE_CODE_OAUTH_TOKEN",
             ),
             Field(
                 key="primary_model",
-                label="Primary agent model",
+                label="Model for your assistant",
                 help="Model used for your main assistant.",
                 type="choice",
                 default="sonnet",
@@ -140,8 +140,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="monitor_model",
-                label="Monitor agent model",
-                help="Model used for background health monitoring.",
+                label="Model for the monitor",
+                help="The monitor does small, frequent checks.",
                 type="choice",
                 default="haiku",
                 choices=MODEL_CHOICES,
@@ -152,12 +152,12 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="discord",
         title="Discord",
-        intro="Connect your Discord bot and choose the channels it listens to.",
+        intro="Discord is where you talk with your assistant.",
         check="discord",
         fields=(
             Field(
                 key="discord_bot_token",
-                label="Discord bot token",
+                label="Bot token",
                 help="Bot token from the Discord developer portal.",
                 type="secret",
                 required=True,
@@ -166,7 +166,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="discord_bot_id",
-                label="Discord bot user ID",
+                label="Bot ID",
                 help="Numeric user ID of your Discord bot (15 to 25 digits).",
                 type="snowflake",
                 required=True,
@@ -175,7 +175,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="discord_server_id",
-                label="Discord server ID",
+                label="Server ID",
                 help="Numeric ID of your Discord server (15 to 25 digits).",
                 type="snowflake",
                 required=True,
@@ -199,7 +199,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="channel_staff",
-                label="Staff-comms channel ID",
+                label="Staff channel ID",
                 help="Optional channel for internal agent coordination.",
                 type="snowflake",
                 default="",
@@ -218,11 +218,11 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="agents",
         title="Agents",
-        intro="Name your primary and monitor agents, and choose optional helper agents.",
+        intro="Karakos starts with two agents. You can add two more.",
         fields=(
             Field(
                 key="primary_agent_name",
-                label="Primary agent name",
+                label="Name of the main agent",
                 help="Leave blank to use the system name.",
                 type="text",
                 default="",
@@ -230,7 +230,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="monitor_agent_name",
-                label="Monitor agent name",
+                label="Name of the monitor",
                 help="Must differ from the primary agent and cannot be relay, scheduler, mcp-tools or server.",
                 type="text",
                 default="monitor",
@@ -238,16 +238,16 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="builder_enabled",
-                label="Enable builder agent",
-                help="Register a builder agent for coding tasks.",
+                label="Builder",
+                help="An agent that writes code when you ask for a change.",
                 type="bool",
                 default="false",
                 env="",
             ),
             Field(
                 key="reviewer_enabled",
-                label="Enable reviewer agent",
-                help="Register a reviewer agent for code review tasks.",
+                label="Reviewer",
+                help="An agent that checks the builder's work.",
                 type="bool",
                 default="false",
                 env="",
@@ -256,12 +256,12 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         id="limits",
-        title="Cost and concurrency",
-        intro="Set spending caps and how many worker agents can run at once.",
+        title="Spending limits",
+        intro="The agents stop when they reach a limit.",
         fields=(
             Field(
                 key="cost_daily_limit",
-                label="Daily spend limit (USD)",
+                label="Daily limit",
                 help="Stop starting new turns after this much spend in a day.",
                 type="money",
                 default="25.00",
@@ -269,7 +269,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="cost_monthly_limit",
-                label="Monthly spend limit (USD)",
+                label="Monthly limit",
                 help="Stop starting new turns after this much spend in a month.",
                 type="money",
                 default="500.00",
@@ -277,8 +277,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="cost_warning_threshold",
-                label="Cost warning threshold",
-                help="Fraction of the limit (0 to 1) at which a warning is posted.",
+                label="Warn at this share of a limit",
+                help="0.75 means 75 percent.",
                 type="text",
                 default="0.75",
                 advanced=True,
@@ -286,7 +286,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="max_concurrent_builders",
-                label="Max concurrent builders",
+                label="Builders at the same time",
                 help="Number of builder tasks allowed to run at the same time.",
                 type="int",
                 default="1",
@@ -295,7 +295,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="max_concurrent_reviewers",
-                label="Max concurrent reviewers",
+                label="Reviewers at the same time",
                 help="Number of reviewer tasks allowed to run at the same time.",
                 type="int",
                 default="2",
@@ -306,19 +306,15 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         id="mail",
-        title="Email",
-        intro="Optional. Connect an email account using IMAP and SMTP with an app password.",
+        title="Mail",
+        intro="Let Karakos read your mail, and write if you allow it.",
         optional=True,
         check="mail",
         fields=(
             Field(
                 key="mail_provider",
-                label="Email provider",
-                help=(
-                    "Choose your provider preset, or Other for custom IMAP/SMTP servers. "
-                    "Personal Outlook accounts no longer accept app passwords over IMAP "
-                    "and are not supported yet."
-                ),
+                label="Mail provider",
+                help="Personal Outlook accounts are not supported yet.",
                 type="choice",
                 default="none",
                 choices=(
@@ -327,13 +323,13 @@ SECTIONS: tuple[Section, ...] = (
                     ("icloud", "iCloud"),
                     ("fastmail", "Fastmail"),
                     ("yahoo", "Yahoo"),
-                    ("other", "Other IMAP/SMTP"),
+                    ("other", "Other"),
                 ),
                 env="MAIL_PROVIDER",
             ),
             Field(
                 key="mail_address",
-                label="Email address",
+                label="Mail address",
                 help="The address your assistant connects to.",
                 type="email",
                 show_if=("mail_provider", MAIL_PROVIDERS_ACTIVE),
@@ -355,7 +351,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="mail_imap_host",
-                label="IMAP host",
+                label="IMAP server",
                 help="Incoming mail server hostname.",
                 type="text",
                 show_if=("mail_provider", "other"),
@@ -372,7 +368,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="mail_smtp_host",
-                label="SMTP host",
+                label="SMTP server",
                 help="Outgoing mail server hostname.",
                 type="text",
                 show_if=("mail_provider", "other"),
@@ -389,14 +385,14 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="mail_mode",
-                label="Mail access mode",
+                label="What Karakos may do",
                 help="Control whether the assistant can only read, create drafts, or send mail.",
                 type="choice",
                 default="read",
                 choices=(
                     ("read", "Read only"),
-                    ("draft", "Read and draft"),
-                    ("send", "Read, draft and send"),
+                    ("draft", "Read, and write drafts"),
+                    ("send", "Read, write drafts and send"),
                 ),
                 show_if=("mail_provider", MAIL_PROVIDERS_ACTIVE),
                 env="MAIL_MODE",
@@ -406,35 +402,35 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="calendar",
         title="Calendar",
-        intro="Optional. Connect a private iCal link, Google Calendar or CalDAV.",
+        intro="Let Karakos see what is planned.",
         optional=True,
         check="calendar",
         fields=(
             Field(
                 key="calendar_mode",
-                label="Calendar connection",
+                label="How to connect",
                 help="How your assistant reads your calendar.",
                 type="choice",
                 default="none",
                 choices=(
                     ("none", "None"),
-                    ("link", "Private iCal link"),
-                    ("google", "Google Calendar"),
-                    ("caldav", "CalDAV"),
+                    ("link", "A private calendar link (easiest, read only)"),
+                    ("google", "Sign in with Google"),
+                    ("caldav", "CalDAV, for iCloud, Fastmail and others"),
                 ),
                 env="CALENDAR_MODE",
             ),
             Field(
                 key="calendar_links",
-                label="Private iCal links",
-                help="One private iCal address per line. Treat these links as secrets.",
+                label="Private calendar addresses",
+                help="One iCal address on each line. Anyone who has the address can read the calendar.",
                 type="multiline",
                 show_if=("calendar_mode", "link"),
                 env="CALENDAR_LINKS",
             ),
             Field(
                 key="google_client_id",
-                label="Google OAuth client ID",
+                label="Client ID",
                 help="From Google Cloud console credentials page.",
                 type="text",
                 show_if=("calendar_mode", "google"),
@@ -443,7 +439,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="google_client_secret",
-                label="Google OAuth client secret",
+                label="Client secret",
                 help="Client secret for your Google OAuth credentials.",
                 type="secret",
                 show_if=("calendar_mode", "google"),
@@ -451,7 +447,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="google_refresh_token",
-                label="Google refresh token",
+                label="Google sign-in",
                 help="Filled automatically after signing in with Google.",
                 type="secret",
                 show_if=("calendar_mode", "google"),
@@ -459,8 +455,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="google_calendar_id",
-                label="Google calendar ID",
-                help="Calendar ID to use (default: primary).",
+                label="Calendar ID",
+                help="primary is your main calendar.",
                 type="text",
                 default="primary",
                 show_if=("calendar_mode", "google"),
@@ -468,7 +464,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="caldav_url",
-                label="CalDAV URL",
+                label="CalDAV address",
                 help="Full http or https address of your CalDAV server.",
                 type="url",
                 show_if=("calendar_mode", "caldav"),
@@ -476,7 +472,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="caldav_user",
-                label="CalDAV username",
+                label="User name",
                 help="Username for your CalDAV server.",
                 type="text",
                 show_if=("calendar_mode", "caldav"),
@@ -484,7 +480,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="caldav_password",
-                label="CalDAV password",
+                label="Password",
                 help="Password or app password for your CalDAV server.",
                 type="secret",
                 show_if=("calendar_mode", "caldav"),
@@ -492,8 +488,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="calendar_write",
-                label="Allow calendar writes",
-                help="Let the assistant create or edit events (Google and CalDAV only).",
+                label="Add and remove events",
+                help="Off: Karakos can only look.",
                 type="bool",
                 default="false",
                 show_if=("calendar_mode", ("google", "caldav")),
@@ -504,13 +500,13 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="home_assistant",
         title="Home Assistant",
-        intro="Optional. Connect a Home Assistant server with a long-lived access token.",
+        intro="Let Karakos see your home, and switch things if you allow it.",
         optional=True,
         check="home_assistant",
         fields=(
             Field(
                 key="ha_url",
-                label="Home Assistant URL",
+                label="Home Assistant address",
                 help="Base http or https URL of your Home Assistant instance.",
                 type="url",
                 default="",
@@ -518,17 +514,17 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="ha_token",
-                label="Long-lived access token",
-                help="Create one on your Home Assistant profile page.",
+                label="Access token",
+                help="In Home Assistant, open your profile, then Security, then Long-lived access tokens.",
                 type="secret",
                 default="",
                 env="HA_TOKEN",
-                link="https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token",
+                link="https://www.home-assistant.io/docs/authentication/",
             ),
             Field(
                 key="ha_control",
-                label="Allow device control",
-                help="Let the assistant turn devices on/off and call services. Off means read-only.",
+                label="Switch devices",
+                help="Off: Karakos can only look.",
                 type="bool",
                 default="false",
                 env="HA_CONTROL",
@@ -537,22 +533,22 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         id="alerts",
-        title="Outage alerts",
-        intro="Optional. Send a warning when Discord stays down or messages stop posting.",
+        title="Alerts",
+        intro="A message on your phone when Karakos cannot reach Discord.",
         optional=True,
         check="notify",
         fields=(
             Field(
                 key="notify_url",
-                label="Alert webhook URL",
-                help="An ntfy, Gotify or plain-text webhook address.",
+                label="Alert address",
+                help="An ntfy address, or a webhook that takes plain text.",
                 type="secret",
                 default="",
                 env="OUTAGE_ALERT_WEBHOOK_URL",
             ),
             Field(
                 key="outage_alert_after_s",
-                label="Alert delay (seconds)",
+                label="Wait before the alert",
                 help="Seconds an outage must last before sending an alert.",
                 type="int",
                 default="300",
@@ -564,22 +560,23 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="github",
         title="GitHub",
-        intro="Optional. Connect a GitHub token and list repositories to work with.",
+        intro="Let Karakos read your repositories.",
         optional=True,
         check="github",
         fields=(
             Field(
                 key="github_token",
-                label="GitHub token",
+                label="Access token",
                 help="Personal access token for GitHub API access.",
                 type="secret",
                 default="",
                 env="GITHUB_TOKEN",
+                link="https://github.com/settings/personal-access-tokens",
             ),
             Field(
                 key="github_repos",
                 label="Repositories",
-                help="One repository per line in owner/name format.",
+                help="One on each line, as owner/name.",
                 type="multiline",
                 default="",
                 env="GITHUB_REPOS",
@@ -588,13 +585,13 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         id="memory",
-        title="Memory and retention",
-        intro="Optional tuning for graph memory and database retention.",
+        title="Memory",
+        intro="The standard values suit most homes.",
         optional=True,
         fields=(
             Field(
                 key="memory_max_episodes",
-                label="Max episodes per recall",
+                label="Conversations recalled at once",
                 help="Maximum memory episodes included in recall.",
                 type="int",
                 default="15",
@@ -603,8 +600,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="memory_decay_rate",
-                label="Memory decay rate",
-                help="Rate at which unused memories decay over time.",
+                label="Forgetting rate",
+                help="0 never forgets. 1 forgets quickly.",
                 type="text",
                 default="0.25",
                 advanced=True,
@@ -612,7 +609,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="message_retention_days",
-                label="Message retention (days)",
+                label="Keep messages for",
                 help="Days to keep stored message logs.",
                 type="int",
                 default="90",
@@ -621,7 +618,7 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="tool_audit_retention_days",
-                label="Tool audit retention (days)",
+                label="Keep the activity log for",
                 help="Days to keep stored tool audit records.",
                 type="int",
                 default="30",
@@ -633,7 +630,7 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         id="network",
         title="Network",
-        intro="Optional port settings and local network access for the dashboard.",
+        intro="Where the dashboard answers.",
         optional=True,
         fields=(
             Field(
@@ -655,8 +652,8 @@ SECTIONS: tuple[Section, ...] = (
             ),
             Field(
                 key="dashboard_lan",
-                label="Allow LAN access to dashboard",
-                help="Bind the dashboard to 0.0.0.0 instead of 127.0.0.1 (plain HTTP).",
+                label="Open the dashboard from other devices",
+                help="Phones and computers on your home network can then reach it with the password.",
                 type="bool",
                 default="false",
                 env="DASHBOARD_BIND",
@@ -664,6 +661,11 @@ SECTIONS: tuple[Section, ...] = (
         ),
     ),
 )
+
+
+def is_secret(field: Field) -> bool:
+    """Never shown again once saved. A private calendar address lets anyone read."""
+    return field.type == "secret" or field.key == "calendar_links"
 
 
 def is_visible(field: Field, values: dict) -> bool:
@@ -692,6 +694,9 @@ def field_by_key(key: str) -> Field | None:
 def as_json() -> dict:
     """Serializable view of the schema for the browser setup wizard."""
     return {
-        "sections": [asdict(s) for s in SECTIONS],
+        "sections": [
+            {**asdict(s), "fields": [{**asdict(f), "secret": is_secret(f)} for f in s.fields]}
+            for s in SECTIONS
+        ],
         "mail_provider_presets": MAIL_PROVIDER_PRESETS,
     }

@@ -37,8 +37,7 @@ FIELDS = {
     f.key: (f.required, None if (f.required or f.key == "primary_agent_name") else f.default)
     for f in _ALL_FIELDS
 }
-_MULTILINE_SECRET_KEYS = {"calendar_links"}
-SECRET_FIELDS = {f.key for f in _ALL_FIELDS if f.type == "secret" or f.key in _MULTILINE_SECRET_KEYS}
+SECRET_FIELDS = {f.key for f in _ALL_FIELDS if schema.is_secret(f)}
 SNOWFLAKES = tuple(f.key for f in _ALL_FIELDS if f.type == "snowflake")
 MONEY = tuple(f.key for f in _ALL_FIELDS if f.type == "money")
 
