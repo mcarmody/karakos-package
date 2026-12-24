@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
+import settings_schema as schema  # noqa: E402
 import setup_answers as sa  # noqa: E402
 
 GOOD = {
@@ -33,6 +34,14 @@ def test_minimal_file_gets_wizard_defaults(tmp_path):
     assert a["monitor_agent_name"] == "monitor"
     assert (a["cost_daily_limit"], a["cost_monthly_limit"]) == ("25.00", "500.00")
     assert a["channel_staff"] == ""
+    assert a["primary_model"] == "sonnet"
+    assert a["monitor_model"] == "haiku"
+    assert a["mail_provider"] == "none"
+    assert a["calendar_mode"] == "none"
+    assert a["dashboard_port"] == "3000"
+    assert a["agent_server_port"] == "18791"
+    assert a["dashboard_lan"] == "false"
+    assert set(a) == set(sa.FIELDS)
 
 
 def test_missing_required_fields_are_all_listed(tmp_path):
@@ -135,11 +144,146 @@ def test_example_file_parses_once_its_env_var_is_set():
     assert set(a) == set(sa.FIELDS)
 
 
+def test_fields_derived_from_schema():
+    schema_keys = [f.key for s in schema.SECTIONS for f in s.fields]
+    assert list(sa.FIELDS) == schema_keys
+    assert "calendar_links" in sa.SECRET_FIELDS
+    assert "discord_bot_token" in sa.SECRET_FIELDS
+    assert "mail_password" in sa.SECRET_FIELDS
+    assert "ha_token" in sa.SECRET_FIELDS
+    assert "github_token" in sa.SECRET_FIELDS
+    assert "notify_url" in sa.SECRET_FIELDS
+    assert "owner_discord_id" in sa.SNOWFLAKES
+    assert sa.MONEY == ("cost_daily_limit", "cost_monthly_limit")
+
+
 def test_every_wizard_field_is_in_the_answers_schema():
-    """The wizard's state keys (setup.sh save_state) are exactly the answers fields."""
+    """Every interactive setup.sh save_state key exists in the schema."""
     keys = set(re.findall(r"save_state (\w+) ", (ROOT / "setup.sh").read_text()))
     assert keys <= set(sa.FIELDS), keys - set(sa.FIELDS)
-    assert set(sa.FIELDS) - keys == {"claude_oauth_token"}
+
+
+# ---- typed and conditional validation -------------------------------------
+
+@pytest.mark.parametrize("extra,field,bad", [
+    ({}, "primary_model", "gpt-4"),
+    ({}, "monitor_model", "invalid"),
+    ({}, "mail_provider", "outlook"),
+    ({"mail_provider": "gmail", "mail_address": "user@example.com", "mail_password": "pw"}, "mail_mode", "delete"),
+    ({}, "calendar_mode", "exchange"),
+])
+def test_choice_validation(tmp_path, extra, field, bad):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, **extra, **{field: bad})), env={})
+    assert any(f"'{field}'" in e for e in errs)
+
+
+def test_bool_accepts_strings_and_json_booleans(tmp_path):
+    a, errs = sa.load(write(tmp_path, dict(GOOD, builder_enabled=True, reviewer_enabled="false")), env={})
+    assert errs == []
+    assert a["builder_enabled"] == "true"
+    assert a["reviewer_enabled"] == "false"
+    _, errs = sa.load(write(tmp_path, dict(GOOD, builder_enabled="yes")), env={})
+    assert any("'builder_enabled'" in e for e in errs)
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("dashboard_port", "0"),
+    ("dashboard_port", "70000"),
+    ("dashboard_port", "abc"),
+    ("agent_server_port", "65536"),
+    ("max_concurrent_builders", "0"),
+    ("message_retention_days", "-5"),
+])
+def test_int_and_port_validation(tmp_path, field, bad):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, **{field: bad})), env={})
+    assert any(f"'{field}'" in e for e in errs)
+
+
+def test_timezone_and_fraction_validation(tmp_path):
+    a, errs = sa.load(write(tmp_path, dict(GOOD, timezone="America/Los_Angeles", cost_warning_threshold="0.8")), env={})
+    assert errs == [] and a["timezone"] == "America/Los_Angeles"
+    _, errs = sa.load(write(tmp_path, dict(GOOD, timezone="Mars/Olympus")), env={})
+    assert any("'timezone'" in e for e in errs)
+    _, errs = sa.load(write(tmp_path, dict(GOOD, cost_warning_threshold="1.5")), env={})
+    assert any("'cost_warning_threshold'" in e for e in errs)
+    _, errs = sa.load(write(tmp_path, dict(GOOD, cost_warning_threshold="-0.1")), env={})
+    assert any("'cost_warning_threshold'" in e for e in errs)
+
+
+def test_mail_conditional_rules(tmp_path):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, mail_provider="gmail")), env={})
+    assert any("'mail_address'" in e for e in errs)
+    assert any("'mail_password'" in e for e in errs)
+
+    _, errs = sa.load(write(tmp_path, dict(GOOD, mail_provider="gmail", mail_address="not-an-email", mail_password="pw")), env={})
+    assert any("'mail_address'" in e for e in errs)
+
+    a, errs = sa.load(write(tmp_path, dict(GOOD, mail_provider="gmail", mail_address="user@example.com", mail_password="pw")), env={})
+    assert errs == [] and a["mail_provider"] == "gmail"
+
+    _, errs = sa.load(write(tmp_path, dict(GOOD, mail_provider="other", mail_address="user@example.com", mail_password="pw")), env={})
+    assert any("'mail_imap_host'" in e for e in errs)
+    assert any("'mail_smtp_host'" in e for e in errs)
+
+    a, errs = sa.load(write(tmp_path, dict(
+        GOOD, mail_provider="other", mail_address="user@example.com", mail_password="pw",
+        mail_imap_host="imap.example.com", mail_smtp_host="smtp.example.com",
+        mail_imap_port="993", mail_smtp_port="587",
+    )), env={})
+    assert errs == []
+
+
+def test_hidden_fields_not_validated(tmp_path):
+    # mail_imap_port is hidden when mail_provider=none, so invalid value is ignored
+    a, errs = sa.load(write(tmp_path, dict(GOOD, mail_provider="none", mail_imap_port="99999")), env={})
+    assert errs == []
+
+
+def test_calendar_conditional_rules(tmp_path):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, calendar_mode="link")), env={})
+    assert any("'calendar_links'" in e for e in errs)
+
+    a, errs = sa.load(write(tmp_path, dict(
+        GOOD, calendar_mode="link",
+        calendar_links="https://example.com/a.ics\nhttps://example.com/b.ics",
+    )), env={})
+    assert errs == []
+
+    _, errs = sa.load(write(tmp_path, dict(GOOD, calendar_mode="caldav", caldav_url="ftp://example.com")), env={})
+    assert any("'caldav_url'" in e for e in errs)
+    assert any("'caldav_user'" in e for e in errs)
+    assert any("'caldav_password'" in e for e in errs)
+
+    _, errs = sa.load(write(tmp_path, dict(GOOD, calendar_mode="google")), env={})
+    assert any("'google_client_id'" in e for e in errs)
+    assert any("'google_client_secret'" in e for e in errs)
+    assert any("'google_refresh_token'" in e for e in errs)
+
+
+def test_ha_url_and_token_go_together(tmp_path):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, ha_url="https://ha.example.com")), env={})
+    assert any("'ha_token'" in e for e in errs)
+    _, errs = sa.load(write(tmp_path, dict(GOOD, ha_token="secret-tok")), env={})
+    assert any("'ha_url'" in e for e in errs)
+    _, errs = sa.load(write(tmp_path, dict(GOOD, ha_url="not-a-url", ha_token="secret-tok")), env={})
+    assert any("'ha_url'" in e for e in errs)
+    a, errs = sa.load(write(tmp_path, dict(GOOD, ha_url="https://ha.example.com", ha_token="secret-tok")), env={})
+    assert errs == [] and a["ha_url"] == "https://ha.example.com"
+
+
+def test_multiline_pipe_and_control_char_rejected(tmp_path):
+    _, errs = sa.load(write(tmp_path, dict(GOOD, github_repos="org/one\norg/two|bad")), env={})
+    assert any("'|'" in e for e in errs)
+    _, errs = sa.load(write(tmp_path, dict(GOOD, github_repos="org/one\r\norg/two")), env={})
+    assert any("control character" in e for e in errs)
+    a, errs = sa.load(write(tmp_path, dict(GOOD, github_repos="org/one\norg/two")), env={})
+    assert errs == [] and a["github_repos"] == "org/one\norg/two"
+
+
+def test_secret_value_not_leaked_in_errors(tmp_path):
+    secret = "super-secret-value-123"
+    _, errs = sa.load(write(tmp_path, dict(GOOD, ha_token=secret)), env={})
+    assert errs and all(secret not in e for e in errs)
 
 
 # ---- wiring ---------------------------------------------------------------
