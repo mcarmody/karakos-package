@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Windows WSL2 installer and VM control (`install.ps1`, `bin/vm/karakos-vm.ps1`): WSL2 is now the default install path (`-Docker` keeps the Docker Desktop path), with SHA-256 verified Ubuntu 24.04 rootfs import, `/etc/karakos-vm` marker guard, opt-in `.wslconfig` updates with backup, logon keep-alive task, Start menu shortcut, and static/parser tests in `tests/test_windows_vm.py`.
+
 - Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
 
 ### Added

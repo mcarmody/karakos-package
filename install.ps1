@@ -2,11 +2,25 @@
 # Run: irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex
 # Or:  powershell -ExecutionPolicy Bypass -File install.ps1
 #
+# WSL2 is the default install path. Pass -Docker to use the Docker Desktop path.
+#
 # Override upstream source via env vars (useful for forks):
 #   $env:KARAKOS_REPO = "user/repo"; .\install.ps1
 #   $env:KARAKOS_BRANCH = "develop"; .\install.ps1   # default: main (releases only)
 
 param(
+    [switch]$Docker,
+    [int]$Memory = 0,
+    [int]$Disk = 0,
+    [int]$Cpus = 0,
+    [switch]$Lan,
+    [switch]$Cli,
+    [switch]$Gui,
+    [string]$Answers = "",
+    [string]$Branch = "",
+    [switch]$ProgressJson,
+    [switch]$Resumed,
+    [switch]$Yes,
     [string]$InstallDir = "$env:USERPROFILE\karakos"
 )
 
@@ -15,7 +29,7 @@ $KarakosRepoUrl = if ($env:KARAKOS_REPO_URL) { $env:KARAKOS_REPO_URL } else { "h
 
 # Installers always get a release: clone `main` explicitly so the repo's default
 # branch (`develop`) never changes what an install receives.
-$KarakosBranch = if ($env:KARAKOS_BRANCH) { $env:KARAKOS_BRANCH } else { "main" }
+$KarakosBranch = if ($Branch) { $Branch } elseif ($env:KARAKOS_BRANCH) { $env:KARAKOS_BRANCH } else { "main" }
 
 $ErrorActionPreference = "Stop"
 
@@ -23,12 +37,90 @@ function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "Warning: $msg" -ForegroundColor Yellow }
 function Write-Err($msg)  { Write-Host "Error: $msg" -ForegroundColor Red }
 
+function Get-KarakosVmScript {
+    param(
+        [string]$Repo,
+        [string]$RefBranch
+    )
+    if ($PSScriptRoot) {
+        $localPath = Join-Path $PSScriptRoot "bin\vm\karakos-vm.ps1"
+        if (Test-Path $localPath) {
+            return $localPath
+        }
+    }
+
+    $installRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Karakos" } else { Join-Path $env:USERPROFILE "AppData\Local\Karakos" }
+    $binDir = Join-Path $installRoot "bin"
+    if (-not (Test-Path $binDir)) {
+        New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    }
+    $destPath = Join-Path $binDir "karakos-vm.ps1"
+    $url = "https://raw.githubusercontent.com/$Repo/$RefBranch/bin/vm/karakos-vm.ps1"
+
+    try {
+        [System.Net.ServicePointManager]::SecurityProtocol = `
+            [System.Net.ServicePointManager]::SecurityProtocol -bor `
+            [System.Net.SecurityProtocolType]::Tls12
+    } catch {
+        # Ignore on runtimes where TLS 1.2+ is already forced.
+    }
+
+    Write-Step "Downloading Karakos VM helper from branch '$RefBranch'..."
+    Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing
+    return $destPath
+}
+
 Write-Host ""
 Write-Host "================================" -ForegroundColor Cyan
 Write-Host "  Karakos Installer" -ForegroundColor Cyan
 Write-Host "================================" -ForegroundColor Cyan
 Write-Host ""
 
+# --- WSL2 path (default) ---
+if (-not $Docker) {
+    if ($Cli -and $Gui) {
+        Write-Err "Choose either -Cli or -Gui, not both."
+        exit 2
+    }
+
+    $useCli = [bool]$Cli
+    $useGui = [bool]$Gui
+    if (-not $useCli -and -not $useGui) {
+        if ($ProgressJson) {
+            $useGui = $true
+        } else {
+            Write-Host "How would you like to finish setup?"
+            Write-Host "  1) Browser setup (recommended)"
+            Write-Host "  2) Terminal setup"
+            $choice = Read-Host "Choose 1 or 2 [1]"
+            if ($choice -eq "2") {
+                $useCli = $true
+            } else {
+                $useGui = $true
+            }
+        }
+    }
+
+    $vmScript = Get-KarakosVmScript -Repo $KarakosRepo -RefBranch $KarakosBranch
+    $vmArgs = @("create", "-Branch", $KarakosBranch)
+    if ($Memory -gt 0) { $vmArgs += @("-Memory", [string]$Memory) }
+    if ($Disk -gt 0)   { $vmArgs += @("-Disk", [string]$Disk) }
+    if ($Cpus -gt 0)   { $vmArgs += @("-Cpus", [string]$Cpus) }
+    if ($Lan)          { $vmArgs += "-Lan" }
+    if ($useCli)       { $vmArgs += "-Cli" }
+    if ($useGui)       { $vmArgs += "-Gui" }
+    if ($Answers)      { $vmArgs += @("-Answers", $Answers) }
+    if ($ProgressJson) { $vmArgs += "-ProgressJson" }
+    if ($Resumed)      { $vmArgs += "-Resumed" }
+    if ($Yes)          { $vmArgs += "-Yes" }
+
+    & $vmScript @vmArgs
+    $vmExit = $LASTEXITCODE
+    if ($null -eq $vmExit) { $vmExit = 0 }
+    exit $vmExit
+}
+
+# --- Docker Desktop path (-Docker) ---
 # --- Check Windows version ---
 $osVersion = [System.Environment]::OSVersion.Version
 if ($osVersion.Build -lt 19041) {
@@ -127,7 +219,7 @@ if (-not $hasJq) {
 # root .mcp.json registers `karakos-admin` as `python3 mcp/admin-server.py`.
 # Claude Code on the host spawns that MCP server, so it needs a real python3
 # on PATH. Windows 11 ships a `python3` Microsoft Store stub on PATH that
-# opens the Store and exits non-zero when invoked — treat that as "not
+# opens the Store and exits non-zero when invoked -- treat that as "not
 # installed" and install the real thing.
 function Test-RealPython3 {
     $cmd = Get-Command python3 -ErrorAction SilentlyContinue
@@ -223,7 +315,7 @@ if (-not $gitBash) {
     Write-Err "Git Bash not found."
     Write-Err ""
     Write-Err "Karakos requires Git for Windows (which includes Git Bash)."
-    Write-Err "The WSL bash shim is not supported — Git Bash is required."
+    Write-Err "The WSL bash shim is not supported -- Git Bash is required."
     Write-Err ""
     Write-Err "Install Git for Windows:"
     Write-Err "  winget install --id Git.Git"
