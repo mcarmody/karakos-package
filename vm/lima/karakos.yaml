@@ -1,0 +1,55 @@
+# Lima VM template for Karakos on macOS (Apple Virtualization framework).
+#
+# Ubuntu 24.04 (noble) image URLs and SHA-256 digests are taken from Lima's
+# official template:
+#   https://raw.githubusercontent.com/lima-vm/lima/master/templates/_images/ubuntu-24.04.yaml
+# Checked 2026-12-24 (release-20261213).
+#
+# Bootstrap is driven by bin/vm/karakos-vm.sh via `limactl shell` rather than a
+# provision script so that progress lines stream clearly to the user and apps.
+
+vmType: "vz"
+
+cpus: 2
+memory: "4GiB"
+disk: "30GiB"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+    digest: "sha256:ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7"
+    variant: "server"
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+    digest: "sha256:ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
+    variant: "server"
+  # Fallback to the latest rolling release when dated images age out.
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: "aarch64"
+    variant: "server"
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img"
+    arch: "x86_64"
+    variant: "server"
+
+user:
+  name: "karakos"
+  home: "/home/karakos"
+
+# No host directories are mounted into the guest.
+mounts: []
+
+# Karakos runs natively inside the guest VM; containerd is not needed.
+containerd:
+  system: false
+  user: false
+
+# Forward only loopback ports: dashboard (3000) and setup server (8790).
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPort: 3000
+    hostIP: "127.0.0.1"
+    hostPort: 3000
+  - guestIP: "127.0.0.1"
+    guestPort: 8790
+    hostIP: "127.0.0.1"
+    hostPort: 8790

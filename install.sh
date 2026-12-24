@@ -13,6 +13,10 @@
 #
 # Native install (no Docker; a dedicated host with systemd, see docs/NATIVE.md):
 #   bash install.sh --native
+#
+# macOS installs in a Lima virtual machine by default (--vm). Pass --docker to
+# use Docker Desktop instead. VM options passed through to karakos-vm.sh:
+#   --memory GiB --disk GiB --cpus N --lan --cli --gui --branch REF --answers FILE
 
 set -euo pipefail
 
@@ -24,13 +28,34 @@ KARAKOS_REPO_URL="${KARAKOS_REPO_URL:-https://github.com/${KARAKOS_REPO}.git}"
 KARAKOS_BRANCH="${KARAKOS_BRANCH:-main}"
 ANSWERS_FILE="${KARAKOS_ANSWERS:-}"
 NATIVE="${KARAKOS_NATIVE:-0}"
+INSTALL_MODE=""
+VM_MEMORY=""
+VM_DISK=""
+VM_CPUS=""
+VM_LAN=0
+VM_SETUP_MODE=""
+VM_PROGRESS_JSON=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --answers)   ANSWERS_FILE="${2:?--answers needs a file}"; shift 2 ;;
-        --answers=*) ANSWERS_FILE="${1#--answers=}"; shift ;;
-        --native)    NATIVE=1; shift ;;
-        -h|--help)   sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --answers)       ANSWERS_FILE="${2:?--answers needs a file}"; shift 2 ;;
+        --answers=*)     ANSWERS_FILE="${1#--answers=}"; shift ;;
+        --native)        NATIVE=1; shift ;;
+        --vm)            INSTALL_MODE="vm"; shift ;;
+        --docker)        INSTALL_MODE="docker"; shift ;;
+        --memory)        VM_MEMORY="${2:?--memory needs a value}"; shift 2 ;;
+        --memory=*)      VM_MEMORY="${1#--memory=}"; shift ;;
+        --disk)          VM_DISK="${2:?--disk needs a value}"; shift 2 ;;
+        --disk=*)        VM_DISK="${1#--disk=}"; shift ;;
+        --cpus)          VM_CPUS="${2:?--cpus needs a value}"; shift 2 ;;
+        --cpus=*)        VM_CPUS="${1#--cpus=}"; shift ;;
+        --lan)           VM_LAN=1; shift ;;
+        --cli)           VM_SETUP_MODE="cli"; shift ;;
+        --gui)           VM_SETUP_MODE="gui"; shift ;;
+        --branch)        KARAKOS_BRANCH="${2:?--branch needs a value}"; shift 2 ;;
+        --branch=*)      KARAKOS_BRANCH="${1#--branch=}"; shift ;;
+        --progress-json) VM_PROGRESS_JSON=1; shift ;;
+        -h|--help)       sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -63,6 +88,57 @@ case "$OS" in
     Darwin*) PLATFORM="mac" ;;
     *)       err "Unsupported OS: $OS"; exit 1 ;;
 esac
+
+if [ "$PLATFORM" = "mac" ] && [ "$NATIVE" = 1 ]; then
+    err "Native install is not supported on macOS. Run install.sh to install in a virtual machine, or pass --docker for Docker Desktop."
+    exit 4
+fi
+
+if [ "$PLATFORM" = "linux" ] && [ "$INSTALL_MODE" = "vm" ]; then
+    err "The virtual machine installer is for macOS. On Linux, run install.sh (Docker) or install.sh --native."
+    exit 4
+fi
+
+if [ "$PLATFORM" = "mac" ] && [ -z "$INSTALL_MODE" ]; then
+    INSTALL_MODE="vm"
+fi
+
+if [ "$PLATFORM" = "mac" ] && [ "$INSTALL_MODE" = "vm" ]; then
+    if [ -z "$VM_SETUP_MODE" ]; then
+        if (: < /dev/tty) 2>/dev/null; then
+            read -p "Set up in your browser (recommended) or in this terminal? " -r VM_CHOICE < /dev/tty || VM_CHOICE=""
+            case "$VM_CHOICE" in
+                t*|T*|cli|CLI) VM_SETUP_MODE="cli" ;;
+                *)             VM_SETUP_MODE="gui" ;;
+            esac
+        else
+            VM_SETUP_MODE="gui"
+        fi
+    fi
+
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    VM_SCRIPT="${SCRIPT_DIR}/bin/vm/karakos-vm.sh"
+    if [ ! -f "$VM_SCRIPT" ]; then
+        APP_SUPPORT="${KARAKOS_APP_SUPPORT:-${HOME}/Library/Application Support/Karakos}"
+        mkdir -p "${APP_SUPPORT}/bin" "${APP_SUPPORT}/vm-template"
+        VM_SCRIPT="${APP_SUPPORT}/bin/karakos-vm.sh"
+        RAW_BASE="https://raw.githubusercontent.com/${KARAKOS_REPO}/${KARAKOS_BRANCH}"
+        log "Downloading virtual machine installer..."
+        curl -fsSL "${RAW_BASE}/bin/vm/karakos-vm.sh" -o "$VM_SCRIPT" || { err "Could not download karakos-vm.sh."; exit 5; }
+        chmod +x "$VM_SCRIPT"
+        curl -fsSL "${RAW_BASE}/vm/lima/karakos.yaml" -o "${APP_SUPPORT}/vm-template/karakos.yaml" || { err "Could not download karakos.yaml."; exit 5; }
+    fi
+
+    VM_ARGS=(create "--${VM_SETUP_MODE}" --branch "$KARAKOS_BRANCH")
+    [ -n "$VM_MEMORY" ] && VM_ARGS+=(--memory "$VM_MEMORY")
+    [ -n "$VM_DISK" ] && VM_ARGS+=(--disk "$VM_DISK")
+    [ -n "$VM_CPUS" ] && VM_ARGS+=(--cpus "$VM_CPUS")
+    [ "$VM_LAN" = 1 ] && VM_ARGS+=(--lan)
+    [ -n "$ANSWERS_FILE" ] && VM_ARGS+=(--answers "$ANSWERS_FILE")
+    [ "$VM_PROGRESS_JSON" = 1 ] && VM_ARGS+=(--progress-json)
+
+    exec bash "$VM_SCRIPT" "${VM_ARGS[@]}"
+fi
 
 # --- Package manager ---
 install_pkg() {
