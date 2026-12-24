@@ -87,31 +87,43 @@ Full technical reference: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Install
 
-**Linux / macOS**
+**macOS** (13+, Apple Silicon or Intel): runs in a private Lima VM (no Docker needed).
+
+| App (`Karakos.app`) | Terminal (one line) |
+|---|---|
+| Download `Karakos.zip` from the latest [release](https://github.com/mcarmody/karakos-package/releases) (or the `karakos-macos-app` artifact). First open:<br>1. Open Karakos. macOS says it cannot check the app. Choose Done.<br>2. Open System Settings, then Privacy & Security. Scroll down to the line about Karakos and choose Open Anyway.<br>3. Choose Open, and confirm with your password or Touch ID.<br>_macOS asks this once, because Karakos is not registered with Apple._ | `curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh \| bash` |
+
+Pass `--docker` to `install.sh` on macOS to use Docker Desktop instead, or `--cli` for the terminal wizard.
+
+**Windows** (10 build 19041+ / 11): runs in a private WSL2 Ubuntu 24.04 distribution (no Docker needed).
+
+| App (`KarakosSetup.exe`) | Terminal (one line, PowerShell) |
+|---|---|
+| Download `KarakosSetup.exe` from the latest [release](https://github.com/mcarmody/karakos-package/releases) (or the `windows-setup-exe` artifact). First open:<br>1. Open KarakosSetup.exe. A blue window says "Windows protected your PC".<br>2. Choose More info, then Run anyway.<br>_Windows asks this because it has not seen this file often. Download it only from the Karakos page._ | `irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 \| iex` |
+
+Pass `-Docker` to `install.ps1` on Windows to use Docker Desktop instead, or `-Cli` for the terminal wizard.
+
+**Linux** (Docker)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash
 ```
 
-**Windows** (PowerShell as administrator)
-
-```powershell
-irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex
-```
-
-The installer checks prerequisites (Docker, Git, jq), clones the repo to
+On Linux, the installer checks prerequisites (Docker, Git, jq), clones the repo to
 `~/karakos`, then hands off to the setup wizard, which asks you for a system
 name, an Anthropic login, your Discord bot token and channel IDs, and your
 spend caps. It finishes by pulling the prebuilt image from GHCR (~1.2 GB, no
-local build) and starting the container.
+local build) and starting the container. Pass `--native` for a systemd install
+without Docker ([docs/NATIVE.md](docs/NATIVE.md)).
 
 When it's done, open **http://localhost:3000** and log in as `admin` with the
-password the wizard printed.
+password the wizard printed (or run the `password` verb in
+[docs/VM.md](docs/VM.md#seeing-the-dashboard-password-again)).
 
 The dashboard listens on `127.0.0.1` only and serves plain HTTP. To reach it from another device, set
-`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart, and put an HTTPS proxy in front of it
-(set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are throttled: five wrong passwords from one
-address lock that address out for up to 15 minutes.
+`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart (or pass `--lan` / `-Lan` during VM setup),
+and put an HTTPS proxy in front of it (set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are
+throttled: five wrong passwords from one address lock that address out for up to 15 minutes.
 
 Prefer to drive it yourself, or already have the repo?
 
@@ -122,8 +134,9 @@ cd ~/karakos
 make install        # preflight, pull, start
 ```
 
-Step-by-step walkthrough, including the Discord bot: **[docs/QUICKSTART.md](docs/QUICKSTART.md)**
-and **[docs/DISCORD_SETUP.md](docs/DISCORD_SETUP.md)**.
+Step-by-step walkthrough, VM controls, settings reference, and the Discord bot:
+**[docs/QUICKSTART.md](docs/QUICKSTART.md)**, **[docs/VM.md](docs/VM.md)**,
+**[docs/SETTINGS.md](docs/SETTINGS.md)**, and **[docs/DISCORD_SETUP.md](docs/DISCORD_SETUP.md)**.
 
 ---
 
@@ -277,6 +290,8 @@ To loosen or tighten the default list, edit `permissions.deny` in `config/claude
 | Doc | Read it when |
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | Installing for the first time |
+| [VM.md](docs/VM.md) | Managing the macOS Lima VM or Windows WSL2 machine |
+| [SETTINGS.md](docs/SETTINGS.md) | Every installer setting, generated from `lib/settings_schema.py` |
 | [DISCORD_SETUP.md](docs/DISCORD_SETUP.md) | Creating and inviting the bot |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | You want to know how it actually works |
 | [EXTENDING.md](docs/EXTENDING.md) | Adding skills, tools or agents |

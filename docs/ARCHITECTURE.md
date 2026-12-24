@@ -29,6 +29,7 @@ don't.
 - [Protected paths](#protected-paths)
 - [Data layout](#data-layout)
 - [The upgrade model](#the-upgrade-model)
+- [Installer and VM wrapper](#installer-and-vm-wrapper)
 - [Known gaps](#known-gaps)
 - [Where each 2.0 feature lives](#where-each-20-feature-lives)
 
@@ -840,6 +841,31 @@ of existing data: it detects the layout, takes a backup, runs the steps in
 only way back; memory has no downgrade. Operator procedure:
 [UPGRADING.md](UPGRADING.md). Rule for contributors: runtime state is keyed by
 shard id, and only `lib/migrate/steps/` mutates existing data.
+
+## Installer and VM wrapper
+
+All installer surfaces share one schema (`lib/settings_schema.py`), validator
+(`lib/setup_answers.py`), env writer (`lib/setup_env.py`), and connector checks
+(`lib/connectors/`). `bin/gen-settings-doc.py` generates
+[SETTINGS.md](SETTINGS.md) from the schema and `tests/test_settings_doc.py`
+checks that it stays in sync.
+
+- **Browser wizard:** `bin/setup-server.py` (`lib/setup_server/`) listens on
+  `127.0.0.1:8790` only, serves `wizard/`, requires a one-time start token
+  swapped for an HttpOnly `SameSite=Strict` cookie (plus `X-Karakos-Setup: 1`
+  on POST), keeps drafts at `~/.config/karakos-setup/answers.json` (mode
+  `0600`), runs `./setup.sh --native`, and stops ten minutes after a finished
+  install.
+- **Terminal wizard:** `bin/setup-cli.py` asks the same schema sections in a
+  terminal with stdlib only.
+- **Guest bootstrap:** `bin/vm/guest-bootstrap.sh` prepares a clean Ubuntu
+  24.04 guest (packages, Node 22, Claude CLI, `karakos` user with linger,
+  clone, `.venv`, dashboard build, and `vm/karakos-setup.service`).
+- **Host controllers and apps:** on macOS, `bin/vm/karakos-vm.sh` and
+  `desktop/macos/` (`Karakos.app`) drive a Lima VM (`vm/lima/karakos.yaml`); on
+  Windows, `bin/vm/karakos-vm.ps1` and `desktop/windows/` (`KarakosSetup.exe`)
+  drive a WSL2 distribution. Both expose the same eleven verbs and exit codes
+  ([VM.md](VM.md)).
 
 ## Known gaps
 

@@ -23,10 +23,14 @@ and the owner's user ID ([DISCORD_SETUP.md](DISCORD_SETUP.md)). Also have a
 Claude login on the host (`claude login`, which needs a browser) or an OAuth
 token for `claude_oauth_token`.
 
-**Host requirements:** Docker Engine 24+ with Compose v2 and a running daemon,
+**Host requirements (Linux Docker):** Docker Engine 24+ with Compose v2 and a running daemon,
 `git`, `openssl`, `python3` with PyYAML, `jq`, Node/npm. `install.sh` and
 `setup.sh` install what is missing through `apt-get`, `brew`, `dnf` or `pacman`,
 using `sudo`; on a host without passwordless `sudo`, install them first.
+On macOS (`install.sh`, Lima VM) and Windows (`install.ps1`, WSL2), the VM
+installer creates an Ubuntu 24.04 guest and runs `bin/vm/guest-bootstrap.sh`
+inside it ([VM.md](VM.md)); see [SETTINGS.md](SETTINGS.md) for every setting
+key.
 
 1. Write the answers file. Copy [answers.example.json](answers.example.json) and edit it.
    Required: `system_name`, `owner_name`, `discord_bot_token`, `discord_bot_id`,
@@ -53,7 +57,12 @@ curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/insta
    `config/.env`, `config/agents.yaml`, `config/channels.json`, pulls the image
    from GHCR and runs `docker compose up -d`. It prints the dashboard password
    once (also in `config/.env` as `DASHBOARD_PASSWORD`); record it.
-3. Windows: `install.ps1` has no `--answers`; use WSL with the steps above.
+3. Windows: `install.ps1` defaults to WSL2 and accepts `-Answers "$HOME\answers.json"`
+   (and `-Cli`, `-Gui`, `-Memory`, `-Disk`, `-Cpus`, `-Lan`, `-Branch`, `-Yes`,
+   `-ProgressJson`). Pass `-Docker` for the legacy Docker Desktop path.
+   macOS: `install.sh` defaults to the Lima VM and accepts `--answers` (pass
+   `--docker` for Docker Desktop). Linux: `install.sh` uses Docker (`--native`
+   for systemd without Docker).
 
 **Verify the install is healthy.** From the install directory:
 
