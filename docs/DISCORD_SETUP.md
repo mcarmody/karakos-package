@@ -254,6 +254,23 @@ Two rules apply to every bot regardless of that key:
 
 Set `GUEST_TURN_LIMIT` in `config/.env` to change the cap.
 
+## Private channels
+
+Memory items can be flagged `private` (see
+[AGENT_GUIDE.md](AGENT_GUIDE.md#private-memory)); the default is not private. A
+private item reaches an agent only in a turn from a private channel. List those by
+id under the top-level key `private_channels` in `config/channels.json`:
+
+```json
+{ "private_channels": ["<channel id>"], "channels": { } }
+```
+
+DM channel ids are allowed, and a thread takes its parent's setting. Without the
+key, or when it is not a list of strings, no channel is private. The agent server
+reads it on every lookup, so no restart is needed.
+
+The filter controls what enters a session. One session that serves both a private and a shared channel can still repeat a private fact it already read. Give shared channels their own shard if that matters.
+
 ## Optional behaviours
 
 Four small behaviours that make a busy channel and a long-running agent easier

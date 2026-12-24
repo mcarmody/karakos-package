@@ -182,6 +182,44 @@ def test_handoff_prompt_is_free_of_household_coupling():
     assert checked > 0
 
 
+PRIVATE_NOTE = "open threads\n\n## Private\nthe safe code\n\n## more\nstill private"
+
+
+@pytest.mark.parametrize("heading", ["## Private", "##  private  ", "## PRIVATE\r"])
+def test_strip_private_drops_the_heading_and_everything_after(heading):
+    assert sp.strip_private(f"keep\n{heading}\nsecret\n## Next\nalso") == "keep"
+
+
+@pytest.mark.parametrize("text", ["no section", "a ## Private mention", "## Private notes",
+                                  "### Private", "##Private"])
+def test_strip_private_leaves_other_text_alone(text):
+    assert sp.strip_private(text) == text
+
+
+def test_consume_strips_the_private_section_unless_asked_not_to(tmp_path):
+    write_note(tmp_path, "a", PRIVATE_NOTE, mtime=NOW)
+    assert sp.pending_handoff(tmp_path, "a") == "open threads"
+    assert "safe code" in sp.pending_handoff(tmp_path, "a", include_private=True)
+    assert sp.consume_handoff(tmp_path, "a", stamp(NOW), NOW) == "open threads"
+    write_note(tmp_path, "a", PRIVATE_NOTE, mtime=NOW)
+    assert sp.consume_handoff(tmp_path, "a", stamp(NOW), NOW, include_private=True) == PRIVATE_NOTE
+
+
+def test_private_is_stripped_before_truncation(tmp_path, monkeypatch):
+    """Truncating first would cut the heading and keep what follows it."""
+    monkeypatch.setattr(sp, "HANDOFF_INJECT_MAX_CHARS", 20)
+    write_note(tmp_path, "a", "public\n## Private\n" + "s" * 100, mtime=NOW)
+    assert sp.consume_handoff(tmp_path, "a", stamp(NOW), NOW) == "public"
+    write_note(tmp_path, "a", "x" * 15 + "\n## Private\nsecret", mtime=NOW)
+    out = sp.consume_handoff(tmp_path, "a", stamp(NOW), NOW)
+    assert out == "x" * 15
+
+
+def test_handoff_prompt_asks_for_a_final_private_heading(tmp_path):
+    text = sp.build_handoff_prompt(tmp_path / "a.md")
+    assert "`## Private`" in text and '"none"' in text
+
+
 def test_format_handoff_block():
     assert sp.format_handoff_block("x") == (
         "--- handoff note from your previous session (written by you just "

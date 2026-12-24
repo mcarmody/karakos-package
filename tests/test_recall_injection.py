@@ -34,6 +34,9 @@ import os
 import shutil
 import stat
 import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -48,7 +51,8 @@ SENTINEL = "[KARAKOS_AUTOMATED]"
 
 
 def run_hook(prompt: str, env_overrides: dict) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("KARAKOS_RECALL", "KARAKOS_AGENT", "KARAKOS_VOICE"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(
+        ("KARAKOS_RECALL", "KARAKOS_AGENT", "KARAKOS_VOICE", "KARAKOS_SHARD", "AGENT_SERVER_"))}
     env.update(env_overrides)
     return subprocess.run(
         ["python3", str(HOOK_SCRIPT)],
@@ -307,6 +311,94 @@ def test_human_prompt_gets_block_once_automated_gets_none(graph_ws):
     auto = run_hook(f"{SENTINEL}\nwhere is zorblax", graph_env(graph_ws))
     assert human.stdout.count(HEADER) == 1
     assert auto.stdout.count(HEADER) == 0
+
+
+# --- private facts: the hook asks the agent server about this turn ---------
+
+class AudienceStub:
+    """A one-route stand-in for GET /agents/{shard}/audience."""
+
+    def __init__(self, body=b'{"private": true}', delay=0.0, status=200):
+        stub = self
+        self.requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                stub.requests.append((self.path, self.headers.get("Authorization")))
+                time.sleep(delay)
+                try:
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # the hook gave up
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def __enter__(self):
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def private_ws(graph_ws):
+    from lib.graph.store import open_graph
+    open_graph(graph_ws / "data").add_observation(
+        "the deploy vault phrase is quimby", importance=9, private=True, embed=False)
+    return graph_ws
+
+
+def private_context(ws, **env):
+    return context_of(run_hook("deploy host vault", graph_env(
+        ws, KARAKOS_SHARD="main", AGENT_SERVER_TOKEN="stub-token", **env)))
+
+
+def test_private_turn_gets_private_facts_marked(private_ws):
+    with AudienceStub() as stub:
+        out = private_context(private_ws, AGENT_SERVER_URL=stub.url)
+    assert "- [fact, private] note: the deploy vault phrase is quimby" in out
+    assert "- [fact] Deploy: the deploy host is called zorblax" in out
+    assert stub.requests == [("/agents/main/audience", "Bearer stub-token")]
+
+
+def test_hook_falls_back_to_the_configured_port(private_ws):
+    with AudienceStub() as stub:
+        out = private_context(private_ws, AGENT_SERVER_PORT=str(stub.port))
+    assert "quimby" in out
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"body": b'{"private": false}'},
+    {"body": b'{"private": "yes"}'},
+    {"body": b"not json"},
+    {"body": b"[true]"},
+    {"status": 500},
+    {"delay": 3.0},
+], ids=["shared", "non-boolean", "bad-json", "wrong-shape", "error", "timeout"])
+def test_hook_gives_public_recall_only(private_ws, kwargs):
+    with AudienceStub(**kwargs) as stub:
+        out = private_context(private_ws, AGENT_SERVER_URL=stub.url)
+    assert "zorblax" in out and "quimby" not in out and "private" not in out
+
+
+def test_hook_with_the_server_down_or_no_shard_is_public_only(private_ws):
+    with AudienceStub() as stub:
+        url = stub.url
+        unsharded = context_of(run_hook("deploy host vault", graph_env(
+            private_ws, AGENT_SERVER_URL=url)))
+        assert stub.requests == []
+    for out in (unsharded, private_context(private_ws, AGENT_SERVER_URL=url)):
+        assert "zorblax" in out and "quimby" not in out
 
 
 @pytest.mark.slow

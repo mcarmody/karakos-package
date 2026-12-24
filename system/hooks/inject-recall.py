@@ -35,6 +35,9 @@ Recall source, in order:
      KARAKOS_RECALL_MAX_CHARS (default 2400). An uninitialised or broken
      graph, an error, or a timeout (KARAKOS_RECALL_TIMEOUT_S, default 10,
      enforced with signal.alarm) yields no block, never an error.
+     Private facts are included only when the agent server says this shard's
+     turn is in a private channel (GET /agents/{shard}/audience, 1 s); any
+     failure to ask means shared. They render as "- [kind, private] ...".
 
 Hook cost: this is a fresh process per prompt and loading the embedding model
 costs ~6 s and ~230 MB, so the graph is queried in fast mode (no model load;
@@ -77,6 +80,8 @@ from paths import workspace_root  # noqa: E402
 import signal
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 WORKSPACE_ROOT = Path(workspace_root())
@@ -107,6 +112,7 @@ FULL_MODE_EMBED_BUDGET_S = "6"
 # (KARAKOS_RECALL_TIMEOUT_S) for a slow-but-legitimate recall script, or a
 # tight bound in tests.
 SUBPROCESS_TIMEOUT_S = float(os.environ.get("KARAKOS_RECALL_TIMEOUT_S", "10"))
+AUDIENCE_TIMEOUT_S = 1.0
 
 
 def is_automated_traffic(prompt_text: str) -> bool:
@@ -155,7 +161,8 @@ def _render(results, max_chars: int) -> str:
     for r in results:
         text = " ".join(str(r.get("content") or "").split())
         subject = r.get("subject") or r.get("subkind") or r.get("domain") or "note"
-        line = f"- [{r.get('kind')}] {subject}: {text}"
+        tag = f"{r.get('kind')}, private" if r.get("private") else r.get("kind")
+        line = f"- [{tag}] {subject}: {text}"
         if total + len(line) + 1 > max_chars:
             room = max_chars - total - 1
             if room > 40 and not lines:
@@ -164,6 +171,27 @@ def _render(results, max_chars: int) -> str:
         lines.append(line)
         total += len(line) + 1
     return "\n".join(lines)
+
+
+def _turn_is_private() -> bool:
+    """Ask the agent server about this shard's turn. Any problem means shared."""
+    try:
+        shard = os.environ.get("KARAKOS_SHARD", "").strip()
+        if not shard:
+            return False
+        port = os.environ.get("AGENT_SERVER_PORT", "18791")
+        base = os.environ.get("AGENT_SERVER_URL") or f"http://localhost:{port}"
+        req = urllib.request.Request(
+            f"{base}/agents/{urllib.parse.quote(shard, safe='')}/audience",
+            headers={"Authorization": f"Bearer {os.environ.get('AGENT_SERVER_TOKEN', '')}"})
+        # no proxy: this is a local call and it carries the server token
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=AUDIENCE_TIMEOUT_S) as resp:
+            return json.loads(resp.read().decode()).get("private") is True
+    except _Timeout:
+        raise  # the overall alarm: swallowing it would leave the query unbounded
+    except Exception:
+        return False
 
 
 def _graph_query(prompt_text: str) -> str:
@@ -178,7 +206,8 @@ def _graph_query(prompt_text: str) -> str:
         mode = "auto"
     else:
         mode = "keyword"
-    res = recall(store, prompt_text, limit=RECALL_LIMIT, mode=mode)
+    res = recall(store, prompt_text, limit=RECALL_LIMIT, mode=mode,
+                 include_private=_turn_is_private())
     return _render(_with_subjects(store, res.get("results", [])), RECALL_MAX_CHARS)
 
 

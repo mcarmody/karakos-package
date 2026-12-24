@@ -779,6 +779,42 @@ def load_memory_index(agent: str) -> str:
         return ""
 
 
+# -- Private memory: which turns may read it ---------------------------------
+
+def private_channel_ids() -> frozenset:
+    """channels.json "private_channels", read on every call so an edit applies
+    at once. A missing or malformed file or key means no channel is private."""
+    try:
+        with open(CHANNELS_CONFIG_PATH) as f:
+            listed = json.load(f)["private_channels"]
+        if not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
+            return frozenset()
+        return frozenset(listed)
+    except Exception:
+        return frozenset()
+
+
+def channel_is_private(channel_id) -> bool:
+    """A thread takes its parent's answer. "0" and empty (no channel) are never
+    private, and neither is anything that cannot be determined."""
+    cid = str(channel_id or "")
+    if not cid or cid == "0":
+        return False
+    listed = private_channel_ids()
+    if cid in listed:
+        return True
+    parent = ux_threads.get(cid)
+    return parent is not None and parent in listed
+
+
+def shard_is_private(shard: str) -> bool:
+    """True only for a shard with a channel list whose channels are all private."""
+    spec = next((s for s in effective_specs() if s.id == shard), None)
+    if spec is None or not spec.channels:
+        return False
+    return all(channel_is_private(_send_resolve_channel(c)) for c in spec.channels)
+
+
 STORED_FACTS_HEADER = "# Stored Facts (knowledge graph)"
 
 
@@ -789,14 +825,15 @@ def load_stored_facts(agent: str = "", limit: int = 50) -> str:
     recall hook, so durable facts also load once per spawn/resume. Read through
     lib/graph only; an uninitialised or unreadable graph yields "" (a fresh
     install spawns with no block). Distinct header: never confused with the
-    hook's [ACTIVE RECALL] block.
+    hook's [ACTIVE RECALL] block. A spawn has no channel, so private facts are
+    always left out.
     """
     try:
         from lib.graph.recall import top_facts
         from lib.graph.schema import GraphNotInitialised
         from lib.graph.store import open_graph
         store = open_graph(WORKSPACE_ROOT / "data", create=False)
-        facts = top_facts(store, agent, limit)
+        facts = top_facts(store, agent, limit, include_private=False)
     except GraphNotInitialised:
         return ""  # fresh install: no block, no log line
     except Exception as e:
@@ -870,7 +907,8 @@ async def start_agent_subprocess(shard: str):
     # ignores, so it is consumed only when the session was cleared after the
     # note was written; a reload simply leaves it on disk.
     note = sp_lib.consume_handoff(WORKSPACE_ROOT, shard,
-                                  await session_cleared_at(shard), time.time())
+                                  await session_cleared_at(shard), time.time(),
+                                  include_private=shard_is_private(shard))
     if note:
         log.info(f"Injecting handoff note for {label} ({len(note)} chars)")
         persona_content = (sp_lib.format_handoff_block(note)
@@ -4458,6 +4496,19 @@ async def handle_send(request):
     return web.json_response({"queued": True, "outbox_id": rid, "channel_id": channel_id}, status=202)
 
 
+async def handle_agent_audience(request):
+    """GET /agents/{name}/audience -> {"private": bool}. `name` is a shard id.
+    True only while the shard has a turn with rows, every one of them from a
+    private channel. The recall hook and the tools server ask before reading
+    memory; anything else they get back means shared."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    turn = STATE.active_turns.get(request.match_info.get("name", ""))
+    rows = turn.rows if turn else []
+    private = bool(rows) and all(channel_is_private(r["channel_id"]) for r in rows)
+    return web.json_response({"private": private})
+
+
 async def handle_react(request):
     """POST /react {agent, emoji, channel_id?, message_id?}: the `react` action
     of the discord tool. Channel and message default to the agent's active turn."""
@@ -5442,6 +5493,7 @@ def create_app(with_lifecycle: bool = True) -> web.Application:
     app.router.add_post("/agents/{name}/kill", handle_agent_kill)
     app.router.add_post("/agents/{name}/flush", handle_agent_flush)
     app.router.add_get("/agents/{name}/queue", handle_agent_queue)
+    app.router.add_get("/agents/{name}/audience", handle_agent_audience)
     app.router.add_delete("/agents/{name}/queue/{queue_id}", handle_agent_queue_delete)
     app.router.add_post("/cost", handle_cost)
     app.router.add_get("/cost", handle_cost_get_all)
