@@ -25,8 +25,16 @@ GUARD = ('# Queue-owned run (spec 3.3): the dispatcher notifies the requester an
 def ws(tmp_path, monkeypatch):
     w = make_workspace(tmp_path)
     bq.isolate(monkeypatch, tmp_path, w)
-    monkeypatch.setenv("AGENT_SERVER_PORT", "9")        # nothing listens: the cost post fails fast
     return w
+
+
+def test_isolated_tests_never_post_costs_to_the_default_port(ws, monkeypatch):
+    """A live install on this machine listens on 18791; isolate() must point elsewhere."""
+    import build_dispatcher
+    urls = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: urls.append(req.full_url))
+    build_dispatcher.post_cost_default("bld", 0.001, 1)
+    assert urls == ["http://127.0.0.1:9/cost"]
 
 
 def old_script(name, tmp_path):

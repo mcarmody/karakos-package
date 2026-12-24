@@ -140,7 +140,10 @@ def isolate(monkeypatch, tmp_path, ws=None):
     monkeypatch.setenv("FAKE_CLAUDE_LOG_DIR", str(logs))
     monkeypatch.setenv("FAKE_CLAUDE_SCRIPT", str(tmp_path / "script.json"))
     monkeypatch.setenv("GH_STUB_REPO", REPO)
-    for k in ("KARAKOS_FAKE_SSH_FAIL", "KARAKOS_QUEUE_RUN", "AGENT_SERVER_PORT"):
+    # Port 9: nothing listens, so a cost post fails fast. Unset would mean 18791, the
+    # default port, where a live install on this machine would post the test's costs.
+    monkeypatch.setenv("AGENT_SERVER_PORT", "9")
+    for k in ("KARAKOS_FAKE_SSH_FAIL", "KARAKOS_QUEUE_RUN", "AGENT_SERVER_TOKEN", "AGENT_SERVER_URL"):
         monkeypatch.delenv(k, raising=False)
     if ws is not None:
         monkeypatch.setenv("WORKSPACE_ROOT", str(ws))
