@@ -41,6 +41,16 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _dash_hash(dash: Path) -> str:
+    """The shipped shell function, so the test and the scripts cannot drift apart."""
+    text = NATIVE_INSTALL.read_text()
+    func = text[text.index("dashboard_hash() {"):].split("\n}\n", 1)[0] + "\n}\n"
+    out = subprocess.run(["bash", "-c", func + 'dashboard_hash "$1"', "_", str(dash)],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert len(out) == 64
+    return out
+
+
 def _write_stub(bin_dir: Path, name: str, body: str) -> None:
     p = bin_dir / name
     p.write_text("#!/usr/bin/env bash\n" + body)
@@ -170,7 +180,7 @@ exit 0
     # node/claude/dpkg do not mask the fake environment.
     std_bin = tmp_path / "stdbin"
     std_bin.mkdir()
-    for tool in ("bash", "sh", "grep", "sed", "awk", "cat", "mkdir", "chmod", "cp", "rm", "dirname", "cut", "tr", "tail", "env", "sha256sum", "printf", "sleep"):
+    for tool in ("bash", "sh", "grep", "sed", "awk", "cat", "mkdir", "chmod", "cp", "rm", "dirname", "cut", "tr", "tail", "env", "sha256sum", "find", "sort", "xargs", "seq", "printf", "sleep"):
         real = shutil.which(tool)
         if real:
             os.symlink(real, std_bin / tool)
@@ -185,6 +195,7 @@ exit 0
         "KARAKOS_APT_SOURCES_DIR": str(sources),
         "KARAKOS_LINGER_DIR": str(linger),
         "KARAKOS_RETRY_DELAY": "0",
+        "KARAKOS_BUS_WAIT": "0",
     }
     return env, log, app_dir, user_home, keyrings, sources, linger
 
@@ -213,7 +224,7 @@ def _populate_cloned_repo(app_dir: Path, with_setup_server: bool = False, with_e
         nxt = dash / ".next"
         nxt.mkdir(parents=True, exist_ok=True)
         (nxt / "BUILD_ID").write_text("abc123\n")
-        (nxt / ".karakos-build.sha256").write_text(_sha256(lock) + "\n")
+        (nxt / ".karakos-build.sha256").write_text(_dash_hash(dash) + "\n")
 
     if with_setup_server:
         (app_dir / "bin").mkdir(parents=True, exist_ok=True)
@@ -463,7 +474,7 @@ def test_native_install_skips_stamped_venv_and_dashboard(tmp_path):
     lock = dash / "package-lock.json"
     lock.write_text('{"name":"dash"}\n')
     (dash / ".next" / "BUILD_ID").write_text("id1\n")
-    (dash / ".next" / ".karakos-build.sha256").write_text(_sha256(lock) + "\n")
+    (dash / ".next" / ".karakos-build.sha256").write_text(_dash_hash(dash) + "\n")
 
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
@@ -487,6 +498,50 @@ def test_native_install_skips_stamped_venv_and_dashboard(tmp_path):
     calls = _calls(log)
     assert not any(c.startswith("pip ") for c in calls)
     assert not any(c.startswith("npm ") for c in calls)
+
+
+def test_both_scripts_share_one_dashboard_hash():
+    def func(path):
+        text = path.read_text()
+        return text[text.index("dashboard_hash() {"):].split("\n}\n", 1)[0]
+    assert func(NATIVE_INSTALL) == func(BOOTSTRAP)
+
+
+def test_a_changed_page_changes_the_hash_and_build_output_does_not(tmp_path):
+    dash = tmp_path / "dashboard"
+    (dash / "app").mkdir(parents=True)
+    (dash / "package-lock.json").write_text("{}")
+    (dash / "app" / "page.tsx").write_text("old")
+    first = _dash_hash(dash)
+    (dash / ".next").mkdir()
+    (dash / ".next" / "BUILD_ID").write_text("x")
+    (dash / "node_modules").mkdir()
+    (dash / "node_modules" / "a.js").write_text("x")
+    assert _dash_hash(dash) == first
+    (dash / "app" / "page.tsx").write_text("new")
+    assert _dash_hash(dash) != first
+
+
+def test_stdout_holds_only_step_lines(tmp_path):
+    env, log, app_dir, *_ = _setup_fake_env(tmp_path, all_pkgs=False)
+    _populate_cloned_repo(app_dir)
+    _write_stub(tmp_path / "fakebin", "apt-get", 'echo "Reading package lists"\nexit 0\n')
+    r = subprocess.run(["bash", str(BOOTSTRAP), "--progress-json", "--no-setup-server"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "Reading package lists" in r.stderr
+    assert all("step" in json.loads(line) for line in r.stdout.splitlines())
+
+
+def test_user_steps_run_with_the_users_home_not_roots(tmp_path):
+    env, log, app_dir, user_home, *_ = _setup_fake_env(tmp_path)
+    _populate_cloned_repo(app_dir, with_py_stamp=True, with_dash_stamp=False)
+    _write_stub(tmp_path / "fakebin", "npm", f'echo "npm HOME=$HOME USER=$USER" >> "{log}"\nexit 0\n')
+    env["HOME"] = "/root"
+    r = subprocess.run(["bash", str(BOOTSTRAP), "--no-setup-server"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    npm = [c for c in log.read_text().splitlines() if c.startswith("npm ")]
+    assert npm and all(c == f"npm HOME={user_home} USER=karakos" for c in npm)
 
 
 @pytest.mark.slow

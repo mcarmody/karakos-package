@@ -45,6 +45,12 @@ sha256_file() {
     fi
 }
 
+# One hash over every dashboard source file: a changed page must rebuild even when the lockfile did not change.
+dashboard_hash() {
+    (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+        | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+}
+
 # --- python environment ---
 say "Python environment (.venv)"
 [ -x .venv/bin/python3 ] || "$PY" -m venv .venv
@@ -61,9 +67,7 @@ fi
 # --- dashboard ---
 if [ "$SKIP_DASH" = 0 ]; then
     say "Dashboard build"
-    DASH_LOCK="dashboard/package-lock.json"
-    [ -f "$DASH_LOCK" ] || DASH_LOCK="dashboard/package.json"
-    DASH_HASH="$(sha256_file "$DASH_LOCK")"
+    DASH_HASH="$(dashboard_hash dashboard)"
     DASH_STAMP="dashboard/.next/.karakos-build.sha256"
     if [ -f dashboard/.next/BUILD_ID ] && [ -f "$DASH_STAMP" ] && [ "$(cat "$DASH_STAMP")" = "$DASH_HASH" ]; then
         say "Dashboard already built; skipping"

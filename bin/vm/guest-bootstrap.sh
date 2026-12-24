@@ -31,6 +31,11 @@ KEYRINGS_DIR="${KARAKOS_KEYRINGS_DIR:-/etc/apt/keyrings}"
 APT_SOURCES_DIR="${KARAKOS_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
 LINGER_DIR="${KARAKOS_LINGER_DIR:-/var/lib/systemd/linger}"
 CURRENT_STEP="init"
+# Step lines go to the real stdout; the output of apt, npm and pip goes to stderr,
+# so that a program can read every stdout line.
+exec 3>&1 1>&2
+# The new user cannot read the caller's directory (often /root).
+cd /
 
 APT_PACKAGES=(
     git jq curl ca-certificates openssl lsof psmisc
@@ -58,9 +63,9 @@ emit() {
             "$(json_escape "$step")" \
             "$(json_escape "$status")" \
             "$(json_escape "$text")" \
-            "$pct_json"
+            "$pct_json" >&3
     else
-        printf '%s: %s\n' "$step" "$text"
+        printf '%s: %s\n' "$step" "$text" >&3
     fi
 }
 
@@ -86,6 +91,12 @@ sha256_file() {
     fi
 }
 
+# One hash over every dashboard source file: a changed page must rebuild even when the lockfile did not change.
+dashboard_hash() {
+    (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+        | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+}
+
 retry_cmd() {
     local label="$1"
     shift
@@ -107,7 +118,8 @@ retry_cmd() {
 }
 
 run_as_user() {
-    runuser -u "$KARAKOS_USER" -- "$@"
+    # runuser keeps root's environment: without HOME, npm, pip and git use /root and fail.
+    runuser -u "$KARAKOS_USER" -- env HOME="$(user_home_dir)" USER="$KARAKOS_USER" LOGNAME="$KARAKOS_USER" "$@"
 }
 
 pkg_installed() {
@@ -266,9 +278,7 @@ DASH_DIR="${APP_DIR}/dashboard"
 if [ ! -d "$DASH_DIR" ]; then
     emit "$CURRENT_STEP" "done" "Dashboard directory not present; skipping build." 90
 else
-    DASH_LOCK="${DASH_DIR}/package-lock.json"
-    [ -f "$DASH_LOCK" ] || DASH_LOCK="${DASH_DIR}/package.json"
-    DASH_HASH="$(sha256_file "$DASH_LOCK")"
+    DASH_HASH="$(dashboard_hash "$DASH_DIR")"
     DASH_STAMP="${DASH_DIR}/.next/.karakos-build.sha256"
     if [ -f "${DASH_DIR}/.next/BUILD_ID" ] && [ -f "$DASH_STAMP" ] && [ "$(cat "$DASH_STAMP")" = "$DASH_HASH" ]; then
         emit "$CURRENT_STEP" "done" "Dashboard is already built." 90
@@ -305,6 +315,12 @@ else
     chown -R "$KARAKOS_USER:$KARAKOS_USER" "${USER_HOME}/.config" 2>/dev/null || true
     USER_UID="$(id -u "$KARAKOS_USER")"
     emit "$CURRENT_STEP" "running" "Starting the setup server." 95
+    # Linger starts the user's service manager in the background: wait for it.
+    systemctl start "user@${USER_UID}.service" 2>/dev/null || true
+    for _ in $(seq 1 "${KARAKOS_BUS_WAIT:-30}"); do
+        [ -S "/run/user/${USER_UID}/bus" ] && break
+        sleep 1
+    done
     run_as_user env \
         XDG_RUNTIME_DIR="/run/user/${USER_UID}" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${USER_UID}/bus" \
