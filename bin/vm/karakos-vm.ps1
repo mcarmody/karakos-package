@@ -790,6 +790,29 @@ id -u $user >/dev/null 2>&1 || { useradd --create-home --shell /bin/bash $user; 
 cat > /etc/wsl.conf <<'KARAKOS_EOF'
 $conf
 KARAKOS_EOF
+# All distributions share the kernel's table of program formats, and systemd empties
+# it at start and at every stop: Windows programs would no longer start from the
+# owner's other distributions. WSL mounts the table here before systemd runs, so this
+# machine lets go of it first; without the mount systemd has nothing to empty.
+units=/etc/systemd/system
+mkdir -p `$units/sysinit.target.wants
+cat > `$units/karakos-binfmt.service <<'KARAKOS_EOF'
+[Unit]
+Description=Leave the program formats that all WSL distributions share alone
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/umount -l /proc/sys/fs/binfmt_misc
+
+[Install]
+WantedBy=sysinit.target
+KARAKOS_EOF
+ln -sfn ../karakos-binfmt.service `$units/sysinit.target.wants/karakos-binfmt.service
+for unit in systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount; do
+    ln -sfn /dev/null `$units/`$unit
+done
 "@
     $res = Invoke-Guest -User "root" -Script $script
     if ($res.ExitCode -ne 0) {
