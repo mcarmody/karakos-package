@@ -7,5 +7,5 @@ import os
 import sys
 from pathlib import Path
 
-_HYGIENE = Path(__file__).resolve().parent / "graph-hygiene.py"
+_HYGIENE = Path(os.path.abspath(__file__)).parent / "graph-hygiene.py"
 os.execv(sys.executable, [sys.executable, str(_HYGIENE), "case-dedup", *sys.argv[1:]])

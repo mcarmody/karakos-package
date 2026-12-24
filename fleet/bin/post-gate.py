@@ -18,7 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 SUPPRESSED = 10
 
 
@@ -63,7 +63,7 @@ def selftest() -> int:
         env.pop("POST_ORIGIN", None)
 
         def run(body: str, *extra: str) -> int:
-            return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--site", "selftest.site",
+            return subprocess.run([sys.executable, str(Path(os.path.abspath(__file__))), "--site", "selftest.site",
                                    "--channel", "1", "--stdin", *extra], input=body, text=True, env=env,
                                   capture_output=True, timeout=60).returncode
 

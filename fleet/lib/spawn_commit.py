@@ -20,13 +20,13 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[0])
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[0])
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import hosts as _hosts  # noqa: E402
 import paths as _paths  # noqa: E402
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 PI_NODENAME = os.environ.get("SPAWN_COMMIT_PI_NODENAME", _hosts.hostname("pi"))
 PI_SSH_ALIAS = os.environ.get("SPAWN_COMMIT_PI_SSH_ALIAS", "pi")
 PI_WORKSPACE = _hosts.workspace("pi")

@@ -37,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import MutableMapping, Optional
 
-WORKSPACE = Path(__file__).resolve().parent.parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent.parent
 # Appended, not inserted: this module is imported by scripts whose own
 # bin/lib and lib/ modules must keep precedence over the workspace lib/.
 _LIB_DIR = str(WORKSPACE / "lib")

@@ -23,11 +23,12 @@ when `args.session_key` is set.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional
 
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE_ROOT = Path(os.path.abspath(__file__)).parent.parent
 
 
 def session_state_path(agent: str, session_key: str,

@@ -1,9 +1,10 @@
 """Effort on cost_ledger rows (effort-in-audit-logs, 2026-11-29)."""
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import cost_ledger  # noqa: E402
 import cost_telemetry  # noqa: E402
 

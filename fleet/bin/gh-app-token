@@ -71,8 +71,10 @@ def _api() -> str:
 def _kill_switch() -> bool:
     if os.environ.get("GH_AUTH_NO_APP") == "1":
         return True
-    ws = Path(__file__).resolve().parents[2]
-    return (ws / "config" / "gh-app-disabled").exists()
+    ws = Path(os.path.abspath(__file__)).parents[1]
+    # run through core/bin, the switch is in the workspace above; looking in both only disables more
+    roots = [ws, ws.parent] if ws.name == "core" else [ws]
+    return any((r / "config" / "gh-app-disabled").exists() for r in roots)
 
 
 def _b64url(data: bytes) -> str:

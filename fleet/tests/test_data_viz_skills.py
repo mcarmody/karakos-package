@@ -8,11 +8,12 @@ CLI/module tests went with them. skills/_viz_common was not removed and is still
 covered below.
 """
 
+import os
 import sys
 import unittest
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 
 # Ensure workspace root is importable so `from skills._viz_common...` works.
 sys.path.insert(0, str(WORKSPACE))

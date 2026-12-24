@@ -44,7 +44,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
@@ -181,7 +181,7 @@ def _live_unit(unit: str) -> str:
     `transport: stream`; the process a bounce claim is about is then karakos-host-<shard>. Any other unit, and
     any registry or import problem, resolves to itself."""
     try:
-        lib = str(Path(__file__).resolve().parent.parent / "lib")
+        lib = str(Path(os.path.abspath(__file__)).parent.parent / "lib")
         if lib not in sys.path:
             sys.path.insert(0, lib)
         import shard_transport

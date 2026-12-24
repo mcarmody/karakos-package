@@ -29,12 +29,13 @@ SUPPRESS_EMBEDS when `embeds` is non-empty.
 """
 import json
 import logging
+import os
 import re
 import sys
 import urllib.parse
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parent)
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parent)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402

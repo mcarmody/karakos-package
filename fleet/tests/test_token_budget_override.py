@@ -5,12 +5,13 @@ Run:  python3 -m pytest tests/test_token_budget_override.py
 """
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
 import token_budget_override as tbo  # noqa: E402

@@ -4,12 +4,13 @@ NIENNA habit `claimed-done-without-live-check`: an agent sets a row done while
 its own note says "not confirmed", "unmerged PR", "still deferred". The guard
 is mechanical so it does not depend on each agent reading the prose rules.
 """
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.path.abspath(__file__)).parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
 import taskboard  # noqa: E402

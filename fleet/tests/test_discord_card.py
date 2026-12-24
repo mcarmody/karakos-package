@@ -2,10 +2,11 @@
 
 Run: python3 -m pytest -q core/tests/test_discord_card.py
 """
+import os
 import sys
 from pathlib import Path
 
-CORE = Path(__file__).resolve().parents[1]
+CORE = Path(os.path.abspath(__file__)).parents[1]
 sys.path.insert(0, str(CORE / "lib"))
 
 import discord_card as dc  # noqa: E402

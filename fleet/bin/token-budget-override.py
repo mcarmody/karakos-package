@@ -9,10 +9,11 @@ lib/token_budget_override.py for the semantics. Prints one human line; exit 0 on
   token-budget-override.py show --agent amos-crab [--session KEY]
 """
 import argparse
+import os
 import pathlib
 import sys
 
-WORKSPACE = pathlib.Path(__file__).resolve().parent.parent
+WORKSPACE = pathlib.Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(WORKSPACE / "lib"))
 sys.path.insert(0, str(WORKSPACE / "bin" / "lib"))
 

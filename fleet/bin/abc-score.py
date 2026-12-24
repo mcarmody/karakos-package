@@ -19,16 +19,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 from collections import Counter
 
-_LIB_DIR = str(pathlib.Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(pathlib.Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(os.path.abspath(__file__)).parent
 WORKSPACE = HERE.parent
 DEFAULT_ABC_DIR = _paths.data() / "abc"
 

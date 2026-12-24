@@ -23,6 +23,7 @@ plain curl from the Pi would report perfectly good product URLs as dead.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -31,7 +32,8 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-WORKSPACE = Path(__file__).resolve().parents[3]
+# The root above skills/: follow directory links (.claude/skills), never the file's own link.
+WORKSPACE = Path(os.path.realpath(os.path.dirname(os.path.abspath(__file__)))).parents[2]
 RENDER = WORKSPACE / "bin" / "render-page.sh"
 
 # Verified live 2026-09-01. `pdp` is matched against hrefs on the rendered

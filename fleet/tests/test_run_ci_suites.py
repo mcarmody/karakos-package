@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "run-ci-suites.sh"
+SCRIPT = Path(os.path.abspath(__file__)).parents[1] / "bin" / "run-ci-suites.sh"
 
 PASSING = "def test_ok():\n    assert True\n"
 HOME_PROBE = (

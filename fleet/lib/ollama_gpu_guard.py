@@ -29,12 +29,13 @@ Usage (once wired into a caller — e.g. email-query-v2.py, for example):
         ...
 """
 import json
+import os
 import subprocess
 import urllib.request
 from pathlib import Path
 
 import sys as _sys
-_LIB = str(Path(__file__).resolve().parent)
+_LIB = str(Path(os.path.abspath(__file__)).parent)
 if _LIB not in _sys.path:  # package-style imports (from lib.x import ...) lack lib/ on sys.path
     _sys.path.insert(0, _LIB)
 import hosts as _hosts  # noqa: E402

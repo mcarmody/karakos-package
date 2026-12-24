@@ -65,7 +65,7 @@ import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
@@ -74,7 +74,7 @@ import paths as _paths  # noqa: E402
 # core/bin/, so the resolved parent is core/, which holds neither config/ nor the
 # snapshots (a drift report crashed in relative_to, 2026-12-19).
 WORKSPACE = _paths.home()
-_CODE_ROOT = Path(__file__).resolve().parent.parent
+_CODE_ROOT = Path(os.path.abspath(__file__)).parent.parent
 SNAPSHOT_PATH = _paths.config_file("crontab.known-good")
 
 sys.path.insert(0, str(_CODE_ROOT / "lib"))

@@ -14,12 +14,12 @@ import re
 import socket
 from pathlib import Path
 import sys
-_LIB_DIR = str(Path(__file__).resolve().parents[0])
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[0])
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-WORKSPACE = Path(__file__).resolve().parent.parent      # this file lives in <workspace>/lib
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent      # this file lives in <workspace>/lib
 ENV_FILE = _paths.config_file("cost-telemetry.conf")
 _BAD = re.compile(r"[^A-Za-z0-9._:/-]")
 

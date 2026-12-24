@@ -7,5 +7,5 @@ import os
 import sys
 from pathlib import Path
 
-_AUDIT = Path(__file__).resolve().parent / "shard-parity-audit.py"
+_AUDIT = Path(os.path.abspath(__file__)).parent / "shard-parity-audit.py"
 os.execv(sys.executable, [sys.executable, str(_AUDIT), "sweep", *sys.argv[1:]])

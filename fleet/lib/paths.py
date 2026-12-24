@@ -5,7 +5,9 @@ import os
 import sys
 from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+# abspath, not resolve(): an engine file is reached through a link in the household, and
+# following it would look for the household in the engine checkout.
+_REPO_ROOT = Path(os.path.abspath(__file__)).parent.parent
 
 
 def _env_path(name: str) -> Path | None:
@@ -14,7 +16,17 @@ def _env_path(name: str) -> Path | None:
 
 
 def core() -> Path:
-    return _env_path("KARAKOS_CORE") or _REPO_ROOT
+    """KARAKOS_CORE; else core/ of the checkout this file was reached through; else the parent of
+    lib/. From an exported tree (EXPORT.json) the checkout is KARAKOS_HOME or ~/.karakos/workspace."""
+    explicit = _env_path("KARAKOS_CORE")
+    if explicit:
+        return explicit
+    root = _REPO_ROOT
+    if (root / "EXPORT.json").exists():
+        root = _env_path("KARAKOS_HOME") or Path.home() / ".karakos" / "workspace"
+    if (root / "core" / "lib").is_dir() and (root / ".git").exists():
+        return root / "core"
+    return _REPO_ROOT
 
 
 def home() -> Path:

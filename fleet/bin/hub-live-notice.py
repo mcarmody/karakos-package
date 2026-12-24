@@ -33,7 +33,7 @@ MAX_TITLES = 4
 # A leading "word: " prefix (lowercase, hyphens allowed) is a codename, not prose.
 PREFIX_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*: ")
 DEFAULT_STATE = "~/.karakos/state/hub-deployed-sha"
-NOTIFY = Path(__file__).resolve().parent / "discord-notify.sh"
+NOTIFY = Path(os.path.abspath(__file__)).parent / "discord-notify.sh"
 NOTIFY_ENV = "HUB_LIVE_NOTICE_NOTIFY_CMD"  # test seam: a command to use instead of discord-notify.sh
 
 

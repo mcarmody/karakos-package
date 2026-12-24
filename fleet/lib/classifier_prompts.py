@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-_LIB_ROOT = Path(__file__).resolve().parent.parent
+_LIB_ROOT = Path(os.path.abspath(__file__)).parent.parent
 
 
 def classifiers_dir() -> Path:

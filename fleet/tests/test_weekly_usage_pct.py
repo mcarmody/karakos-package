@@ -2,12 +2,13 @@
 import importlib.util
 import io
 import json
+import os
 import urllib.error
 from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(os.path.abspath(__file__)).parent.parent
 _spec = importlib.util.spec_from_file_location("weekly_usage_pct", REPO / "bin" / "weekly-usage-pct.py")
 wup = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wup)

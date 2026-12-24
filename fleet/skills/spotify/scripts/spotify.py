@@ -30,10 +30,13 @@ from pathlib import Path
 # Configuration
 # ---------------------------------------------------------------------------
 
-# The script lives at <workspace>/core/skills/spotify/scripts/ since the move under core/
-# (PR #1462), so the workspace root is four levels up. parents[3] pointed at core/, where a
-# bare CLI or cron run found no .env and no tokens and reported "Not authenticated".
-WORKSPACE = os.environ.get("WORKSPACE", str(Path(__file__).resolve().parents[4]))
+# The script is reached at skills/, core/skills/ (PR #1462) or .claude/skills/ (a link to
+# core/skills). Follow directory links only, never the file's own link into the engine, then
+# step out of core/: a run rooted there finds no .env and no tokens.
+_ROOT = Path(os.path.realpath(os.path.dirname(os.path.abspath(__file__)))).parents[2]
+if _ROOT.name == "core" and (_ROOT.parent / ".git").exists():
+    _ROOT = _ROOT.parent
+WORKSPACE = os.environ.get("WORKSPACE", str(_ROOT))
 CONFIG_DIR = Path(WORKSPACE) / "skills" / "spotify" / "scripts"
 TOKENS_FILE = CONFIG_DIR / "tokens.json"
 REDIRECT_URI = "http://127.0.0.1:8888/callback"

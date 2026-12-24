@@ -17,7 +17,7 @@ import sys
 import tempfile
 from typing import Optional
 
-_LIB_DIR = str(pathlib.Path(__file__).resolve().parent)
+_LIB_DIR = str(pathlib.Path(os.path.abspath(__file__)).parent)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402

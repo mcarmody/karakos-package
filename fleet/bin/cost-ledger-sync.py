@@ -14,13 +14,14 @@ Usage: cost-ledger-sync.py [--hours 6] [--remote pi] [--dry-run]
 """
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent.parent / "lib"))
 import cost_ledger  # noqa: E402
 
 COLS = ("request_id", "ts", "host", "agent", "session_id", "model", "input_tokens",

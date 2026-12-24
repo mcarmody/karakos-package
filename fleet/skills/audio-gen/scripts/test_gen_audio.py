@@ -5,13 +5,14 @@ the tests never execv into ~/.venvs/audio-gen.
 """
 
 import importlib.util
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-_SPEC_PATH = Path(__file__).resolve().parent / "gen-audio.py"
+_SPEC_PATH = Path(os.path.abspath(__file__)).parent / "gen-audio.py"
 _spec = importlib.util.spec_from_file_location("gen_audio", _SPEC_PATH)
 gen_audio = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen_audio)

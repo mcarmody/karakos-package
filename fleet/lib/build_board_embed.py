@@ -12,11 +12,12 @@ the same numbers.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 SERVER_PATH = WORKSPACE / "services" / "mirrormere-build-queue" / "server.py"
 _SERVER_NAME = "mm_build_queue_server"
 

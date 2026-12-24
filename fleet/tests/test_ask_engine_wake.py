@@ -4,13 +4,14 @@ The real wake() runs; bin/poke.sh, the hive buzz and the hooks module are stubbe
 """
 import importlib.util
 import json
+import os
 import subprocess
 import urllib.error
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.path.abspath(__file__)).parent.parent
 POKE_RC = {"value": [0]}
 
 

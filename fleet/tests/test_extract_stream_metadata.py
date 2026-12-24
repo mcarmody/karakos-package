@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(os.path.abspath(__file__)).parent.parent
 SCRIPT = REPO / "bin" / "extract-stream-metadata.sh"
 
 STREAM_LINES = [

@@ -8,10 +8,11 @@ integration test of the real host.
 """
 
 import importlib.util
+import os
 import pathlib
 import sys
 
-REPO = pathlib.Path(__file__).resolve().parent.parent
+REPO = pathlib.Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(REPO / "bin"))
 sys.path.insert(0, str(REPO / "bin" / "lib"))
 

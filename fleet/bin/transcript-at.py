@@ -30,7 +30,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-WS = Path(__file__).resolve().parent.parent
+WS = Path(os.path.abspath(__file__)).parent.parent
 if WS.name == "core":  # the real file is core/bin/; the workspace is one level further up
     WS = WS.parent
 HOOK = WS / "projects" / "pty-supervisor" / "hooks" / "block_inline_secret.py"

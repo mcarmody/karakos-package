@@ -3,10 +3,11 @@
 
 Usage: agy-transcript-export.py --conversation ID --agent NAME [--cwd PATH] [--projects-dir DIR] [--dry-run]
 """
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 
 from agy_transcript_export import main  # noqa: E402
 

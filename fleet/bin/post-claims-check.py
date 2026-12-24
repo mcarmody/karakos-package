@@ -13,11 +13,12 @@ CLI: post-claims-check.py <draft>   exit 0 clean, 1 problems (one per line),
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import paths as _paths  # noqa: E402
 
 PR_RE = re.compile(r"(?<![\w&])#\d+\b")

@@ -19,14 +19,15 @@ Prints one Discord-ready line. Exit 0 ok, 1 refused.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(pathlib.Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import agy_models  # noqa: E402
 import paths as _paths  # noqa: E402
 
-WORKSPACE = pathlib.Path(__file__).resolve().parents[2]
+WORKSPACE = _paths.home()
 MODEL_MAP = _paths.config_file("agy-model-map.json")
 CLAUDE_OVERRIDES = _paths.data() / "agent-model-override.json"
 SHARDS = _paths.data() / "shards.json"

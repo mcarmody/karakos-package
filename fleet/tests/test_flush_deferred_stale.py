@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(os.path.abspath(__file__)).parent.parent
 FLUSH = REPO / "bin" / "flush-deferred-pokes.sh"
 
 STALE_BODY = """# Deferred poke
