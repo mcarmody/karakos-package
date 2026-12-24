@@ -97,7 +97,7 @@ def memory_tool(args, store, agent, *, include_private=False) -> dict:
     action = args.get("action", "recent")
     try:
         if action == "write":
-            return _write(args, store, agent)
+            return _write(args, store, agent, include_private)
         if action == "recall":
             return _recall(args, store, include_private)
         if action == "status":
@@ -121,7 +121,7 @@ def memory_tool(args, store, agent, *, include_private=False) -> dict:
         return {"error": NOT_INITIALISED}
 
 
-def _write(args, store, agent, label="write") -> dict:
+def _write(args, store, agent, include_private, label="write") -> dict:
     content = args.get("content")
     if content is not None and not isinstance(content, str):
         raise _Bad("'content' must be a string")
@@ -155,7 +155,10 @@ def _write(args, store, agent, label="write") -> dict:
     entity_id = None
     if subject:
         with store.read() as conn:
-            row = store._find_entity(conn, subject)
+            # a shared channel writes to the public entity of that name if one exists
+            row = store._find_entity(conn, subject, include_private=include_private)
+            if row is None and not include_private:
+                row = store._find_entity(conn, subject)
         entity_id = row["id"] if row else store.add_entity(subject, "topic")[0]
 
     # Insert without embedding, then embed with the tool's own budget so a
@@ -392,7 +395,7 @@ def _remember(args, store, agent, include_private) -> dict:
         raise _Bad("'content' must be a string")
     if not (args.get("content") or "").strip():
         raise _Bad("remember requires non-empty 'content'")
-    w = _write({**args, "kind": "fact"}, store, agent, label="remember")
+    w = _write({**args, "kind": "fact"}, store, agent, include_private, label="remember")
     if "error" in w:
         return w
     with store.read() as conn:

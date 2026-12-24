@@ -206,6 +206,14 @@ def test_a_public_entity_of_the_same_name_still_resolves(store):
     add(store, "a brass lantern hangs by the door", entity=public)
     got = recall(store, "brass", entity="Lantern")
     assert texts(got) == {"a brass lantern hangs by the door"}
+    # and a shared write lands on it, not on the older private one
+    w = mem(store, action="write", content="the lantern wick is new", subject="Lantern")
+    r = mem(store, action="remember", content="the lantern glass is clean", subject="Lantern")
+    edge = gr(store, action="add_edge", src="Lantern", dst="Door", relation="near")["id"]
+    assert w["entity_id"] == public
+    assert rows(store, "SELECT entity_id FROM observations WHERE id=?", r["id"]) == [
+        {"entity_id": public}]
+    assert rows(store, "SELECT src_id FROM edges WHERE id=?", edge) == [{"src_id": public}]
 
 
 def test_private_edges_and_private_endpoints(store):
@@ -532,13 +540,14 @@ def test_turn_is_visible_before_its_line_is_written(harness):
 def test_another_channels_row_is_not_steered_into_a_private_turn(harness):
     h = harness(agents=["a"], steering={"coalesce_ms": 0})
     h.script(rules=[{"match": "A-msg", "step": {
-        "text": "done", "tools": [{"name": "Bash", "input": {"command": "sleep"}, "ms": 600}]}}])
+        "text": "done", "tools": [{"name": "Bash", "input": {"command": "sleep"}, "ms": 1500}]}}])
 
     async def scenario():
         async with h:
             write_channels(h, private_channels=["111"])
             await h.send("a", "A-msg", channel_id="111")
-            await asyncio.sleep(0.2)
+            turns = h.module.STATE.active_turns
+            await h.wait_for(lambda: "a" in turns and turns["a"].phase == "streaming")
             await h.send("a", "B-msg", channel_id="222")
             await asyncio.sleep(0.1)
             assert (await audience(h))[1] == {"private": True}

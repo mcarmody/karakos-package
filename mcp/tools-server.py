@@ -72,9 +72,6 @@ ASK_DEFAULT_TIMEOUT_SEC = 300
 # Core Tools (ship by default)
 # =============================================================================
 
-PRIVATE_DESCRIPTION = ("Mark true for something a person told you in confidence, or when a "
-                       "person asks. Default false. Set back to false only when a person asks.")
-
 CORE_TOOLS = [
     {
         "name": "workspace",
@@ -225,7 +222,7 @@ CORE_TOOLS = [
                 },
                 "private": {
                     "type": "boolean",
-                    "description": PRIVATE_DESCRIPTION
+                    "description": "Mark true for something a person told you in confidence, or when a person asks. Default false. Set back to false only when a person asks."
                 },
                 "target": {
                     "type": "string",
@@ -314,7 +311,7 @@ CORE_TOOLS = [
                 },
                 "private": {
                     "type": "boolean",
-                    "description": PRIVATE_DESCRIPTION
+                    "description": "Mark true for something a person told you in confidence, or when a person asks. Default false. Set back to false only when a person asks."
                 }
             },
             "required": ["action"]

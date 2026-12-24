@@ -202,14 +202,17 @@ class GraphStore:
 
     def _resolve_or_create(self, conn, ref, create=True, include_private=True):
         """include_private=False: a private entity named by id, or by name where
-        nothing may be created, reads as missing. Creating by a private name
-        still resolves to it, since (name_norm, kind) is unique."""
+        nothing may be created, reads as missing, and a public entity of the same
+        name is preferred. Creating by a name only a private entity has still
+        resolves to it, since (name_norm, kind) is unique."""
         if isinstance(ref, int):
             row = self._find_entity(conn, ref, include_private=include_private)
             if row is None or row["archived_at"]:
                 raise KeyError(f"no entity with id {ref}")
             return row["id"]
-        row = self._find_entity(conn, ref, include_private=include_private or create)
+        row = self._find_entity(conn, ref, include_private=include_private)
+        if row is None and create and not include_private:
+            row = self._find_entity(conn, ref)
         if row is not None:
             return row["id"]
         if not create:
