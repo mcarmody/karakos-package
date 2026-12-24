@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# bin/gh — authenticated gh wrapper (Mnemosyne friction proposal P-2, 2026-09-01).
+#
+# Every ad-hoc `gh` call needed a hand-built `GH_TOKEN=...` prefix read from the
+# token file, retyped from
+# prose since bin/lib/gh-auth.sh only helps scripts that source it, not an
+# ad-hoc Bash tool call. This shadows the real `gh` on PATH (bin/ is now
+# ahead of it, per P-1) so every call gets the token automatically. Every gh
+# subcommand talks to GitHub — there is no local-only gh operation the way
+# there is for git — so full shadowing is the point, not a risk.
+#
+# Token is read fresh for this one call only, via gh_authed() (GH_TOKEN env,
+# not argv, not written to any file) — same posture as 2026-08-29's hardening,
+# this only removes the retyping. Since 2026-11-08 the token is a GitHub App
+# installation token (bin/gh-app-token) when the App is installed on the
+# target owner, else the PAT (other orgs, owner-less calls, any mint error).
+set -euo pipefail
+WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Refuse an empty pull request or issue body (NIENNA N-2026-12-03-180): a build piped
+# `gh pr view | python3 ... | gh pr edit --body-file -`, the python step failed, and the
+# empty stdin blanked a published PR body. Only `pr|issue create|edit|comment|review`
+# with a body flag is checked; `gh api -F` and `release -F` mean other things. Stdin is
+# buffered to a mktemp file and passed on unchanged when it has any non-space text.
+_gh_body_tmp=""
+_gh_body_refuse() {
+  echo "bin/gh: refusing \`gh $1 $2\`: the body ($3) is empty or whitespace. Nothing was sent." >&2
+  echo "bin/gh: an earlier step in the pipeline probably failed; fix it and rerun, or drop the body flag." >&2
+  exit 4
+}
+_gh_body_has_text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }
+if [ "$#" -ge 2 ] && { [ "$1" = pr ] || [ "$1" = issue ]; }; then
+  case "$2" in
+    create|edit|comment|review)
+      _gh_new=()
+      _gh_want=""
+      _gh_done=""
+      for _gh_a in "$@"; do
+        if [ -n "$_gh_done" ]; then _gh_new+=("$_gh_a"); continue; fi
+        _gh_kind="" _gh_val=""
+        if [ -n "$_gh_want" ]; then
+          _gh_kind="$_gh_want" _gh_val="$_gh_a" _gh_want=""
+        else
+          case "$_gh_a" in
+            --) _gh_done=1 ;;
+            --body-file|-F) _gh_want=file ;;
+            --body|-b) _gh_want=text ;;
+            --body-file=*) _gh_kind=file _gh_val="${_gh_a#--body-file=}" ;;
+            --body=*) _gh_kind=text _gh_val="${_gh_a#--body=}" ;;
+            -F?*) _gh_kind=file _gh_val="${_gh_a#-F}"; _gh_val="${_gh_val#=}" ;;
+            -b?*) _gh_kind=text _gh_val="${_gh_a#-b}"; _gh_val="${_gh_val#=}" ;;
+          esac
+        fi
+        if [ "$_gh_kind" = text ]; then
+          case "$_gh_val" in *[![:space:]]*) ;; *) _gh_body_refuse "$1" "$2" "--body" ;; esac
+        elif [ "$_gh_kind" = file ] && [ "$_gh_val" = - ]; then
+          if [ -z "$_gh_body_tmp" ]; then
+            _gh_body_tmp="$(mktemp)"
+            trap 'rm -f "$_gh_body_tmp"' EXIT
+            cat > "$_gh_body_tmp"
+          fi
+          _gh_body_has_text "$_gh_body_tmp" || _gh_body_refuse "$1" "$2" "stdin"
+          _gh_a="${_gh_a%-}$_gh_body_tmp"
+        elif [ "$_gh_kind" = file ] && [ -f "$_gh_val" ]; then
+          _gh_body_has_text "$_gh_val" || _gh_body_refuse "$1" "$2" "file $_gh_val"
+        fi
+        _gh_new+=("$_gh_a")
+      done
+      set -- ${_gh_new[@]+"${_gh_new[@]}"}
+      ;;
+  esac
+fi
+# shellcheck disable=SC1091
+source "$WS/bin/lib/gh-auth.sh"
+# Refuse a known repo under the wrong owner (config/gh-repo-owners.json). Exit 3 aborts the call.
+python3 -I "$WS/bin/lib/gh_owner_guard.py" -- "$@" || exit $?
+# Refuse an agent merging a pull request another agent owns (config/agent-owned-pr-prefixes.json).
+# Also refuse a merge while a pending ask (state/asks/) names the PR.
+# One extra lookup (url, title), only for a merge from an agent session. Fails open if it fails.
+if [ -n "${HIVE_IDENTITY:-}" ]; then
+  _sel=$(python3 -I "$WS/bin/lib/gh_owner_guard.py" --merge-selector -- "$@" 2>/dev/null) || _sel=""
+  if [ "${_sel%%$'\n'*}" = "pr-merge" ]; then
+    _view=()
+    while IFS= read -r _line; do _view+=("$_line"); done < <(printf '%s\n' "$_sel" | tail -n +2)
+    _info=$(gh_authed pr view ${_view[@]+"${_view[@]}"} --json url,title -q '.url + "\n" + .title' 2>/dev/null) || _info=""
+    _url=${_info%%$'\n'*}
+    _title=""
+    [ "$_info" != "$_url" ] && _title=${_info#*$'\n'}
+    GH_GUARD_PR_TITLE="$_title" python3 -I "$WS/bin/lib/gh_owner_guard.py" --merge-owner || exit $?
+    # Refuse a merge while a pending ask to a principal names this PR (NIENNA N-2026-11-10-104).
+    GH_GUARD_PR_URL="$_url" python3 -I "$WS/bin/lib/gh_owner_guard.py" --merge-pending-ask || exit $?
+  fi
+fi
+gh_authed "$@"

@@ -56,6 +56,23 @@ jobs:
       - name: Run unit tests
         run: pytest tests/ -v -m "not slow" --tb=short
 
+  # fleet/ is a snapshot with its own tests; they need no network and no settings.
+  fleet-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pytest -r requirements.txt
+
+      - name: Run the fleet tests
+        run: cd fleet && python3 -m pytest -q
+
   # The dashboard (dashboard/): unit tests and a production build, with the
   # lockfile as the only input. No secret, no network fetch beyond npm.
   dashboard:

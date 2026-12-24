@@ -330,6 +330,13 @@ the same check when the `PII_RULES_JSON` secret is set, plus gitleaks.
 
 ---
 
+## The fleet directory
+
+[`fleet/`](fleet/README.md) holds tools from a running household installation: a message queue, watchdogs,
+usage reports, skills and their tests. It is a snapshot to read and borrow from. An installation does not use it.
+
+---
+
 ## License
 
 MIT. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

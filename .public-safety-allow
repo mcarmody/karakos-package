@@ -6,3 +6,6 @@ dashboard/app/components/lamplight-ui.tsx:name
 # historical audit notes naming the maintainer and his public site
 docs/TEST_RESULTS.md:name
 docs/production-grade-plan.md:domain
+# a colour name here too
+fleet/lib/build_board_embed.py:name
+fleet/skills/design-task-and-ambient-flows/SKILL.md:name

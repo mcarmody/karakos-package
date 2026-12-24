@@ -1,0 +1,11 @@
+{
+  "state_dir": "data/asks",
+  "custom_id_prefix": "kask2",
+  "id_hex_len": 10,
+  "default_ui": "both",
+  "allowed_commands": [],
+  "kinds": {},
+  "passthrough_keys": [],
+  "text_answer_route": null,
+  "hooks": null
+}

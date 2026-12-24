@@ -1,0 +1,12 @@
+{"hosts": {
+  "pi":      {"ip": "192.0.2.2",  "ssh_alias": "pi", "hostname": "pi-host"},
+  "desktop": {"ip": "192.0.2.3", "ssh_alias": "desktop-wsl", "lan_ssh_port": 2223, "hostname": "desktop-host"},
+  "mac":     {"ip": "192.0.2.4"},
+  "deck":    {"ip": "192.0.2.5", "user": "deck", "hostname": "deck-host"},
+  "gateway": {"ip": "192.0.2.1"}
+ },
+ "lan": {"cidr": "192.0.2.0/24", "broadcast": "192.0.2.255"},
+ "devices": {
+  "kasa-pi-power": {"ip": "192.0.2.20"},
+  "kasa-workbench-light": {"ip": "192.0.2.21"}
+ }}
