@@ -19,7 +19,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings_schema as schema  # noqa: E402
-import setup_answers as sa  # noqa: E402
 
 _SAFE_UNQUOTED_RE = re.compile(r"^[A-Za-z0-9_./:@%+=,-]+$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -151,6 +150,8 @@ def main(argv=None) -> int:
     ap.add_argument("answers", help="Path to answers JSON file")
     ap.add_argument("--env", dest="env_file", default="config/.env", help="Target .env file")
     args = ap.parse_args(argv)
+    # Imported here: it needs PyYAML, and quote_env_value() must stay stdlib-only.
+    import setup_answers as sa
 
     answers, errors = sa.load(args.answers)
     if errors:
