@@ -1,8 +1,12 @@
 import configparser
 import re
+import subprocess
 from pathlib import Path
 
 import sys
+
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 import native_units  # noqa: E402
@@ -44,6 +48,7 @@ def test_render(tmp_path):
     assert f"WorkingDirectory={tmp_path}/dashboard" in units["karakos-dashboard.service"]
     assert "karakos-relay.service" in units["karakos.target"]
     assert "$${DASHBOARD_PORT:-3000}" in units["karakos-dashboard.service"]  # systemd escape
+    assert "$${DASHBOARD_BIND:+-H $$DASHBOARD_BIND}" in units["karakos-dashboard.service"]
     for text in units.values():
         assert not re.search(r"/workspace", text)
 
@@ -69,3 +74,22 @@ def test_cli_fails_without_claude(tmp_path, monkeypatch, capsys):
     assert native_units.main(["--home", str(tmp_path), "--out", str(tmp_path / "u")]) == 1
     assert "claude" in capsys.readouterr().err
     assert not (tmp_path / "u").exists()
+
+
+@pytest.mark.parametrize("bind, want", [
+    ("127.0.0.1", "next start -p 3111 -H 127.0.0.1"),
+    ("0.0.0.0", "next start -p 3111 -H 0.0.0.0"),
+    (None, "next start -p 3111"),
+])
+def test_dashboard_command_uses_the_bind_address(tmp_path, bind, want):
+    unit = native_units.render("/k", "/venv/bin/python", path="/usr/bin")["karakos-dashboard.service"]
+    line = next(l for l in unit.splitlines() if l.startswith("ExecStart="))
+    script = re.search(r"/bin/bash -c '(.*)'$", line).group(1).replace("$$", "$")
+    npx = tmp_path / "npx"
+    npx.write_text('#!/bin/sh\necho "$@"\n')
+    npx.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "DASHBOARD_PORT": "3111"}
+    if bind:
+        env["DASHBOARD_BIND"] = bind
+    out = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True)
+    assert out.stdout.strip() == want

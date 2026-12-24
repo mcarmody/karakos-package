@@ -8,6 +8,7 @@ definitions, broken prerequisite checks, and template errors.
 
 import os
 import re
+import socket
 import subprocess
 from pathlib import Path
 
@@ -198,3 +199,29 @@ def test_setup_checks_pyyaml_before_using_the_registry():
     """setup.sh imports lib/registry.py on the host (step 3.1), which needs PyYAML."""
     text = (Path(__file__).resolve().parents[1] / "setup.sh").read_text()
     assert text.index("import yaml") < text.index("registry.slugify_id")
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "::"])
+def test_port_in_use_sees_a_listener_lsof_cannot_name(tmp_path, address):
+    """lsof shows nothing for another user's program; taking the port still tells."""
+    text = SETUP_SCRIPT.read_text()
+    body = text[text.index("port_in_use() {"):text.index("# Prerequisites check\n")]
+    lsof = tmp_path / "lsof"
+    lsof.write_text("#!/bin/sh\nexit 1\n")
+    lsof.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    with socket.socket(family) as listener:
+        listener.bind((address, 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        run = ["bash", "-c", body + f"\nport_in_use {port}"]
+        assert subprocess.run(run, env=env).returncode == 0
+    assert subprocess.run(run, env=env).returncode != 0
+
+
+def test_setup_checks_the_chosen_ports():
+    text = SETUP_SCRIPT.read_text()
+    assert 'port_in_use "$dash_port"' in text and 'port_in_use "$agent_port"' in text
+    assert "get_state dashboard_port" in text and "get_state agent_server_port" in text
+    assert "\nDASHBOARD_BIND=127.0.0.1\n" in text
