@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
+
 ### Added
 
 - Memory: every observation, entity and edge has a `private` flag, off by default and set only by an agent or at a person's request. A private item is returned only in a turn from a channel listed in the new `private_channels` key of `config/channels.json`; everywhere else it is omitted. Recall, the `memory` and `graph` tools, the recall hook, spawn facts and handoff notes all apply it; `memory` gains a `set_private` action and the server `GET /agents/{name}/audience`. An existing graph gains the column on its first write, with no schema version bump. Guide: [Private memory](docs/AGENT_GUIDE.md#private-memory). Tier 1: `bin/agent-server.py`, `system/hooks/inject-recall.py`.
