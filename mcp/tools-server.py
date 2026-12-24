@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root, for lib.graph
 from _handshake import initialize_result  # noqa: E402
+import session_policy  # noqa: E402  (lib/, stdlib only)
 
 WORKSPACE = Path(workspace_root())
 SKILLS_DIR = WORKSPACE / "skills"
@@ -150,13 +152,14 @@ CORE_TOOLS = [
     },
     {
         "name": "memory",
-        "description": "Durable graph memory. Actions: write (store one fact, episode or pattern, optionally about a named subject), recall (ranked search over memory with one hop of linked entities; modes auto, keyword, recent), status (counts and embedding state), forget (soft-delete one observation by id; keeps an audit row), supersede (replace an observation by id with new text; the old one stops appearing in recall). Deprecated aliases, removed in 2.1: remember (use write), facts (use recall with kinds=[\"fact\"]), recent (use recall with mode=\"recent\").",
+        "description": "Durable graph memory. Actions: write (store one fact, episode or pattern, optionally about a named subject), recall (ranked search over memory with one hop of linked entities; modes auto, keyword, recent), status (counts and embedding state), forget (soft-delete one observation by id; keeps an audit row), supersede (replace an observation by id with new text; the old one stops appearing in recall), set_private (change the private flag of one observation, entity or edge by id). Private items are returned only while your turn is in a private channel. Deprecated aliases, removed in 2.1: remember (use write), facts (use recall with kinds=[\"fact\"]), recent (use recall with mode=\"recent\").",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["write", "recall", "status", "forget", "supersede", "remember", "facts", "recent"],
+                    "enum": ["write", "recall", "status", "forget", "supersede", "set_private",
+                             "remember", "facts", "recent"],
                     "description": "The action to perform"
                 },
                 "content": {
@@ -215,7 +218,16 @@ CORE_TOOLS = [
                 },
                 "id": {
                     "type": "integer",
-                    "description": "Observation id from recall (forget, supersede)"
+                    "description": "Observation id from recall (forget, supersede, set_private); an entity or edge id when set_private has that target"
+                },
+                "private": {
+                    "type": "boolean",
+                    "description": "Mark true for something a person told you in confidence, or when a person asks. Default false. Set back to false only when a person asks."
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["observation", "entity", "edge"],
+                    "description": "What id refers to (set_private; default observation)"
                 },
                 "text": {
                     "type": "string",
@@ -224,7 +236,7 @@ CORE_TOOLS = [
                 },
                 "reason": {
                     "type": "string",
-                    "description": "Why (forget; optional, kept in the audit row)"
+                    "description": "Why (forget, set_private; kept in the audit row; required to set private back to false)"
                 },
                 "mode": {
                     "type": "string",
@@ -296,6 +308,10 @@ CORE_TOOLS = [
                 "create_missing": {
                     "type": "boolean",
                     "description": "Create unknown src/dst names as 'thing' entities (add_edge; default true)"
+                },
+                "private": {
+                    "type": "boolean",
+                    "description": "Mark true for something a person told you in confidence, or when a person asks. Default false. Set back to false only when a person asks."
                 }
             },
             "required": ["action"]
@@ -838,6 +854,19 @@ def ask_user(args: dict, sleep=time.sleep, monotonic=time.monotonic) -> dict:
         sleep(ASK_POLL_INTERVAL_SEC)
 
 
+def turn_is_private() -> bool:
+    """Is the calling shard's current turn in a private channel? Any failure,
+    or no shard identity, means shared."""
+    if not KARAKOS_SHARD:
+        return False
+    try:
+        status, body = agent_server_request(
+            "GET", f"/agents/{urllib.parse.quote(KARAKOS_SHARD, safe='')}/audience", timeout=2)
+        return status == 200 and body.get("private") is True
+    except Exception:
+        return False
+
+
 def _hive_identity():
     return KARAKOS_SHARD or KARAKOS_AGENT
 
@@ -1071,7 +1100,10 @@ def handle_core_tool(tool_name: str, args: dict) -> dict:
             path = WORKSPACE / "data" / "handoff" / f"{shard}.md"
             if path.is_file():
                 age_hours = (time.time() - path.stat().st_mtime) / 3600
-                return {"status": "success", "summary": path.read_text(),
+                # The audience is the caller's turn, whichever shard's note it asks for.
+                summary = session_policy.pending_handoff(
+                    WORKSPACE, shard, include_private=turn_is_private())
+                return {"status": "success", "summary": summary,
                         "age_hours": round(age_hours, 1), "path": str(path)}
             return {"status": "not_found"}
 
@@ -1135,7 +1167,7 @@ def handle_core_tool(tool_name: str, args: dict) -> dict:
         if tool_name == "memory" and _fail_once_armed():
             return {"error": "stubbed failure (ITHILIEN)"}
         fn = graph_tools.memory_tool if tool_name == "memory" else graph_tools.graph_tool
-        return fn(args, store, KARAKOS_AGENT)
+        return fn(args, store, KARAKOS_AGENT, include_private=turn_is_private())
 
     elif tool_name == "discord":
         action = args.get("action", "channels")

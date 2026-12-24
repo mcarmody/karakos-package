@@ -5,7 +5,8 @@ import re
 import numpy as np
 
 from lib.graph import embed
-from lib.graph.store import norm
+from lib.graph.schema import has_private_columns
+from lib.graph.store import norm, observation_private_sql
 
 DEFAULT_WEIGHTS = {"vec": 0.50, "kw": 0.15, "name": 0.15, "imp": 0.20}
 FTS_LIMIT = 50
@@ -54,7 +55,9 @@ def _like(s: str) -> str:
     return "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def _filters(kinds, domain, entity_id, alias="o"):
+def _filters(kinds, domain, entity_id, alias="o", hide_private=False):
+    """The WHERE clause every recall path shares. `hide_private` needs a graph
+    that has the columns (see has_private_columns)."""
     sql = [f"{alias}.archived_at IS NULL", f"{alias}.superseded_by IS NULL"]
     args = []
     if kinds:
@@ -67,39 +70,57 @@ def _filters(kinds, domain, entity_id, alias="o"):
         sql.append(f"({alias}.entity_id = ? OR {alias}.id IN "
                    "(SELECT observation_id FROM observation_mentions WHERE entity_id = ?))")
         args += [entity_id, entity_id]
+    if hide_private:
+        sql.append(f"NOT {observation_private_sql(alias)}")
     return " AND ".join(sql), args
 
 
-def _row(r, signals, score):
-    return {"id": r["id"], "kind": r["kind"], "subkind": r["subkind"],
+def _private_ids(conn, ids) -> set:
+    """Which of these observation ids are effectively private."""
+    ids, found = list(ids), set()
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        found.update(r[0] for r in conn.execute(
+            f"SELECT o.id FROM observations o WHERE o.id IN ({','.join('?' * len(chunk))}) "
+            f"AND {observation_private_sql('o')}", chunk))
+    return found
+
+
+def _row(r, signals, score, private=False):
+    """`private` is the effective flag, not the row's own."""
+    return {"private": private, "id": r["id"], "kind": r["kind"], "subkind": r["subkind"],
             "content": r["content"], "entity_id": r["entity_id"],
             "importance": r["importance"], "domain": r["domain"], "agent": r["agent"],
             "created_at": r["created_at"], "score": round(score, 4),
             "signals": {k: (None if v is None else round(v, 4)) for k, v in signals.items()}}
 
 
-def _name_matches(conn, query):
+def _name_matches(conn, query, hide_private=False):
     """{entity_id: signal} from exact 1-4 word spans (1.0) and long-token contains (0.6)."""
+    own = " AND private = 0" if hide_private else ""
+    joined = " AND e.private = 0" if hide_private else ""
     words = norm(query).split()
     spans = {" ".join(words[i:i + n]) for n in range(1, 5) for i in range(len(words) - n + 1)}
     hits = {}
     for s in spans:
-        for r in conn.execute("SELECT id FROM entities WHERE name_norm=? AND archived_at IS NULL",
-                              (s,)):
+        for r in conn.execute("SELECT id FROM entities WHERE name_norm=? AND archived_at IS NULL"
+                              + own, (s,)):
             hits[r["id"]] = 1.0
         for r in conn.execute("SELECT a.entity_id id FROM entity_aliases a JOIN entities e "
-                              "ON e.id=a.entity_id WHERE a.alias_norm=? AND e.archived_at IS NULL",
-                              (s,)):
+                              "ON e.id=a.entity_id WHERE a.alias_norm=? AND e.archived_at IS NULL"
+                              + joined, (s,)):
             hits[r["id"]] = 1.0
     for t in {w for w in words if len(w) >= 4}:
         for r in conn.execute("SELECT id FROM entities WHERE name_norm LIKE ? ESCAPE '\\' "
-                              "AND archived_at IS NULL", (_like(t),)):
+                              "AND archived_at IS NULL" + own, (_like(t),)):
             hits.setdefault(r["id"], 0.6)
     return hits
 
 
 def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
-           mode="auto", weights=None) -> dict:
+           mode="auto", weights=None, include_private=False) -> dict:
+    """Without include_private, effectively private observations and private
+    entities are left out silently, as if they did not exist."""
     try:
         limit = max(1, min(int(limit), 100))
     except (TypeError, ValueError):
@@ -110,30 +131,37 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
     wts = parse_weights(weights, parse_weights(os.environ.get("KARAKOS_RECALL_WEIGHTS")))
 
     with store.read() as conn:
+        conn.execute("BEGIN")  # one snapshot for the column check and the queries
+        flagged = has_private_columns(conn)
+        hide = flagged and not include_private
+        mark = flagged and include_private
         entity_id = None
         if entity is not None:
-            erow = store._find_entity(conn, entity)
+            erow = store._find_entity(conn, entity, include_private=include_private)
             if erow is None:
                 return {"mode": "keyword", "reason": "unknown_entity", "results": [],
                         "entities": []}
             entity_id = erow["id"]
-        where, fargs = _filters(kinds, domain, entity_id)
+        where, fargs = _filters(kinds, domain, entity_id, hide_private=hide)
 
         if mode == "recent":
             rows = conn.execute(f"SELECT * FROM observations o WHERE {where} "
                                 "ORDER BY created_at DESC, id DESC LIMIT ?",
                                 (*fargs, limit)).fetchall()
+            priv = _private_ids(conn, [r["id"] for r in rows]) if mark else set()
             return {"mode": "recent",
-                    "results": [_row(r, {"imp": _imp01(r["importance"])}, 0.0) for r in rows],
+                    "results": [_row(r, {"imp": _imp01(r["importance"])}, 0.0, r["id"] in priv)
+                                for r in rows],
                     "entities": []}
 
         if not query:
             rows = conn.execute(f"SELECT * FROM observations o WHERE {where} "
                                 "ORDER BY importance DESC, id DESC LIMIT ?",
                                 (*fargs, limit)).fetchall()
+            priv = _private_ids(conn, [r["id"] for r in rows]) if mark else set()
             return {"mode": "keyword", "reason": "empty_query",
                     "results": [_row(r, {"imp": _imp01(r["importance"])},
-                                     _imp01(r["importance"])) for r in rows],
+                                     _imp01(r["importance"]), r["id"] in priv) for r in rows],
                     "entities": []}
 
         # --- decide vector availability (ask the DB before the model) ---
@@ -192,7 +220,7 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
                 cand.setdefault(r["id"], r)
 
         # --- entity names ---
-        ent_hits = _name_matches(conn, query)
+        ent_hits = _name_matches(conn, query, hide_private=hide)
         name_sig = {}
         for eid, sig in ent_hits.items():
             for r in conn.execute(
@@ -206,6 +234,7 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
             e = conn.execute("SELECT id, name, kind, summary FROM entities WHERE id=?",
                              (eid,)).fetchone()
             ents.append({**dict(e), "signal": sig})
+        priv = _private_ids(conn, cand) if mark else set()
 
     # --- score ---
     scored = []
@@ -223,7 +252,7 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
             imp = float(r["importance"])
         except (TypeError, ValueError):
             imp = 0.0
-        scored.append((score, imp, i, _row(r, sig, score)))
+        scored.append((score, imp, i, _row(r, sig, score, i in priv)))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
     out = {"mode": "hybrid" if qvec is not None else "keyword",
            "results": [t[3] for t in scored[:limit]], "entities": ents}
@@ -232,20 +261,26 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
     return out
 
 
-def top_facts(store, agent="", limit=50) -> list:
+def top_facts(store, agent="", limit=50, include_private=False) -> list:
     """Top-N live `fact` observations by importance (newest first on ties), for
     spawn-time injection. Shared facts (no agent) plus the agent's own. Never
     loads a model."""
     limit = max(1, min(int(limit), 200))
-    where, args = _filters(["fact"], None, None)
     agent_sql = "AND (o.agent IS NULL OR o.agent = '' OR o.agent = ?)" if agent else ""
     with store.read() as conn:
+        conn.execute("BEGIN")
+        flagged = has_private_columns(conn)
+        where, args = _filters(["fact"], None, None,
+                               hide_private=flagged and not include_private)
         rows = conn.execute(
-            f"SELECT o.content, o.domain, e.name AS subject FROM observations o "
+            f"SELECT o.id, o.content, o.domain, e.name AS subject FROM observations o "
             f"LEFT JOIN entities e ON e.id = o.entity_id WHERE {where} {agent_sql} "
             "ORDER BY o.importance DESC, o.id DESC LIMIT ?",
             (*args, *([agent] if agent else []), limit)).fetchall()
-    return [dict(r) for r in rows]
+        priv = (_private_ids(conn, [r["id"] for r in rows])
+                if flagged and include_private else set())
+    return [{"content": r["content"], "domain": r["domain"], "subject": r["subject"],
+             "private": r["id"] in priv} for r in rows]
 
 
 def legacy_blend(store, query, limit=10) -> dict:

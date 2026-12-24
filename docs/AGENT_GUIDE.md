@@ -146,6 +146,40 @@ PreToolUse hook `system/hooks/protected-paths-edit.py` runs on `Edit`, `Write`, 
 - Symlinks are resolved first, so a link to a protected file is protected. Paths outside the workspace are not.
 - Known gap: shell redirections (`echo x > bin/relay.py`) and interpreters that write files themselves (`python -c`, `perl -i`) are not detected. Commit-time protection still applies.
 
+## Private memory
+
+Every observation, entity and edge in the memory graph has a `private` flag. The
+default is false, and nothing is marked private automatically. Mark an item when
+a person told you something in confidence, or when a person asks. Set it back to
+false only when a person asks.
+
+- Set it on the way in: `private: true` on `memory` `write` or `remember`, and on
+  `graph` `add_entity` or `add_edge`. A later write of the same item can raise the
+  flag, never lower it.
+- Change it afterwards: `memory` `set_private` with `target` (`observation`, the
+  default, `entity` or `edge`), `id`, `private` and `reason`. Setting it back to
+  false needs a reason. Every change is written to `memory_audit`.
+- A private item is returned only while your turn is in a private channel. In any
+  other case it is left out without saying so, and naming its id fails the way a
+  missing id does. If the channel cannot be determined, it counts as shared.
+- An observation is also private when its entity, or any entity it mentions, is
+  private. An edge is also private when either endpoint is.
+- Private channels are the ids in `config/channels.json`, top-level key
+  `"private_channels": ["<channel id>"]`. See
+  [DISCORD_SETUP.md](DISCORD_SETUP.md#private-channels).
+- Heartbeats, pokes on no channel, hive calls, self-started turns and the facts
+  loaded at spawn never include private items.
+- A handoff note has a final `## Private` section. It is dropped from the note
+  unless every channel in the shard's `channels` list is private.
+
+The filter controls what enters a session. One session that serves both a private and a shared channel can still repeat a private fact it already read. Give shared channels their own shard if that matters.
+
+It is a filter on the memory tools and the recall hook, not access control: an
+agent that can read files can open the graph database itself. The dashboard is
+owner-only and shows everything, and `memory` `status` counts every row.
+Episodes the nightly consolidation builds from messages, private channels
+included, start with the flag off like everything else.
+
 ## Self-improve
 
 **Local customisations stay local.** Persona, journals, skills for this household,

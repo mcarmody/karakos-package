@@ -97,12 +97,28 @@ def build_handoff_prompt(path) -> str:
         "Keep it to about 600 words of plain markdown, with these five "
         "sections, writing \"none\" under any that is empty:\n"
         f"{sections}\n"
+        "Put anything private (told in confidence, or marked private in "
+        "memory) only under a final heading, on its own line, exactly "
+        "`## Private`, after everything else; write \"none\" there if nothing "
+        "is.\n"
         "When the file is written, end the turn with exactly PASS.")
 
 
 def format_handoff_block(text) -> str:
     return ("--- handoff note from your previous session (written by you just "
             "before the reset) ---\n" + text)
+
+
+_PRIVATE_HEADING = re.compile(r"^##\s+Private\s*$", re.I)
+
+
+def strip_private(text) -> str:
+    """`text` up to the first `## Private` heading line; the rest is dropped."""
+    lines = str(text or "").split("\n")
+    for i, line in enumerate(lines):
+        if _PRIVATE_HEADING.match(line):
+            return "\n".join(lines[:i]).strip()
+    return str(text or "")
 
 
 def is_internal_batch(rows) -> bool:
@@ -156,14 +172,15 @@ def _rotate(path: Path, shard: str, now) -> bool:
     return True
 
 
-def consume_handoff(workspace, shard, session_cleared_at, now) -> str:
+def consume_handoff(workspace, shard, session_cleared_at, now, include_private=False) -> str:
     """The note for a fresh session, or "". Rotates the file it reads. Never
     raises. A file newer than the session's last clear belongs to a session
     that has not been reset yet and is left alone (a reload, or a crash before
     the reset, must not consume a note meant for the next fresh session).
     Comparison is at whole-second resolution because last_compacted has no
     sub-second part: a note written in the same second as the clear counts as
-    written before it."""
+    written before it. The `## Private` section is dropped unless
+    include_private."""
     try:
         path = handoff_path(workspace, shard)
         if not path.is_file():
@@ -178,6 +195,8 @@ def consume_handoff(workspace, shard, session_cleared_at, now) -> str:
             _rotate(path, shard, now)
             return ""
         text = path.read_text(errors="replace").strip()
+        if not include_private:
+            text = strip_private(text)  # before truncating, which could cut the heading
         if len(text) > HANDOFF_INJECT_MAX_CHARS:
             text = text[:HANDOFF_INJECT_MAX_CHARS] + "\n...[truncated]"
         if not _rotate(path, shard, now):
@@ -188,11 +207,14 @@ def consume_handoff(workspace, shard, session_cleared_at, now) -> str:
         return ""
 
 
-def pending_handoff(workspace, shard) -> str:
+def pending_handoff(workspace, shard, include_private=False) -> str:
     """The note on disk, unconsumed (for the `session` tool's load_last)."""
     try:
         path = handoff_path(workspace, shard)
-        return path.read_text(errors="replace").strip() if path.is_file() else ""
+        if not path.is_file():
+            return ""
+        text = path.read_text(errors="replace").strip()
+        return text if include_private else strip_private(text)
     except OSError:
         return ""
 

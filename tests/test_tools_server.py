@@ -117,8 +117,8 @@ def _core(tools_server, name):
 
 def test_core_tools_list_memory_and_graph_with_new_enums(tools_server):
     mem = _core(tools_server, "memory")["inputSchema"]["properties"]["action"]["enum"]
-    assert mem == ["write", "recall", "status", "forget", "supersede", "remember", "facts",
-                   "recent"]
+    assert mem == ["write", "recall", "status", "forget", "supersede", "set_private",
+                   "remember", "facts", "recent"]
     assert _core(tools_server, "graph")["inputSchema"]["properties"]["action"]["enum"] == \
         ["add_entity", "add_edge", "delete_entity", "delete_edge", "merge_entities"]
 

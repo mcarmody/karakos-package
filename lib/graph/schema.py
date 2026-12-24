@@ -21,6 +21,10 @@ AUDIT_DDL = """CREATE TABLE IF NOT EXISTS memory_audit (
   detail TEXT
 )"""
 
+# Tables carrying the `private` flag. Added by ALTER TABLE on an existing graph,
+# with no SCHEMA_VERSION bump: older code must still open the file.
+PRIVATE_TABLES = ("observations", "entities", "edges")
+
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS entities (
@@ -32,6 +36,7 @@ CREATE TABLE IF NOT EXISTS entities (
   importance REAL DEFAULT 5.0,
   created_at TEXT, updated_at TEXT, last_seen_at TEXT, archived_at TEXT,
   embedding BLOB, embed_model TEXT,
+  private INTEGER NOT NULL DEFAULT 0,
   UNIQUE(name_norm, kind)
 );
 CREATE TABLE IF NOT EXISTS entity_aliases (
@@ -46,6 +51,7 @@ CREATE TABLE IF NOT EXISTS edges (
   relation TEXT NOT NULL,
   weight REAL DEFAULT 1.0,
   created_at TEXT, updated_at TEXT,
+  private INTEGER NOT NULL DEFAULT 0,
   UNIQUE(src_id, dst_id, relation),
   CHECK(src_id != dst_id)
 );
@@ -66,7 +72,8 @@ CREATE TABLE IF NOT EXISTS observations (
   created_at TEXT, inserted_at TEXT, updated_at TEXT, consolidated_at TEXT,
   superseded_by INTEGER REFERENCES observations(id),
   archived_at TEXT,
-  embedding BLOB, embed_model TEXT
+  embedding BLOB, embed_model TEXT,
+  private INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS observation_mentions (
   observation_id INTEGER REFERENCES observations(id) ON DELETE CASCADE,
@@ -114,6 +121,27 @@ _TABLES = ("meta", "entities", "entity_aliases", "edges", "observations",
            "observation_mentions", "observations_fts", "entities_fts")
 
 
+def _lacking_private(conn) -> list:
+    return [t for t in PRIVATE_TABLES
+            if "private" not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
+
+
+def ensure_private_columns(conn) -> None:
+    """Add `private` where it is missing. Existing rows read 0. Idempotent."""
+    for table in _lacking_private(conn):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():  # another writer got there first
+                raise
+
+
+def has_private_columns(conn) -> bool:
+    """False on a graph nothing has written to since the flag existed. Nothing
+    in such a graph can be private."""
+    return not _lacking_private(conn)
+
+
 def ensure_schema(conn) -> None:
     """Create everything if absent. Idempotent. Refuses a newer schema."""
     conn.execute("PRAGMA journal_mode=WAL")
@@ -128,6 +156,7 @@ def ensure_schema(conn) -> None:
             f"graph schema {row[0]} is newer than this code ({SCHEMA_VERSION})")
     conn.executescript(DDL)
     conn.execute(AUDIT_DDL)
+    ensure_private_columns(conn)
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('graph_schema', ?)",
                  (str(SCHEMA_VERSION),))
     conn.commit()
