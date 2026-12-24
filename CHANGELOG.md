@@ -18,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Connectors for mail, calendar, Home Assistant, alerts, Discord and GitHub (`lib/connectors/`), with four agent skills (`mail`, `calendar`, `home-assistant`, `notify`). Mail writing, calendar changes and home control are off until switched on. Guide: [Connectors](docs/CONNECTORS.md).
 - Guest bootstrap for Ubuntu 24.04 VMs (`bin/vm/guest-bootstrap.sh`, `bin/vm/guest-status.sh`, `vm/karakos-setup.service`) with idempotent step skips, `--progress-json`, signed NodeSource Node 22 apt install, three download retries, and sha256 stamps reused by `bin/native-install.sh`.
 
 - Memory: every observation, entity and edge has a `private` flag, off by default and set only by an agent or at a person's request. A private item is returned only in a turn from a channel listed in the new `private_channels` key of `config/channels.json`; everywhere else it is omitted. Recall, the `memory` and `graph` tools, the recall hook, spawn facts and handoff notes all apply it; `memory` gains a `set_private` action and the server `GET /agents/{name}/audience`. An existing graph gains the column on its first write, with no schema version bump. Guide: [Private memory](docs/AGENT_GUIDE.md#private-memory). Tier 1: `bin/agent-server.py`, `system/hooks/inject-recall.py`.
