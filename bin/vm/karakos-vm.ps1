@@ -790,6 +790,11 @@ id -u $user >/dev/null 2>&1 || { useradd --create-home --shell /bin/bash $user; 
 cat > /etc/wsl.conf <<'KARAKOS_EOF'
 $conf
 KARAKOS_EOF
+# All distributions share the kernel's table of program formats, and this service
+# empties it when it starts and stops: Windows programs would no longer start from
+# the owner's other distributions. Nothing in this machine needs it.
+mkdir -p /etc/systemd/system
+ln -sfn /dev/null /etc/systemd/system/systemd-binfmt.service
 "@
     $res = Invoke-Guest -User "root" -Script $script
     if ($res.ExitCode -ne 0) {

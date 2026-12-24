@@ -296,6 +296,16 @@ def test_progress_json_is_the_only_stdout(tmp_path):
     assert {"step": "node", "status": "done", "text": "Installed Node.js 22.", "percent": 67} in events
 
 
+def test_the_machine_leaves_the_shared_program_formats_alone():
+    """systemd-binfmt in one distribution empties the table of all of them; the
+    mask must be there before the machine first starts with systemd."""
+    text = VM_PS1.read_text(encoding="utf-8-sig")
+    mask = text.index("ln -sfn /dev/null /etc/systemd/system/systemd-binfmt.service")
+    start = text.index("function Write-GuestWslConf")
+    assert start < text.index("cat > /etc/wsl.conf", start) < mask
+    assert mask < text.index('@("--terminate", $script:VmName)', start)
+
+
 def test_install_script_starts_the_control_script_in_its_own_process():
     text = INSTALL_PS1.read_text(encoding="ascii")
     # Windows refuses script files by default, and `exit` under `irm | iex` closes the window.
