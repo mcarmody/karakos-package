@@ -53,6 +53,37 @@ and a secret can be read from an environment variable instead of stored in the f
 It still needs the Discord bot from above and a Claude login (or a
 `claude_oauth_token`). Agents installing for you: [AGENT_GUIDE.md](AGENT_GUIDE.md).
 
+## Terminal setup wizard
+
+For native installs or when you prefer the terminal over a browser, run:
+
+```bash
+python3 bin/setup-cli.py
+```
+
+It asks the same sections, fields, help text and connector checks as the browser
+wizard (from `lib/settings_schema.py`, `lib/setup_answers.py` and `lib/connectors/`),
+using only the Python standard library. Required sections come first, followed by
+a menu of optional sections (mail, calendar, Home Assistant, alerts, GitHub, memory,
+and network) you can configure in any order.
+
+- Secrets are read without echo and shown only as `set` on the review screen.
+- Press `Enter` to keep the current value or default, `?` for help, `b` to go back,
+  and `s` to skip an optional section.
+- Progress is saved to `~/.config/karakos-setup/answers.json` (mode `0600`). Pressing
+  Ctrl-C keeps your progress so the next run can resume.
+- Output fits 80 columns and disables colour when `NO_COLOR` is set or stdout is not
+  a terminal.
+
+To write the answers file and stop without installing:
+
+```bash
+python3 bin/setup-cli.py --answers-only answers.json
+```
+
+Without `--answers-only`, the wizard runs `./setup.sh --native --answers <file>` and
+deletes the temporary answers file when finished.
+
 ## What the wizard asks
 
 Eight steps, plus one prompt inside the third:
