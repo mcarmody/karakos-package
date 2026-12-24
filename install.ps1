@@ -87,7 +87,8 @@ if (-not $Docker) {
 
     $useCli = [bool]$Cli
     $useGui = [bool]$Gui
-    if (-not $useCli -and -not $useGui) {
+    # An answers file without -Cli or -Gui installs without questions.
+    if (-not $useCli -and -not $useGui -and -not $Answers) {
         if ($ProgressJson) {
             $useGui = $true
         } else {

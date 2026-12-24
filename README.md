@@ -87,21 +87,28 @@ Full technical reference: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Install
 
-**macOS** (13+, Apple Silicon or Intel): runs in a private Lima VM (no Docker needed).
+**macOS** (13+, Apple silicon or Intel) runs Karakos in its own small Linux machine. Docker is not needed.
 
-| App (`Karakos.app`) | Terminal (one line) |
-|---|---|
-| Download `Karakos.zip` from the latest [release](https://github.com/mcarmody/karakos-package/releases) (or the `karakos-macos-app` artifact). First open:<br>1. Open Karakos. macOS says it cannot check the app. Choose Done.<br>2. Open System Settings, then Privacy & Security. Scroll down to the line about Karakos and choose Open Anyway.<br>3. Choose Open, and confirm with your password or Touch ID.<br>_macOS asks this once, because Karakos is not registered with Apple._ | `curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh \| bash` |
+- **App:** download `Karakos.zip` from the latest [release](https://github.com/mcarmody/karakos-package/releases) and unpack it. macOS asks the next steps once, because Karakos is not registered with Apple.
+  1. Open Karakos. macOS says it cannot check the app. Choose Done.
+  2. Open System Settings, then Privacy & Security. Scroll down to the line about Karakos and choose Open Anyway.
+  3. Choose Open, and confirm with your password or Touch ID.
+- **Terminal:** the command below. Add `--cli` to answer the questions in the terminal instead of the browser, or `--docker` to use Docker Desktop.
 
-Pass `--docker` to `install.sh` on macOS to use Docker Desktop instead, or `--cli` for the terminal wizard.
+```bash
+curl -fsSL https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.sh | bash
+```
 
-**Windows** (10 build 19041+ / 11): runs in a private WSL2 Ubuntu 24.04 distribution (no Docker needed).
+**Windows** (10 build 19041 or later, or 11) runs Karakos in its own WSL2 distribution. Docker is not needed.
 
-| App (`KarakosSetup.exe`) | Terminal (one line, PowerShell) |
-|---|---|
-| Download `KarakosSetup.exe` from the latest [release](https://github.com/mcarmody/karakos-package/releases) (or the `windows-setup-exe` artifact). First open:<br>1. Open KarakosSetup.exe. A blue window says "Windows protected your PC".<br>2. Choose More info, then Run anyway.<br>_Windows asks this because it has not seen this file often. Download it only from the Karakos page._ | `irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 \| iex` |
+- **App:** download `KarakosSetup.exe` from the latest [release](https://github.com/mcarmody/karakos-package/releases). Windows asks the next steps because it has not seen this file often. Download it only from the Karakos page.
+  1. Open KarakosSetup.exe. A blue window says "Windows protected your PC".
+  2. Choose More info, then Run anyway.
+- **Terminal:** the command below, in a normal PowerShell window. Windows asks for permission only if WSL is not installed yet. `-Cli` asks the questions in the terminal, and `-Docker` uses Docker Desktop.
 
-Pass `-Docker` to `install.ps1` on Windows to use Docker Desktop instead, or `-Cli` for the terminal wizard.
+```powershell
+irm https://raw.githubusercontent.com/mcarmody/karakos-package/main/install.ps1 | iex
+```
 
 **Linux** (Docker)
 
@@ -121,8 +128,8 @@ password the wizard printed (or run the `password` verb in
 [docs/VM.md](docs/VM.md#seeing-the-dashboard-password-again)).
 
 The dashboard listens on `127.0.0.1` only and serves plain HTTP. To reach it from another device, set
-`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart (or pass `--lan` / `-Lan` during VM setup),
-and put an HTTPS proxy in front of it (set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are
+`DASHBOARD_BIND=0.0.0.0` in `config/.env` and restart (on macOS and Windows see
+[Ports and network access](docs/VM.md#ports-and-network-access)), and put an HTTPS proxy in front of it (set `KARAKOS_COOKIE_SECURE=1` when you do). Failed logins are
 throttled: five wrong passwords from one address lock that address out for up to 15 minutes.
 
 Prefer to drive it yourself, or already have the repo?

@@ -111,6 +111,11 @@ Maintainers only. Releases go from `develop` to `main` and nowhere else.
    the multi-arch image and pushes it to `ghcr.io/mcarmody/karakos` as `vX.Y`,
    `vX` and `latest` (there are no patch-level image tags). A tag whose gate fails publishes nothing. Check the run before
    announcing the release.
+6. **Publish the installer apps.** The run keeps both apps as artifacts, because the
+   workflow has no write access. Download them and attach all four files to the
+   GitHub release: `gh run download <run-id> -D apps`, then
+   `gh release create vX.Y.Z --verify-tag --notes-file <file> apps/*/*`. The README and
+   `index.html` send people to this page for the apps.
 
 ## Reporting bugs / requesting features
 

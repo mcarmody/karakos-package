@@ -15,7 +15,7 @@ Both platforms use the same names:
 |---|---|
 | Machine / distro name | `karakos` |
 | Guest user | `karakos` |
-| Checkout inside guest | `/home/karakos/karakos` |
+| Checkout inside guest | `~karakos/karakos` |
 | Guest bootstrap script | `bin/vm/guest-bootstrap.sh` |
 | Control scripts | `bin/vm/karakos-vm.sh` (macOS), `bin/vm/karakos-vm.ps1` (Windows) |
 
@@ -84,7 +84,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Karakos\bin\karakos-
 | `--branch REF` | `-Branch REF` / `--branch REF` | Git branch or tag to install (default `main`) |
 | `--cli` | `-Cli` / `--cli` | Run the terminal setup wizard (`bin/setup-cli.py`) after create |
 | `--gui` | `-Gui` / `--gui` | Open the browser setup wizard after create |
-| `--answers FILE` | `-Answers FILE` / `--answers FILE` | Copy an answers JSON file into the guest (`~/.config/karakos-setup/answers.json`, mode `0600`) |
+| `--answers FILE` | `-Answers FILE` / `--answers FILE` | Install from an answers JSON file without questions. With `--cli` or `--gui`, setup only starts from those answers |
 | `--progress-json` | `-ProgressJson` / `--progress-json` | Emit one JSON line per step (`step`, `status`, `text`, `percent`) |
 
 On macOS, `create` applies memory, disk, and CPU size only when creating a new
@@ -118,7 +118,7 @@ verbs:
 | `status` | `--json` | Prints state (`absent`, `stopped`, `starting`, `running`), `setup_done`, `dashboard_url`, `version`, defaults, and host specs. Windows JSON also includes `wslconfig_note` and `wsl_installed` |
 | `open` | none | Opens the dashboard URL (or setup URL if setup is not done) in your default browser; Windows starts the distro first if stopped |
 | `url` | none | Prints the dashboard URL once available |
-| `password` | none | Prints `DASHBOARD_PASSWORD` from `/home/karakos/karakos/config/.env` (terminal only; refuses when stdout is redirected) |
+| `password` | none | Prints `DASHBOARD_PASSWORD` from `~/karakos/config/.env` (terminal only; refuses when stdout is redirected) |
 | `setup-url` | none | Asks the guest setup server for a fresh single-use setup URL via `bin/vm/guest-setup-url.sh` |
 | `logs` | none | Follows `journalctl --user -u 'karakos-*' -f` in a terminal, or prints the last 100 lines when output is redirected |
 | `upgrade` | `--branch REF` / `-Branch REF` (Windows also accepts a positional ref), `--progress-json` | Runs `bin/native-upgrade.sh` inside the guest with `KARAKOS_REF` |
@@ -153,6 +153,13 @@ How `--lan` / `-Lan` works:
 - **Windows:** proposes adding `networkingMode=mirrored` under `[wsl2]` in
   `%USERPROFILE%\.wslconfig`. Because that file is global, it applies to every
   WSL distribution on the PC.
+
+Opening the dashboard to other devices takes two settings. `--lan` / `-Lan`
+opens the computer's side. On Windows the dashboard inside the machine must also
+listen on the network: **Open the dashboard from other devices** in setup
+(`dashboard_lan`) writes `DASHBOARD_BIND`. With `-Lan`, setup starts with it
+switched on; an answers file must set it itself. On macOS `--lan` is enough, and
+the setup choice alone does nothing.
 
 The dashboard serves plain HTTP and is protected by its password.
 
@@ -198,6 +205,10 @@ This deletes the `karakos` VM or WSL distribution, its settings, its memory,
 and its conversations. On Windows, WSL itself is left installed. Your Discord
 bot still exists in the Discord developer portal if you want to delete it
 there.
+
+On macOS, Lima keeps the Ubuntu image that it downloaded in
+`~/Library/Caches/lima` (about 2.5 GB). Uninstall leaves it, because other Lima
+machines share that folder. If you use Lima for nothing else, delete the folder.
 
 ## Seeing the dashboard password again
 
