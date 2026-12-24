@@ -302,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startVMInBackground(then done: @escaping () -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = ScriptRunner.runSync(arguments: ["start"], timeout: 180)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -321,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openSetupURL() {
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = ScriptRunner.runSync(arguments: ["setup-url"], timeout: 30)
             let urlStr = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = KarakosLogic.safeWebURL(from: urlStr)
