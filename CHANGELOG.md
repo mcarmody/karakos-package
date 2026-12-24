@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- macOS native installer app (`desktop/macos/`): universal Swift/AppKit `Karakos.app` (macOS 13+) bundling `karakos-vm.sh` and the Lima template, menu bar status item, Core logic unit tests (`build.sh --test`), offscreen state renderer (`--state <name> --render <file.png>`), CI `macos-app` job, and release workflow build/upload.
 - Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
 
 ### Added

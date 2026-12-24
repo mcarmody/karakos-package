@@ -1,0 +1,223 @@
+import Foundation
+
+var passed = 0
+var failed = 0
+
+func check(_ condition: Bool, _ name: String, file: StaticString = #file, line: UInt = #line) {
+    if condition {
+        passed += 1
+    } else {
+        failed += 1
+        fputs("FAIL: \(name) (\(file):\(line))\n", stderr)
+    }
+}
+
+func checkEqual<T: Equatable>(_ actual: T, _ expected: T, _ name: String, file: StaticString = #file, line: UInt = #line) {
+    if actual == expected {
+        passed += 1
+    } else {
+        failed += 1
+        fputs("FAIL: \(name) — expected \(expected), got \(actual) (\(file):\(line))\n", stderr)
+    }
+}
+
+// 1. parseProgressLine
+do {
+    let e1 = KarakosLogic.parseProgressLine(#"{"step":"vm","status":"running","text":"Creating machine","percent":30}"#)
+    checkEqual(e1, ProgressEvent(step: "vm", status: .running, text: "Creating machine", percent: 30), "parse progress with percent")
+
+    let e2 = KarakosLogic.parseProgressLine(#"{"step":"bootstrap","status":"running","text":"Installing parts","percent":null}"#)
+    checkEqual(e2, ProgressEvent(step: "bootstrap", status: .running, text: "Installing parts", percent: nil), "parse progress with null percent")
+
+    let e3 = KarakosLogic.parseProgressLine("not json at all")
+    check(e3 == nil, "non-json returns nil")
+
+    let e4 = KarakosLogic.parseProgressLine(#"{"step":"vm","status":"bogus","text":"bad","percent":1}"#)
+    check(e4 == nil, "unknown status returns nil")
+
+    let e5 = KarakosLogic.parseProgressLine(#"  {"step":"done","status":"done","text":"Finished","percent":100}  "#)
+    checkEqual(e5?.status, .done, "parse progress trims whitespace")
+}
+
+// 2. parseStatusJSON
+do {
+    let raw = #"{"state":"running","setup_done":true,"dashboard_url":"http://127.0.0.1:3000","version":"1.2.3","defaults":{"memory":4,"disk":30,"cpus":2},"host":{"memory":16,"disk_free":212,"cpus":8}}"#
+    let status = KarakosLogic.parseStatusJSON(raw)
+    check(status != nil, "parse valid status json")
+    checkEqual(status?.state, "running", "status state")
+    checkEqual(status?.setupDone, true, "status setup_done")
+    checkEqual(status?.dashboardURL, "http://127.0.0.1:3000", "status dashboard_url")
+    checkEqual(status?.defaults.memory, 4, "status defaults memory")
+    checkEqual(status?.host.diskFree, 212, "status host disk_free")
+    check(KarakosLogic.parseStatusJSON("{bad") == nil, "bad status json returns nil")
+}
+
+// 3. launchAction (script-to-state table)
+do {
+    let absent = VMStatus.example
+    checkEqual(KarakosLogic.launchAction(from: absent), .showWindow(.size, needsStart: false), "absent -> size")
+
+    let runningNoSetup = VMStatus(
+        state: "running", setupDone: false, dashboardURL: "", version: "",
+        defaults: VMResources(memory: 4, disk: 30, cpus: 2),
+        host: VMHost(memory: 16, diskFree: 212, cpus: 8)
+    )
+    checkEqual(KarakosLogic.launchAction(from: runningNoSetup), .showWindow(.browser, needsStart: false), "running setup=false -> browser")
+
+    let stoppedNoSetup = VMStatus(
+        state: "stopped", setupDone: false, dashboardURL: "", version: "",
+        defaults: VMResources(memory: 4, disk: 30, cpus: 2),
+        host: VMHost(memory: 16, diskFree: 212, cpus: 8)
+    )
+    checkEqual(KarakosLogic.launchAction(from: stoppedNoSetup), .showWindow(.browser, needsStart: true), "stopped setup=false -> browser + start")
+
+    let runningDone = VMStatus(
+        state: "running", setupDone: true, dashboardURL: "http://127.0.0.1:3000", version: "1.0.0",
+        defaults: VMResources(memory: 4, disk: 30, cpus: 2),
+        host: VMHost(memory: 16, diskFree: 212, cpus: 8)
+    )
+    checkEqual(KarakosLogic.launchAction(from: runningDone), .openDashboardAndMenuBar(needsStart: false), "running setup=true -> dashboard")
+
+    let stoppedDone = VMStatus(
+        state: "stopped", setupDone: true, dashboardURL: "http://127.0.0.1:3000", version: "1.0.0",
+        defaults: VMResources(memory: 4, disk: 30, cpus: 2),
+        host: VMHost(memory: 16, diskFree: 212, cpus: 8)
+    )
+    checkEqual(KarakosLogic.launchAction(from: stoppedDone), .openDashboardAndMenuBar(needsStart: true), "stopped setup=true -> start + dashboard")
+}
+
+// 4. stateFromExitCode
+do {
+    checkEqual(KarakosLogic.stateFromExitCode(0, setupDone: false), .browser, "exit 0 setup=false -> browser")
+    checkEqual(KarakosLogic.stateFromExitCode(0, setupDone: true), .done, "exit 0 setup=true -> done")
+    checkEqual(KarakosLogic.stateFromExitCode(1, setupDone: false), .failed, "exit 1 -> failed")
+    checkEqual(KarakosLogic.stateFromExitCode(5, setupDone: false), .failed, "exit 5 -> failed")
+    checkEqual(KarakosLogic.stateFromExitCode(4, setupDone: false), .unsupported, "exit 4 -> unsupported")
+    checkEqual(KarakosLogic.stateFromExitCode(99, setupDone: false), .failed, "unknown exit -> failed")
+}
+
+// 5. menuBarState
+do {
+    let base = VMStatus.example
+    func s(_ state: String, _ setupDone: Bool) -> VMStatus {
+        VMStatus(state: state, setupDone: setupDone, dashboardURL: base.dashboardURL,
+                 version: base.version, defaults: base.defaults, host: base.host)
+    }
+    checkEqual(KarakosLogic.menuBarState(from: s("running", true), dashboardReachable: true), .running, "running reachable")
+    checkEqual(KarakosLogic.menuBarState(from: s("running", true), dashboardReachable: false), .trouble, "running unreachable -> trouble")
+    checkEqual(KarakosLogic.menuBarState(from: s("running", false), dashboardReachable: true), .setup, "running setup=false -> setup")
+    checkEqual(KarakosLogic.menuBarState(from: s("stopped", true), dashboardReachable: false), .stopped, "stopped")
+    checkEqual(KarakosLogic.menuBarState(from: s("starting", true), dashboardReachable: false), .starting, "starting")
+}
+
+// 6. applyProgressEvent & visibleSteps
+do {
+    var steps: [StepLine] = []
+    KarakosLogic.applyProgressEvent(ProgressEvent(step: "a", status: .running, text: "Step A"), to: &steps)
+    KarakosLogic.applyProgressEvent(ProgressEvent(step: "a", status: .done, text: "Step A done"), to: &steps)
+    KarakosLogic.applyProgressEvent(ProgressEvent(step: "b", status: .done, text: "Step B"), to: &steps)
+    KarakosLogic.applyProgressEvent(ProgressEvent(step: "c", status: .done, text: "Step C"), to: &steps)
+    KarakosLogic.applyProgressEvent(ProgressEvent(step: "d", status: .running, text: "Step D"), to: &steps)
+    checkEqual(steps.count, 4, "step updated in place")
+    checkEqual(steps[0].status, .done, "step A marked done")
+    checkEqual(steps[0].text, "Step A done", "step A text updated")
+    let visible = KarakosLogic.visibleSteps(from: steps)
+    checkEqual(visible.count, 3, "visible steps capped at 3")
+    checkEqual(visible.map(\.step), ["b", "c", "d"], "visible steps are last 3")
+}
+
+// 7. uninstallWordMatches
+do {
+    check(KarakosLogic.uninstallWordMatches("karakos"), "exact match")
+    check(KarakosLogic.uninstallWordMatches("  KARAKOS \n"), "case and whitespace ignored")
+    check(!KarakosLogic.uninstallWordMatches("karako"), "partial rejected")
+    check(!KarakosLogic.uninstallWordMatches(""), "empty rejected")
+}
+
+// 8. formLimits and clamping
+do {
+    let lim = KarakosLogic.formLimits(from: VMStatus.example)
+    checkEqual(lim.memoryMin, 3, "memory min 3")
+    checkEqual(lim.memoryMax, 12, "memory max 3/4 of 16")
+    checkEqual(lim.memoryDefault, 4, "memory default 4")
+    checkEqual(lim.diskMin, 20, "disk min 20")
+    checkEqual(lim.diskMax, 200, "disk max rounded down to step 5 below 212-10")
+    checkEqual(lim.diskStep, 5, "disk step 5")
+    checkEqual(lim.diskDefault, 30, "disk default 30")
+    checkEqual(lim.cpusMin, 1, "cpus min 1")
+    checkEqual(lim.cpusMax, 8, "cpus max 8")
+    checkEqual(lim.cpusDefault, 2, "cpus default 2")
+
+    checkEqual(KarakosLogic.clampedMemory(1, limits: lim), 3, "clamp memory low")
+    checkEqual(KarakosLogic.clampedMemory(99, limits: lim), 12, "clamp memory high")
+    checkEqual(KarakosLogic.clampedDisk(10, limits: lim), 20, "clamp disk low")
+    checkEqual(KarakosLogic.clampedDisk(33, limits: lim), 35, "snap disk to step 5")
+    checkEqual(KarakosLogic.clampedCPUs(0, limits: lim), 1, "clamp cpus low")
+    checkEqual(KarakosLogic.clampedCPUs(32, limits: lim), 8, "clamp cpus high")
+}
+
+// 9. buildCreateArguments
+do {
+    checkEqual(
+        KarakosLogic.buildCreateArguments(memory: 4, disk: 30, cpus: 2, lan: false),
+        ["create", "--memory", "4", "--disk", "30", "--cpus", "2", "--progress-json"],
+        "create args without lan"
+    )
+    checkEqual(
+        KarakosLogic.buildCreateArguments(memory: 6, disk: 50, cpus: 4, lan: true),
+        ["create", "--memory", "6", "--disk", "50", "--cpus", "4", "--progress-json", "--lan"],
+        "create args with lan"
+    )
+    checkEqual(
+        KarakosLogic.buildUninstallArguments(),
+        ["uninstall", "--yes", "--progress-json"],
+        "uninstall args"
+    )
+}
+
+// 10. macOS version support
+do {
+    check(!KarakosLogic.isSupportedMacOS(major: 12), "macOS 12 unsupported")
+    check(KarakosLogic.isSupportedMacOS(major: 13), "macOS 13 supported")
+    check(KarakosLogic.isSupportedMacOS(major: 15), "macOS 15 supported")
+    checkEqual(KarakosLogic.macOSVersionString(major: 12, minor: 7, patch: 0), "12.7", "version string without patch")
+    checkEqual(KarakosLogic.macOSVersionString(major: 14, minor: 2, patch: 1), "14.2.1", "version string with patch")
+}
+
+// 11. sanitizedDetailLine
+do {
+    checkEqual(
+        KarakosLogic.sanitizedDetailLine(from: ["first", "download: connection closed", "  "]),
+        "download: connection closed",
+        "picks last non-empty raw line"
+    )
+    checkEqual(
+        KarakosLogic.sanitizedDetailLine(from: [#"{"step":"dl","status":"failed","text":"Download failed","percent":null}"#]),
+        "Download failed",
+        "extracts text from json progress line"
+    )
+    checkEqual(KarakosLogic.sanitizedDetailLine(from: []), "", "empty returns empty")
+}
+
+// 12. cliRenderOptions
+do {
+    let req = KarakosLogic.cliRenderOptions(from: ["Karakos", "--state", "size", "--render", "out.png"])
+    checkEqual(req, RenderRequest(stateName: "size", outputPath: "out.png"), "parse render options")
+    check(KarakosLogic.cliRenderOptions(from: ["Karakos"]) == nil, "no render options returns nil")
+    check(KarakosLogic.cliRenderOptions(from: ["Karakos", "--state", "size"]) == nil, "incomplete render options returns nil")
+}
+
+// 13. Copy sanity checks & safeWebURL
+do {
+    for st in AppState.allCases {
+        check(!Copy.heading(for: st).isEmpty, "heading non-empty for \(st.rawValue)")
+        check(!Copy.body(for: st).isEmpty, "body non-empty for \(st.rawValue)")
+    }
+    checkEqual(Copy.menuQuitIcon, "Quit menu bar icon", "exact mac quit menu copy")
+    checkEqual(Copy.lanHelp, "Other devices on your network can open the dashboard. They still need its password.", "exact lan help copy")
+    check(KarakosLogic.safeWebURL(from: "http://127.0.0.1:3000") != nil, "http url allowed")
+    check(KarakosLogic.safeWebURL(from: "file:///etc/passwd") == nil, "file url rejected")
+}
+
+print("Tests: \(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)
