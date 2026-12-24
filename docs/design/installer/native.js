@@ -6,7 +6,7 @@ const steps = [["done", "Karakos files downloaded and checked"], ["done", "Priva
 const mac = {
   size: { h: "Install Karakos on this Mac", p: "Karakos runs in a private Linux machine of its own, apart from your files. Choose how much of this Mac it may use.",
     rows: [["Memory", "slider", 4, 3, 12, "4 GB", "This Mac has 16 GB. More memory lets more agents work at once."], ["Disk", "step", "30 GB", "212 GB is free. It takes this space only as it fills."], ["Processors", "step", "2", "This Mac has 8."],
-      ["Reach Karakos from other devices at home", "check", false, "macOS asks for an administrator password once."]], main: "Install" },
+      ["Reach Karakos from other devices at home", "check", false, "Other devices on your network can open the dashboard. They still need its password."]], main: "Install" },
   progress: { h: "Installing Karakos", p: "Keep this Mac awake and online. When this part is done, your browser opens for the questions.", bar: 46, steps, more: "Show details", other: "Cancel" },
   cancel: { h: "Stop installing?", p: "What is already downloaded stays, so the next try starts from here.", alert: ["Keep installing", "Stop"] },
   browser: { h: "Go on in your browser", p: "Setup is open in your browser. Give Karakos a name, sign in to Claude and connect Discord there. This window waits for you.", wait: "Waiting for setup to finish", main: "Open setup again" },

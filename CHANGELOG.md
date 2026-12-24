@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Windows WSL2 installer and VM control (`install.ps1`, `bin/vm/karakos-vm.ps1`): WSL2 is now the default install path (`-Docker` keeps the Docker Desktop path), with SHA-256 verified Ubuntu 24.04 rootfs import, `/etc/karakos-vm` marker guard, opt-in `.wslconfig` updates with backup, a sign-in task that keeps it running, a Start menu shortcut, `--progress-json`-style output for the app, and tests with a fake `wsl.exe` in `tests/test_windows_vm.py`.
+
 - Installer: designed setup pages in `wizard/` (plain HTML, CSS and JavaScript, no outside files) for every settings section, with Claude, Discord and Google sign-in, connection tests, review, install progress and finish; a mock server and a browser walk in `wizard/dev/`. Drawings, copy and sizes for the Mac and Windows app windows in `docs/design/installer/`.
 
 ### Added
@@ -23,7 +25,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Connectors for mail, calendar, Home Assistant, alerts, Discord and GitHub (`lib/connectors/`), with four agent skills (`mail`, `calendar`, `home-assistant`, `notify`). Mail writing, calendar changes and home control are off until switched on. Guide: [Connectors](docs/CONNECTORS.md).
 - Guest bootstrap for Ubuntu 24.04 VMs (`bin/vm/guest-bootstrap.sh`, `bin/vm/guest-status.sh`, `vm/karakos-setup.service`) with idempotent step skips, `--progress-json`, signed NodeSource Node 22 apt install, three download retries, and sha256 stamps reused by `bin/native-install.sh`.
 
-- macOS Lima VM installer and controller (`vm/lima/karakos.yaml`, `bin/vm/karakos-vm.sh`, `install.sh` default VM mode on macOS) with pinned Lima release checksum check, LaunchAgent autostart (`io.karakos.vm`), `--lan` vzNAT support, socket path length fallback, and unit tests using fake shims.
+- macOS Lima VM installer and controller (`vm/lima/karakos.yaml`, `bin/vm/karakos-vm.sh`, `install.sh` default VM mode on macOS) with pinned Lima release checksum check, LaunchAgent autostart (`io.karakos.vm`), `--lan` to reach the dashboard from other devices at home, socket path length fallback, and unit tests using fake shims.
 
 - Memory: every observation, entity and edge has a `private` flag, off by default and set only by an agent or at a person's request. A private item is returned only in a turn from a channel listed in the new `private_channels` key of `config/channels.json`; everywhere else it is omitted. Recall, the `memory` and `graph` tools, the recall hook, spawn facts and handoff notes all apply it; `memory` gains a `set_private` action and the server `GET /agents/{name}/audience`. An existing graph gains the column on its first write, with no schema version bump. Guide: [Private memory](docs/AGENT_GUIDE.md#private-memory). Tier 1: `bin/agent-server.py`, `system/hooks/inject-recall.py`.
 - A role mention reaches the agent when the relay's own bot holds that role, with no `discord.role_id_env` mapping, so a ping to a shared "all bots" role is answered without the model guessing who it was for. A mapped role still wins. New `_role_mention_agent` in `bin/relay.py`.
