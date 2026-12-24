@@ -275,6 +275,13 @@ authenticate_claude() {
     fi
 }
 
+# The port that setup wrote, for the last lines on the screen.
+chosen_dashboard_port() {
+    local port
+    port="$(sed -n 's/^DASHBOARD_PORT=//p' "$ENV_FILE" 2>/dev/null | tail -n1 | tr -d "\"' ")"
+    printf '%s\n' "${port:-3000}"
+}
+
 # Unattended mode: validate the answers file, then load every answer into the
 # wizard's state file so each step below finds its value and skips its prompt.
 # lib/setup_answers.py owns the fields, defaults and checks.
@@ -672,7 +679,7 @@ EOF
         log "Native install (no Docker): venv, dashboard, systemd user units..."
         bash "$SCRIPT_DIR/bin/native-install.sh"
         echo
-        echo "  Dashboard: http://localhost:${DASHBOARD_PORT:-3000} (login: admin / password above)"
+        echo "  Dashboard: http://localhost:$(chosen_dashboard_port) (login: admin / password above)"
         echo "  Logs:      journalctl --user -u 'karakos-*' -f"
         return 0
     fi
@@ -698,7 +705,7 @@ EOF
 
     echo
     log "Services are starting up"
-    echo "  Dashboard: http://localhost:3000 (login: admin / password above)"
+    echo "  Dashboard: http://localhost:$(chosen_dashboard_port) (login: admin / password above)"
     echo "  Check #signals in Discord for system startup"
     echo
 }
