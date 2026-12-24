@@ -510,15 +510,14 @@ cmd_create() {
         "KARAKOS_REPO_URL=${KARAKOS_REPO_URL}" \
         "KARAKOS_BRANCH=${branch}" \
         bash -s -- $boot_args <<EOF || rc=$?
-if [ -f "${GUEST_CHECKOUT}/bin/vm/guest-bootstrap.sh" ]; then
-    exec bash "${GUEST_CHECKOUT}/bin/vm/guest-bootstrap.sh" ${boot_args}
-fi
 set -euo pipefail
-mkdir -p /tmp/karakos-boot
 cd /
-curl -fsSL "https://raw.githubusercontent.com/${KARAKOS_REPO}/${branch}/bin/vm/guest-bootstrap.sh" -o /tmp/karakos-boot/guest-bootstrap.sh
-bash /tmp/karakos-boot/guest-bootstrap.sh ${boot_args}
-rm -rf /tmp/karakos-boot
+# The newest script first: the copy in the clone may hold the fault that stopped an earlier run.
+boot="\$(mktemp)"
+curl -fsSL "https://raw.githubusercontent.com/${KARAKOS_REPO}/${branch}/bin/vm/guest-bootstrap.sh" -o "\$boot" \\
+    || cp "${GUEST_CHECKOUT}/bin/vm/guest-bootstrap.sh" "\$boot" || exit 5
+bash "\$boot" ${boot_args} < /dev/null
+rm -f "\$boot"
 EOF
     if [ "$rc" != 0 ]; then
         [ "$rc" = 5 ] || rc=1
