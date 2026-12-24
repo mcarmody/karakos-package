@@ -714,6 +714,13 @@ function Register-KeepAliveTask {
             -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
         Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
         Start-ScheduledTask -TaskName $script:TaskName -ErrorAction Stop
+        # The task runs only while the user is signed in at the screen. From a
+        # remote shell it waits, so hold the machine from here until then.
+        for ($i = 0; $i -lt 10; $i++) {
+            if ((Get-ScheduledTask -TaskName $script:TaskName).State -eq "Running") { return $true }
+            Start-Sleep -Milliseconds 500
+        }
+        Start-Process -FilePath (Join-Path $env:SystemRoot "System32\conhost.exe") -ArgumentList $argStr -WindowStyle Hidden
         return $true
     } catch {
         [Console]::Error.WriteLine($_.Exception.Message)
@@ -771,7 +778,7 @@ function Wait-LocalPort {
 
 function Get-WslConfContent {
     param([string]$User = $script:GuestUser)
-    return "[boot]`nsystemd=true`n`n[user]`ndefault=$User`n`n[automount]`nenabled=false`n`n[interop]`nenabled=false`n"
+    return "[boot]`nsystemd=true`n`n[user]`ndefault=$User`n`n[automount]`nenabled=false`n`n[interop]`nenabled=false`nappendWindowsPath=false`n"
 }
 
 function Write-GuestWslConf {
