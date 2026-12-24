@@ -115,6 +115,10 @@ case "$1" in
         ;;
       *KARAKOS_BRANCH=*)
         cat > "{tmp_path}/bootstrap_stdin.sh"
+        case "$cmd" in *--progress-json*)
+          echo '{{"step":"apt-packages","status":"running","text":"x","percent":0}}'
+          echo '{{"step":"dashboard","status":"done","text":"x","percent":100}}' ;;
+        esac
         ;;
       *native-upgrade.sh*)
         exit 0
@@ -267,8 +271,10 @@ def test_create_options_lan_answers_cli_and_progress_json(tmp_path):
         env,
     )
     assert r.returncode == 0, r.stderr
-    for line in r.stdout.splitlines():
-        assert set(json.loads(line)) == {"step", "status", "text", "percent"}
+    events = [json.loads(line) for line in r.stdout.splitlines()]
+    assert all(set(e) == {"step", "status", "text", "percent"} for e in events)
+    percents = [e["percent"] for e in events if e["percent"] is not None]
+    assert percents == sorted(percents) and percents[-1] == 100
 
     cfg = (tmp_path / "last_config.yaml").read_text(encoding="utf-8")
     assert "cpus: 4" in cfg

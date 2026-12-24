@@ -417,6 +417,19 @@ json_field() {
     printf '%s' "$1" | sed -n "s/.*\"$2\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}[,}].*/\1/p"
 }
 
+# The guest counts its own steps from 0 to 100. Fit them between two points of
+# the whole installation, so that the bar never moves back.
+scale_progress() {
+    local lo="$1" hi="$2" line p
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ \"percent\":\ *([0-9]+) ]]; then
+            p="${BASH_REMATCH[1]}"
+            line="${line/${BASH_REMATCH[0]}/\"percent\":$((lo + p * (hi - lo) / 100))}"
+        fi
+        printf '%s\n' "$line"
+    done
+}
+
 cmd_create() {
     local memory="" disk="" cpus="" lan=0 branch="$DEFAULT_BRANCH"
     local mode="" answers=""
@@ -509,7 +522,7 @@ cmd_create() {
     guest sudo env \
         "KARAKOS_REPO_URL=${KARAKOS_REPO_URL}" \
         "KARAKOS_BRANCH=${branch}" \
-        bash -s -- $boot_args <<EOF || rc=$?
+        bash -s -- $boot_args <<EOF | scale_progress 55 90 || rc=$?
 set -euo pipefail
 cd /
 # The newest script first: the copy in the clone may hold the fault that stopped an earlier run.

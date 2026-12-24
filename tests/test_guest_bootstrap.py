@@ -255,6 +255,7 @@ def test_all_steps_skip_when_already_done(tmp_path):
 
     r = subprocess.run(["bash", str(BOOTSTRAP), "--progress-json"], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+    events = [json.loads(line) for line in r.stdout.splitlines()]
     # Setup is not done, so the clone is brought up to date and nothing else runs.
     assert _calls(log) == [f"git -C {app_dir} fetch -q origin main",
                            f"git -C {app_dir} merge -q --ff-only FETCH_HEAD"]
@@ -266,7 +267,6 @@ def test_all_steps_skip_when_already_done(tmp_path):
     assert r.returncode == 0, r.stderr
     assert _calls(log) == []
 
-    events = [json.loads(line) for line in r.stdout.splitlines()]
     assert events
     for ev in events:
         assert {"step", "status", "text", "percent"} <= set(ev.keys())
