@@ -545,6 +545,26 @@ EOF
             --channel general
     fi
 
+    # Fresh install only: create the graph memory schema (and stamp the empty
+    # data dir first). An existing data dir is left alone; the migrator owns it.
+    # Before anything below writes into data/: a folder with files and no stamp
+    # reads as Karakos 1.x data, and then nothing starts.
+    if [ ! -e "${SCRIPT_DIR}/data" ] || [ -z "$(ls -A "${SCRIPT_DIR}/data" 2>/dev/null)" ]; then
+        (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
+            || warn "graph init failed; run: python3 -m lib.graph init"
+    fi
+
+    # Create channels.json
+    CHANNELS_JSON="{\"server_id\": \"$DISCORD_SERVER_ID\", \"channels\": {\"general\": {\"id\": \"$CHANNEL_GENERAL\"}, \"signals\": {\"id\": \"$CHANNEL_SIGNALS\"}"
+
+    if [ -n "$CHANNEL_STAFF" ]; then
+        CHANNELS_JSON="${CHANNELS_JSON}, \"staff-comms\": {\"id\": \"$CHANNEL_STAFF\"}"
+    fi
+
+    CHANNELS_JSON="${CHANNELS_JSON}}}"
+
+    echo "$CHANNELS_JSON" | jq '.' > "$CHANNELS_CONFIG"
+
     # Optional builder and reviewer agents requested via --answers.
     if [ -n "$ANSWERS_FILE" ]; then
         if [ "$(get_state builder_enabled)" = "true" ]; then
@@ -561,17 +581,6 @@ EOF
     # The queue stays off until config/build-queue.yaml says `enabled: true`.
     python3 "${SCRIPT_DIR}/lib/buildq.py" init --db "${SCRIPT_DIR}/data/build-queue.db" \
         || warn "could not create data/build-queue.db (run karakos migrate)"
-
-    # Create channels.json
-    CHANNELS_JSON="{\"server_id\": \"$DISCORD_SERVER_ID\", \"channels\": {\"general\": {\"id\": \"$CHANNEL_GENERAL\"}, \"signals\": {\"id\": \"$CHANNEL_SIGNALS\"}"
-
-    if [ -n "$CHANNEL_STAFF" ]; then
-        CHANNELS_JSON="${CHANNELS_JSON}, \"staff-comms\": {\"id\": \"$CHANNEL_STAFF\"}"
-    fi
-
-    CHANNELS_JSON="${CHANNELS_JSON}}}"
-
-    echo "$CHANNELS_JSON" | jq '.' > "$CHANNELS_CONFIG"
 
     # Create .karakos/config.json
     mkdir -p .karakos
@@ -605,13 +614,6 @@ EOF
 
     # Generate the hooks section of config/claude-settings.json from config/hooks.json.
     python3 "${SCRIPT_DIR}/bin/hooks-sync.py" "${SCRIPT_DIR}" || warn "hooks-sync failed; safety hooks not wired"
-
-    # Fresh install only: create the graph memory schema (and stamp the empty
-    # data dir first). An existing data dir is left alone; the migrator owns it.
-    if [ ! -e "${SCRIPT_DIR}/data" ] || [ -z "$(ls -A "${SCRIPT_DIR}/data" 2>/dev/null)" ]; then
-        (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
-            || warn "graph init failed; run: python3 -m lib.graph init"
-    fi
 
     # Update .gitignore
     if ! grep -q "config/.env" .gitignore 2>/dev/null; then

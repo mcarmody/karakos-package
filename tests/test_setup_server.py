@@ -56,6 +56,7 @@ echo '{"claude_oauth_token":"left-behind"}' > .setup-state.json
 echo '==> Prerequisites OK'
 mkdir -p config
 printf 'DASHBOARD_PASSWORD=dash-pass-example+/==\nAGENT_SERVER_TOKEN=krkos_generated_0123456789\nDASHBOARD_PORT=3111\n' > config/.env
+echo 'agents: {}' > config/agents.yaml
 while [ -e "$FAKE_DIR/hold" ]; do sleep 0.05; done
 echo '==> Native install (no Docker): venv, dashboard, systemd user units...'
 echo '==> Python environment (.venv)'
@@ -853,6 +854,8 @@ def test_a_failing_install_is_reported_without_secrets(tmp_path, monkeypatch):
         assert not (site.app_dir / ".setup-state.json").exists()
         # Left behind, it would keep the setup service from starting again.
         assert not (site.app_dir / "config" / ".env").exists()
+        # Kept, it would pin the agents' first names for the next try.
+        assert not (site.app_dir / "config" / "agents.yaml").exists()
         assert (site.config_dir / "answers.json").exists()  # to try again with
 
         (site.fake_dir / "fail").unlink()

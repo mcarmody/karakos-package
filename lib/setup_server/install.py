@@ -219,6 +219,8 @@ class Run:
         name, label, _ = STEPS[0]
         self._emit(name, "running", label)
         had_env = self.env_file.exists()
+        agents_file = self.env_file.with_name("agents.yaml")
+        had_agents = agents_file.exists()
         written = []                # secrets setup.sh made up and put in .env
         ok = False
         try:
@@ -234,6 +236,10 @@ class Run:
                 # while it exists, so a failed first install must not leave it.
                 if not self.installed and not had_env:
                     self.env_file.unlink(missing_ok=True)
+                    # setup.sh keeps an agents file it finds, so other names or
+                    # models chosen before the next try would be ignored.
+                    if not had_agents:
+                        agents_file.unlink(missing_ok=True)
             if ok:
                 self._advance(len(STEPS) - 1)
                 self._tail.clear()
