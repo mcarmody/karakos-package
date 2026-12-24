@@ -393,24 +393,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     private func buildSizeForm(left: CGFloat, top: CGFloat, width: CGFloat) {
-        let box = NSBox()
-        box.boxType = .custom
-        box.borderColor = .separatorColor
-        box.borderWidth = 1
-        box.cornerRadius = 8
-        box.fillColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5)
-
-        let rowHeights: [CGFloat] = [52, 44, 44, 44]
+        let rowHeights: [CGFloat] = [52, 44, 44, 54]
         let totalH = rowHeights.reduce(0, +)
-        box.frame = NSRect(x: left, y: top, width: width, height: totalH)
 
-        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
-        box.contentView = content
+        let box = FlippedView(frame: NSRect(x: left, y: top, width: width, height: totalH))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5).cgColor
+        box.layer?.borderColor = NSColor.separatorColor.cgColor
+        box.layer?.borderWidth = 1
+        box.layer?.cornerRadius = 8
+        box.layer?.masksToBounds = true
+
+        let content = box
 
         var y: CGFloat = 0
         func addSeparator(at sy: CGFloat) {
-            let line = NSBox(frame: NSRect(x: 0, y: sy, width: width, height: 1))
-            line.boxType = .separator
+            let line = NSView(frame: NSRect(x: 1, y: sy, width: width - 2, height: 1))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = NSColor.separatorColor.cgColor
             content.addSubview(line)
         }
 

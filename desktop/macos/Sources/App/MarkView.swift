@@ -284,6 +284,8 @@ final class BandView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
+        // Clip to the band so the radial glow never bleeds into the window body below.
+        ctx.clip(to: bounds)
         // Solid ground #1D1612
         ctx.setFillColor(BrandMarkDrawing.color(BrandColors.bandGround).cgColor)
         ctx.fill(bounds)
