@@ -41,7 +41,7 @@ $ErrorActionPreference = "Stop"
 # --- Constants ---
 $script:VmName = "karakos"
 $script:GuestUser = "karakos"
-$script:CheckoutDir = "/home/karakos/karakos"
+$script:CheckoutDir = "/home/$($script:GuestUser)/karakos"
 $script:MarkerFile = "/etc/karakos-vm"
 $script:DefaultDiskGiB = 30
 $script:DefaultCpus = 2
@@ -63,6 +63,16 @@ $script:CacheDir = Join-Path $script:InstallRoot "cache"
 $script:BinDir = Join-Path $script:InstallRoot "bin"
 $script:WslConfigPath = Join-Path $env:USERPROFILE ".wslconfig"
 $script:UpgradeRef = ""
+$script:WslJustInstalled = $false
+
+# Text from the guest is UTF-8, and a program that reads our progress lines expects that too.
+$script:Utf8 = New-Object System.Text.UTF8Encoding($false)
+try {
+    [Console]::OutputEncoding = $script:Utf8
+    [Console]::InputEncoding = $script:Utf8
+} catch {
+    # No console: the defaults are used.
+}
 
 function Enable-Tls12 {
     try {
@@ -87,61 +97,130 @@ function ConvertFrom-WslOutput {
     return (([string]$Raw) -replace "`0", "")
 }
 
-function Invoke-Wsl {
-    param(
-        [string[]]$Arguments = @(),
-        [switch]$Interactive
-    )
-    $wslExe = "wsl.exe"
-    if ($Interactive) {
-        & $wslExe @Arguments
-        $code = $LASTEXITCODE
-        return [PSCustomObject]@{
-            ExitCode = if ($null -eq $code) { 0 } else { [int]$code }
-            Output   = ""
-        }
-    }
+function ConvertTo-NativeArgument {
+    # Quote one argument the way Windows programs split their command line.
+    param([string]$Value)
+    if ($Value -ne "" -and $Value -notmatch '[\s"]') { return $Value }
+    $escaped = $Value -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
 
+function New-WslProcess {
+    param([string[]]$Arguments)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $wslExe
-    $escaped = $Arguments | ForEach-Object {
-        if ($_ -match '[\s"]') {
-            '"' + ($_ -replace '"', '\"') + '"'
-        } else {
-            $_
-        }
-    }
-    $psi.Arguments = $escaped -join " "
+    $psi.FileName = "wsl.exe"
+    $psi.Arguments = (@($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join " ")
+    $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
-
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
+    return $proc
+}
 
+function Send-ProcessInput {
+    param([object]$Process, [string]$Text)
+    try {
+        if ($Text) {
+            $bytes = $script:Utf8.GetBytes($Text)
+            $Process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $Process.StandardInput.BaseStream.Flush()
+        }
+        $Process.StandardInput.Close()
+    } catch {
+        # The program ended before it read everything; its exit code tells the rest.
+    }
+}
+
+function Invoke-Wsl {
+    # Every call to wsl.exe goes through here. -OnLine receives each stdout line
+    # as it arrives; without it the whole output is returned.
+    param(
+        [string[]]$Arguments = @(),
+        [string]$InputText = "",
+        [scriptblock]$OnLine = $null,
+        [switch]$Interactive
+    )
+    if ($Interactive) {
+        & wsl.exe @Arguments | Out-Host
+        return [PSCustomObject]@{ ExitCode = [int]$LASTEXITCODE; Output = ""; StdOut = ""; StdErr = "" }
+    }
+
+    $proc = New-WslProcess -Arguments $Arguments
+    if ($OnLine) {
+        $proc.StartInfo.StandardOutputEncoding = $script:Utf8
+        [void]$proc.Start()
+        Send-ProcessInput -Process $proc -Text $InputText
+        while ($null -ne ($line = $proc.StandardOutput.ReadLine())) {
+            & $OnLine $line
+        }
+        $proc.WaitForExit()
+        return [PSCustomObject]@{ ExitCode = [int]$proc.ExitCode; Output = ""; StdOut = ""; StdErr = "" }
+    }
+
+    $proc.StartInfo.RedirectStandardError = $true
+    [void]$proc.Start()
+    # Read both streams at once: a full pipe on one side would stop the program.
     $stdoutMs = New-Object System.IO.MemoryStream
     $stderrMs = New-Object System.IO.MemoryStream
-    $proc.StandardOutput.BaseStream.CopyTo($stdoutMs)
-    $proc.StandardError.BaseStream.CopyTo($stderrMs)
+    $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutMs)
+    $errTask = $proc.StandardError.BaseStream.CopyToAsync($stderrMs)
+    Send-ProcessInput -Process $proc -Text $InputText
+    $outTask.Wait()
+    $errTask.Wait()
     $proc.WaitForExit()
 
-    $stdoutBytes = $stdoutMs.ToArray()
-    $stderrBytes = $stderrMs.ToArray()
-    $stdoutText = Decode-WslBytes -Bytes $stdoutBytes
-    $stderrText = Decode-WslBytes -Bytes $stderrBytes
-    $combined = $stdoutText
-    if ($stderrText) {
-        if ($combined) { $combined = $combined + "`n" + $stderrText } else { $combined = $stderrText }
-    }
-
+    $stdoutText = (Decode-WslBytes -Bytes $stdoutMs.ToArray()).Trim()
+    $stderrText = (Decode-WslBytes -Bytes $stderrMs.ToArray()).Trim()
     return [PSCustomObject]@{
         ExitCode = [int]$proc.ExitCode
-        Output   = $combined.Trim()
-        StdOut   = $stdoutText.Trim()
-        StdErr   = $stderrText.Trim()
+        Output   = (@($stdoutText, $stderrText) | Where-Object { $_ }) -join "`n"
+        StdOut   = $stdoutText
+        StdErr   = $stderrText
     }
+}
+
+function Invoke-Guest {
+    # Run a shell script in the guest. It travels on stdin, so nothing needs
+    # quoting and no value shows up in a process list.
+    param(
+        [Parameter(Mandatory = $true)][string]$Script,
+        [string]$User = $script:GuestUser,
+        [scriptblock]$OnLine = $null
+    )
+    $prefix = "`nexport XDG_RUNTIME_DIR=/run/user/`$(id -u)`nexport DBUS_SESSION_BUS_ADDRESS=unix:path=`$XDG_RUNTIME_DIR/bus`n"
+    $text = ($prefix + $Script + "`n") -replace "`r", ""
+    return (Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $User, "--cd", "/", "--exec", "bash", "-s") -InputText $text -OnLine $OnLine)
+}
+
+function Invoke-GuestTerminal {
+    # Run a command in the guest in this console. No double quotes in the command:
+    # Windows PowerShell 5.1 does not pass them on.
+    param([Parameter(Mandatory = $true)][string]$GuestCommand)
+    $line = "export XDG_RUNTIME_DIR=/run/user/`$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=`$XDG_RUNTIME_DIR/bus; $GuestCommand"
+    $code = 1
+    & wsl.exe -d $script:VmName -u $script:GuestUser --cd / --exec bash -c $line | Out-Host
+    $code = $LASTEXITCODE
+    return [int]$code
+}
+
+function ConvertTo-ShellQuoted {
+    param([string]$Value)
+    return "'" + ($Value -replace "'", "'\''") + "'"
+}
+
+function Write-Line {
+    # Straight to stdout: Write-Output would become part of a function's return value.
+    param([string]$Text)
+    [Console]::Out.WriteLine($Text)
+    [Console]::Out.Flush()
+}
+
+function Write-Problem {
+    param([string]$Text)
+    [Console]::Error.WriteLine("Error: $Text")
 }
 
 function Decode-WslBytes {
@@ -178,7 +257,7 @@ function Write-ProgressEvent {
             percent = $pctObj
         }
         $jsonLine = $obj | ConvertTo-Json -Compress
-        Write-Output $jsonLine
+        Write-Line $jsonLine
     } else {
         if ($Status -eq "failed") {
             Write-Host "Error: $Text" -ForegroundColor Red
@@ -307,35 +386,44 @@ function Get-ExpectedSha256 {
 
 function Test-WslInstalled {
     try {
-        $res = Invoke-Wsl -Arguments @("--status")
-        if ($res.ExitCode -eq 0) {
-            return $true
-        }
-        $out = ConvertFrom-WslOutput -Raw $res.Output
-        if ($out -match "Default Version:\s*[12]" -or $out -match "WSL version:") {
-            return $true
-        }
-        return $false
+        return ((Invoke-Wsl -Arguments @("--status")).ExitCode -eq 0)
     } catch {
         return $false
     }
 }
 
-function Test-KarakosDistroExists {
-    $res = Invoke-Wsl -Arguments @("--list", "--quiet")
+function Test-VirtualizationOff {
+    # True only when Windows says so for certain. With a hypervisor running,
+    # Windows reports the firmware value as false, so that one is checked first.
+    try {
+        if ((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).HypervisorPresent) { return $false }
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop)[0]
+        return ($cpu.VirtualizationFirmwareEnabled -eq $false)
+    } catch {
+        return $false
+    }
+}
+
+function Test-DistroInList {
+    param([string[]]$ListArguments)
+    $res = Invoke-Wsl -Arguments $ListArguments
     if ($res.ExitCode -ne 0) { return $false }
-    $out = ConvertFrom-WslOutput -Raw $res.Output
-    $lines = $out -split "`r?`n"
-    foreach ($line in $lines) {
-        if ($line.Trim() -eq $script:VmName) {
-            return $true
-        }
+    foreach ($line in ((ConvertFrom-WslOutput -Raw $res.StdOut) -split "`r?`n")) {
+        if ($line.Trim() -eq $script:VmName) { return $true }
     }
     return $false
 }
 
+function Test-KarakosDistroExists {
+    return (Test-DistroInList -ListArguments @("--list", "--quiet"))
+}
+
+function Test-KarakosDistroRunning {
+    return (Test-DistroInList -ListArguments @("--list", "--running", "--quiet"))
+}
+
 function Test-KarakosMarker {
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", "root", "--", "test", "-f", $script:MarkerFile)
+    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", "root", "--cd", "/", "--exec", "test", "-f", $script:MarkerFile)
     return ($res.ExitCode -eq 0)
 }
 
@@ -468,17 +556,24 @@ function Update-WslConfig {
         return $true
     }
 
-    Write-Host ""
-    Write-Host "Memory, processor count and LAN mode in WSL apply to every Linux distribution on this PC."
-    Write-Host "To apply your choice, Karakos would update: $ConfigPath"
-    Write-Host "These lines would be set:"
-    foreach ($line in $merged.Lines) {
-        Write-Host "  $line"
+    if ($ProgressJson -and -not $AssumeYes) {
+        # The app shows the lines and asks before it passes -Yes.
+        Write-PlainNote "Leaving .wslconfig as it is."
+        return $false
     }
-    Write-Host "A backup copy of your current file will be kept next to it."
-    Write-Host "Any other keys in .wslconfig will be kept."
-    Write-Host "This change applies after the next restart of WSL."
-    Write-Host ""
+    if (-not $ProgressJson) {
+        Write-Host ""
+        Write-Host "Memory, processor count and LAN mode in WSL apply to every Linux distribution on this PC."
+        Write-Host "To apply your choice, Karakos would update: $ConfigPath"
+        Write-Host "These lines would be set:"
+        foreach ($line in $merged.Lines) {
+            Write-Host "  $line"
+        }
+        Write-Host "A backup copy of your current file will be kept next to it."
+        Write-Host "Any other keys in .wslconfig will be kept."
+        Write-Host "This change applies after the next restart of WSL."
+        Write-Host ""
+    }
 
     $approved = $AssumeYes
     if (-not $approved) {
@@ -510,32 +605,56 @@ function Update-WslConfig {
     return $true
 }
 
-function Build-ResumeCommand {
+function ConvertTo-PsQuoted {
+    param([string]$Value)
+    return "'" + ($Value -replace "'", "''") + "'"
+}
+
+function Build-ResumeScript {
+    # Windows cuts RunOnce values at 260 characters, so the options go in a file.
     param([string]$ScriptPath)
-    $parts = New-Object System.Collections.Generic.List[string]
-    $parts.Add("powershell.exe -NoProfile -ExecutionPolicy Bypass -File")
-    $parts.Add('"' + $ScriptPath + '"')
-    $parts.Add("create")
-    $parts.Add("-Resumed")
-    if ($Branch) { $parts.Add("-Branch"); $parts.Add('"' + $Branch + '"') }
-    if ($Memory -gt 0) { $parts.Add("-Memory"); $parts.Add([string]$Memory) }
-    if ($Disk -gt 0) { $parts.Add("-Disk"); $parts.Add([string]$Disk) }
-    if ($Cpus -gt 0) { $parts.Add("-Cpus"); $parts.Add([string]$Cpus) }
-    if ($Lan) { $parts.Add("-Lan") }
-    if ($Cli) { $parts.Add("-Cli") }
-    if ($Gui) { $parts.Add("-Gui") }
-    if ($Answers) { $parts.Add("-Answers"); $parts.Add('"' + $Answers + '"') }
-    if ($ProgressJson) { $parts.Add("-ProgressJson") }
-    return ($parts -join " ")
+    $parts = @("&", (ConvertTo-PsQuoted $ScriptPath), "create", "-Resumed")
+    if ($Branch) { $parts += @("-Branch", (ConvertTo-PsQuoted $Branch)) }
+    if ($Memory -gt 0) { $parts += @("-Memory", $Memory) }
+    if ($Disk -gt 0) { $parts += @("-Disk", $Disk) }
+    if ($Cpus -gt 0) { $parts += @("-Cpus", $Cpus) }
+    if ($Lan) { $parts += "-Lan" }
+    if ($Cli) { $parts += "-Cli" }
+    if ($Gui) { $parts += "-Gui" }
+    if ($Answers) { $parts += @("-Answers", (ConvertTo-PsQuoted $Answers)) }
+    $lines = @()
+    foreach ($name in @("KARAKOS_REPO", "KARAKOS_REPO_URL", "KARAKOS_BRANCH")) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $lines += "`$env:$name = " + (ConvertTo-PsQuoted $value) }
+    }
+    $lines += ($parts -join " ")
+    $lines += '[void](Read-Host "Press Enter to close this window")'
+    return ($lines -join "`r`n") + "`r`n"
 }
 
 function Register-ResumeRunOnce {
-    param([string]$ScriptPath)
-    $cmd = Build-ResumeCommand -ScriptPath $ScriptPath
+    # The app registers its own entry, which opens its window again.
+    if ($ProgressJson) { return }
+    $self = Join-Path $script:BinDir "karakos-vm.ps1"
+    $resume = Join-Path $script:BinDir "resume.ps1"
+    # The byte order mark makes Windows PowerShell 5.1 read the file as UTF-8.
+    [System.IO.File]::WriteAllText($resume, (Build-ResumeScript -ScriptPath $self), (New-Object System.Text.UTF8Encoding($true)))
     if (-not (Test-Path $script:RunOnceKey)) {
         New-Item -Path $script:RunOnceKey -Force | Out-Null
     }
+    $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $resume + '"'
     Set-ItemProperty -Path $script:RunOnceKey -Name $script:RunOnceName -Value $cmd
+}
+
+function Install-ScriptCopy {
+    # The resume entry and later commands need this script at a fixed place.
+    $target = Join-Path $script:BinDir "karakos-vm.ps1"
+    if (-not (Test-Path $script:BinDir)) {
+        New-Item -ItemType Directory -Force -Path $script:BinDir | Out-Null
+    }
+    if ($PSCommandPath -and ($PSCommandPath -ne $target)) {
+        Copy-Item -Path $PSCommandPath -Destination $target -Force
+    }
 }
 
 function Unregister-ResumeRunOnce {
@@ -553,20 +672,23 @@ function Get-StartMenuShortcutPath {
 }
 
 function New-StartMenuShortcut {
-    param([string]$TargetUrl = "http://127.0.0.1:$($script:DashboardPort)")
     try {
         $shortcutPath = Get-StartMenuShortcutPath
         $dir = Split-Path -Parent $shortcutPath
         if (-not (Test-Path $dir)) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
         }
+        # It runs `open`, which knows the port and opens the setup page before setup is done.
+        $target = Join-Path $script:BinDir "karakos-vm.ps1"
         $shell = New-Object -ComObject WScript.Shell
         $sc = $shell.CreateShortcut($shortcutPath)
-        $sc.TargetPath = $TargetUrl
+        $sc.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $target + '" open'
+        $sc.WindowStyle = 7
         $sc.Description = "Open the Karakos dashboard"
         $sc.Save()
     } catch {
-        Write-PlainNote "Could not create the Start menu shortcut. Open $TargetUrl in your browser."
+        Write-PlainNote "Could not create the Start menu shortcut."
     }
 }
 
@@ -578,15 +700,24 @@ function Remove-StartMenuShortcut {
 }
 
 function Register-KeepAliveTask {
+    # WSL ends a distribution when no Windows program uses it, services or not.
+    # conhost --headless keeps the holding program without a window. The default
+    # limit of a task is three days, so it is switched off here.
     try {
-        $argStr = "-NoProfile -WindowStyle Hidden -Command `"& wsl.exe -d $($script:VmName) --exec sh -c 'while true; do sleep 3600; done'`""
-        $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argStr
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
-        Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-        Start-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+        $argStr = "--headless wsl.exe -d $($script:VmName) -u $($script:GuestUser) --cd / --exec sleep infinity"
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\conhost.exe") -Argument $argStr
+        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
+            -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+            -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName $script:TaskName -ErrorAction Stop
+        return $true
     } catch {
-        Write-PlainNote "Could not register the logon task for Karakos. You can run 'karakos-vm.ps1 start' after sign-in."
+        [Console]::Error.WriteLine($_.Exception.Message)
+        return $false
     }
 }
 
@@ -629,17 +760,13 @@ function Test-LocalPort {
     }
 }
 
-function Test-ForwardedPorts {
-    param([int]$DashboardPort = $script:DashboardPort, [int]$SetupPort = $script:SetupPort)
-    $dashOk = Test-LocalPort -Port $DashboardPort
-    $setupOk = Test-LocalPort -Port $SetupPort
-    if (-not $dashOk -and -not $setupOk) {
-        Write-PlainNote "Neither port $DashboardPort nor port $SetupPort answered on localhost yet, so WSL localhost forwarding may need a moment or a restart."
+function Wait-LocalPort {
+    param([int]$Port, [int]$Seconds = 30)
+    for ($i = 0; $i -lt $Seconds; $i++) {
+        if (Test-LocalPort -Port $Port) { return $true }
+        Start-Sleep -Seconds 1
     }
-    return [PSCustomObject]@{
-        Dashboard = $dashOk
-        Setup     = $setupOk
-    }
+    return $false
 }
 
 function Get-WslConfContent {
@@ -649,30 +776,66 @@ function Get-WslConfContent {
 
 function Write-GuestWslConf {
     $conf = Get-WslConfContent -User $script:GuestUser
-    $confB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($conf))
-    $setupCmd = "id -u $($script:GuestUser) >/dev/null 2>&1 || useradd -m -s /bin/bash $($script:GuestUser); echo '$confB64' | base64 -d > /etc/wsl.conf; touch $($script:MarkerFile)"
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", "root", "--", "sh", "-c", $setupCmd)
+    $user = $script:GuestUser
+    $script = @"
+set -e
+id -u $user >/dev/null 2>&1 || { useradd --create-home --shell /bin/bash $user; passwd -l $user >/dev/null; }
+cat > /etc/wsl.conf <<'KARAKOS_EOF'
+$conf
+KARAKOS_EOF
+"@
+    $res = Invoke-Guest -User "root" -Script $script
     if ($res.ExitCode -ne 0) {
-        throw "Could not write /etc/wsl.conf inside $($script:VmName): $($res.Output)"
+        [Console]::Error.WriteLine($res.Output)
+        return $false
     }
-    # Terminate only the karakos distribution so systemd starts cleanly on next launch.
-    $termRes = Invoke-Wsl -Arguments @("--terminate", $script:VmName)
-    if ($termRes.ExitCode -ne 0) {
-        throw "Could not restart $($script:VmName): $($termRes.Output)"
-    }
+    # Restart only this distribution, so that systemd starts in it.
+    return ((Invoke-Wsl -Arguments @("--terminate", $script:VmName)).ExitCode -eq 0)
 }
 
 function Invoke-DownloadFile {
     param(
         [Parameter(Mandatory = $true)][string]$Url,
-        [Parameter(Mandatory = $true)][string]$OutFile
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [string]$ProgressText = ""
     )
     Enable-Tls12
     $dir = Split-Path -Parent $OutFile
     if ($dir -and -not (Test-Path $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
+    # Invoke-WebRequest in 5.1 is slow on big files and shows no usable progress.
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.UserAgent = "karakos-installer"
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 60000
+    $response = $request.GetResponse()
+    try {
+        $total = $response.ContentLength
+        $in = $response.GetResponseStream()
+        $out = [System.IO.File]::Create($OutFile)
+        try {
+            $buffer = New-Object byte[] 1048576
+            $done = 0
+            $shown = 0
+            while (($n = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $out.Write($buffer, 0, $n)
+                $done += $n
+                if ($ProgressText -and $total -gt 0) {
+                    $pct = [int][Math]::Floor(100 * $done / $total)
+                    if ($pct -ge $shown + 10) {
+                        $shown = $pct
+                        Write-ProgressEvent -Step "download" -Status "running" -Text "$ProgressText ($pct%)" -Percent (10 + [int]($pct / 5))
+                    }
+                }
+            }
+        } finally {
+            $out.Close()
+        }
+        if ($total -gt 0 -and $done -ne $total) { throw "The download stopped early." }
+    } finally {
+        $response.Close()
+    }
 }
 
 function Get-DownloadedRootfs {
@@ -698,21 +861,23 @@ function Get-DownloadedRootfs {
     if (Test-Path $rootfsPath) {
         $existingHash = (Get-FileHash -Path $rootfsPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($existingHash -eq $expected) {
-            Write-ProgressEvent -Step "download" -Status "done" -Text "Ubuntu 24.04 image already downloaded and verified." -Percent 100
+            Write-ProgressEvent -Step "download" -Status "done" -Text "Ubuntu 24.04 is already downloaded and checked." -Percent 32
             return [PSCustomObject]@{ Ok = $true; Path = $rootfsPath }
         }
         Remove-Item -Path $rootfsPath -Force -ErrorAction SilentlyContinue
     }
 
-    Write-ProgressEvent -Step "download" -Status "running" -Text "Downloading Ubuntu 24.04 for $($Info.Arch)..."
+    Write-ProgressEvent -Step "download" -Status "running" -Text "Downloading Ubuntu 24.04 (about 340 MB)." -Percent 10
     try {
-        Invoke-DownloadFile -Url $Info.RootfsUrl -OutFile $rootfsPath
+        Invoke-DownloadFile -Url $Info.RootfsUrl -OutFile $rootfsPath -ProgressText "Downloading Ubuntu 24.04"
     } catch {
-        Write-ProgressEvent -Step "download" -Status "failed" -Text "Ubuntu 24.04 download failed."
+        [Console]::Error.WriteLine($_.Exception.Message)
+        Remove-Item -Path $rootfsPath -Force -ErrorAction SilentlyContinue
+        Write-ProgressEvent -Step "download" -Status "failed" -Text "The Ubuntu download did not finish. Check the internet connection, then try again."
         return [PSCustomObject]@{ Ok = $false; Path = "" }
     }
 
-    Write-ProgressEvent -Step "verify" -Status "running" -Text "Checking the download checksum..."
+    Write-ProgressEvent -Step "verify" -Status "running" -Text "Checking the download."
     $actual = (Get-FileHash -Path $rootfsPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $expected) {
         Remove-Item -Path $rootfsPath -Force -ErrorAction SilentlyContinue
@@ -720,82 +885,116 @@ function Get-DownloadedRootfs {
         return [PSCustomObject]@{ Ok = $false; Path = "" }
     }
 
-    Write-ProgressEvent -Step "verify" -Status "done" -Text "Ubuntu 24.04 image downloaded and verified." -Percent 100
+    Write-ProgressEvent -Step "verify" -Status "done" -Text "Ubuntu 24.04 is downloaded and checked." -Percent 32
     return [PSCustomObject]@{ Ok = $true; Path = $rootfsPath }
 }
 
 function Install-WslFeature {
-    Write-Host ""
-    Write-Host "WSL (Windows Subsystem for Linux) is not installed yet."
-    Write-Host "Karakos needs WSL to run its private Linux machine."
-    Write-Host "Windows will ask for administrator permission to install WSL."
-    Write-Host ""
-
-    $reply = "y"
+    if (-not $ProgressJson) {
+        Write-Host ""
+        Write-Host "Karakos runs in a private Linux machine and needs a part of Windows called WSL."
+        Write-Host "It is not installed yet. Windows will ask for permission to install it."
+        Write-Host ""
+    }
     if (-not $Yes) {
+        if ($ProgressJson) {
+            Write-ProgressEvent -Step "wsl" -Status "failed" -Text "WSL is not installed."
+            return 1
+        }
         $reply = Read-Host "Install WSL now? (Y/n)"
-    }
-    if ($reply -eq "n" -or $reply -eq "N") {
-        Write-ProgressEvent -Step "wsl" -Status "failed" -Text "WSL installation was cancelled."
-        return 4
+        if ($reply -match '^\s*n') {
+            Write-Host "Nothing was changed."
+            return 1
+        }
     }
 
-    Write-ProgressEvent -Step "wsl" -Status "running" -Text "Installing WSL (you may see an administrator prompt)..."
+    Write-ProgressEvent -Step "wsl" -Status "running" -Text "Installing WSL. Windows asks for permission first." -Percent 3
     try {
         # Confirmed option at https://learn.microsoft.com/windows/wsl/basic-commands
         $proc = Start-Process -FilePath "wsl.exe" -ArgumentList @("--install", "--no-distribution") -Verb RunAs -Wait -PassThru
         $code = [int]$proc.ExitCode
     } catch {
-        Write-ProgressEvent -Step "wsl" -Status "failed" -Text "Could not start the WSL installer with administrator permission."
+        Write-ProgressEvent -Step "wsl" -Status "failed" -Text "Windows did not give permission to install WSL. Nothing was changed."
         return 1
     }
 
-    # Exit 3010 is ERROR_SUCCESS_REBOOT_REQUIRED.
+    # 3010 is ERROR_SUCCESS_REBOOT_REQUIRED.
+    if ($code -ne 0 -and $code -ne 3010) {
+        Write-ProgressEvent -Step "wsl" -Status "failed" -Text "WSL could not be installed (code $code)."
+        return 1
+    }
+    $script:WslJustInstalled = $true
     if ($code -eq 3010 -or -not (Test-WslInstalled)) {
-        $selfPath = $PSCommandPath
-        if (-not $selfPath) { $selfPath = Join-Path $script:BinDir "karakos-vm.ps1" }
-        Register-ResumeRunOnce -ScriptPath $selfPath
-        Write-ProgressEvent -Step "wsl" -Status "done" -Text "WSL is installed. Restart this PC to continue setup."
-        Write-Host ""
-        Write-Host "A restart is required. After you sign back in, Karakos setup will resume automatically."
-        return 3
+        return (Request-Restart)
     }
-
-    if ($code -ne 0) {
-        Write-ProgressEvent -Step "wsl" -Status "failed" -Text "WSL installation failed (exit code $code)."
-        return 1
-    }
-
-    Write-ProgressEvent -Step "wsl" -Status "done" -Text "WSL is ready."
+    Write-ProgressEvent -Step "wsl" -Status "done" -Text "WSL is ready." -Percent 8
     return 0
+}
+
+function Request-Restart {
+    Register-ResumeRunOnce
+    Write-ProgressEvent -Step "restart" -Status "done" -Text "WSL is installed and needs one restart of this PC. After you sign in again, the installation goes on by itself."
+    return 3
+}
+
+function Convert-GuestProgressLine {
+    # The guest counts from 0 to 100; its part of the whole is 45 to 90.
+    param([string]$Line)
+    $m = [regex]::Match($Line, '"percent":\s*(\d+)')
+    if (-not $m.Success) { return $Line }
+    $p = 45 + [int][Math]::Floor([int]$m.Groups[1].Value * 45 / 100)
+    return $Line.Substring(0, $m.Index) + '"percent":' + $p + $Line.Substring($m.Index + $m.Length)
 }
 
 function Invoke-GuestBootstrap {
     param([string]$RefBranch)
-    Write-ProgressEvent -Step "bootstrap" -Status "running" -Text "Installing the parts Karakos needs..."
-    $localBootstrap = ""
-    if ($PSScriptRoot) {
-        $cand = Join-Path $PSScriptRoot "guest-bootstrap.sh"
-        if (Test-Path $cand) { $localBootstrap = $cand }
+    Write-ProgressEvent -Step "bootstrap" -Status "running" -Text "Installing the parts Karakos needs." -Percent 45
+    $flag = if ($ProgressJson) { "--progress-json" } else { "" }
+    $url = ConvertTo-ShellQuoted "https://raw.githubusercontent.com/$($script:KarakosRepo)/$RefBranch/bin/vm/guest-bootstrap.sh"
+    $repoUrl = ConvertTo-ShellQuoted $script:KarakosRepoUrl
+    $ref = ConvertTo-ShellQuoted $RefBranch
+    # The newest script first: the copy in the clone may hold the fault that
+    # stopped an earlier run.
+    $script = @"
+set -euo pipefail
+boot="`$(mktemp)"
+for _ in 1 2 3 4 5; do
+    curl -fsSL $url -o "`$boot" && break
+    sleep 2
+done
+[ -s "`$boot" ] || cp "$($script:CheckoutDir)/bin/vm/guest-bootstrap.sh" "`$boot" || exit 5
+KARAKOS_REPO_URL=$repoUrl KARAKOS_BRANCH=$ref bash "`$boot" $flag < /dev/null
+rm -f "`$boot"
+"@
+    $res = Invoke-Guest -User "root" -Script $script -OnLine {
+        param($line)
+        if ($ProgressJson) { Write-Line (Convert-GuestProgressLine $line) } else { Write-Host "    $line" }
     }
-
-    $progFlag = if ($ProgressJson) { "--progress-json" } else { "" }
-    if ($localBootstrap) {
-        $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($localBootstrap))
-        $cmd = "echo '$b64' | base64 -d > /tmp/karakos-bootstrap.sh && chmod +x /tmp/karakos-bootstrap.sh && KARAKOS_BRANCH='$RefBranch' /tmp/karakos-bootstrap.sh $progFlag"
-    } else {
-        $url = "https://raw.githubusercontent.com/$($script:KarakosRepo)/$RefBranch/bin/vm/guest-bootstrap.sh"
-        $cmd = "curl -fsSL '$url' -o /tmp/karakos-bootstrap.sh && chmod +x /tmp/karakos-bootstrap.sh && KARAKOS_BRANCH='$RefBranch' /tmp/karakos-bootstrap.sh $progFlag"
-    }
-
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", "root", "--", "sh", "-c", $cmd)
     if ($res.ExitCode -ne 0) {
-        Write-ProgressEvent -Step "bootstrap" -Status "failed" -Text "Guest bootstrap failed."
-        if ($res.Output) { Write-Host $res.Output }
+        Write-ProgressEvent -Step "bootstrap" -Status "failed" -Text "Karakos could not be set up inside its Linux machine. Run create again: it goes on where it stopped."
+        if ($res.ExitCode -eq 5) { return 5 }
         return 1
     }
-    Write-ProgressEvent -Step "bootstrap" -Status "done" -Text "Karakos is ready for setup."
+    Write-ProgressEvent -Step "bootstrap" -Status "done" -Text "Karakos is ready inside its Linux machine." -Percent 90
     return 0
+}
+
+function Copy-AnswersToGuest {
+    param([string]$Path)
+    $text = [System.IO.File]::ReadAllText($Path)
+    $b64 = [Convert]::ToBase64String($script:Utf8.GetBytes($text))
+    $dir = "/home/$($script:GuestUser)/.config/karakos-setup"
+    # The shell reads this from stdin, and base64 is given to a here-document,
+    # so the answers never show up in a process list.
+    $script = @"
+set -e
+umask 077
+mkdir -p $dir
+base64 -d > $dir/answers.json <<'KARAKOS_EOF'
+$b64
+KARAKOS_EOF
+"@
+    return ((Invoke-Guest -Script $script).ExitCode -eq 0)
 }
 
 function Get-GuestStatusObject {
@@ -816,7 +1015,7 @@ function Get-GuestStatusObject {
             disk_free = $hostInfo.DiskFree
             cpus      = $hostInfo.Cpus
         }
-        wslconfig_note = "In WSL, memory, processors and LAN mode are shared across all Linux distributions in %UserProfile%\.wslconfig."
+        wslconfig_note = "In WSL, memory, processors and network mode belong to all Linux distributions together."
     }
 
     if (-not (Test-WslInstalled)) {
@@ -826,58 +1025,88 @@ function Get-GuestStatusObject {
         return $base
     }
 
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "bash", "$($script:CheckoutDir)/bin/vm/guest-status.sh")
+    # Asking the guest would start it, so look first.
+    if (-not (Test-KarakosDistroRunning)) {
+        $base.state = "stopped"
+        return $base
+    }
+    $base.state = "running"
+    $res = Invoke-Guest -Script "bash '$($script:CheckoutDir)/bin/vm/guest-status.sh'"
     if ($res.ExitCode -eq 0 -and $res.StdOut) {
         try {
             $guest = $res.StdOut | ConvertFrom-Json
-            if ($guest.state) { $base.state = [string]$guest.state }
-            if ($null -ne $guest.setup_done) { $base.setup_done = [bool]$guest.setup_done }
-            if ($null -ne $guest.dashboard_url) { $base.dashboard_url = [string]$guest.dashboard_url }
-            if ($null -ne $guest.version) { $base.version = [string]$guest.version }
+            $base.setup_done = [bool]$guest.setup_done
+            $base.dashboard_url = [string]$guest.dashboard_url
+            $base.version = [string]$guest.version
+            # Before setup nothing of Karakos runs yet, and that is not "stopped".
+            if ($base.setup_done) { $base.state = [string]$guest.state }
         } catch {
-            $base.state = "stopped"
+            [Console]::Error.WriteLine("The Linux machine gave no readable status.")
         }
-    } else {
-        $base.state = "stopped"
     }
     return $base
 }
 
 function Get-SetupUrlFromGuest {
-    $cmd = 'uid=$(id -u); cat "/run/user/$uid/karakos-setup.url" 2>/dev/null || true'
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "sh", "-c", $cmd)
-    if ($res.ExitCode -eq 0 -and $res.StdOut) {
-        return $res.StdOut.Trim()
+    # An address works once; the guest script asks the setup server for a new one.
+    $res = Invoke-Guest -Script "bash '$($script:CheckoutDir)/bin/vm/guest-setup-url.sh'"
+    if ($res.ExitCode -eq 0) { return $res.StdOut }
+    return ""
+}
+
+function Open-Address {
+    param([string]$Url)
+    try {
+        Start-Process $Url
+    } catch {
+        Write-PlainNote "Open this address in your browser: $Url"
     }
-    return "http://127.0.0.1:$($script:SetupPort)/"
+}
+
+function Test-ImportNeedsRestartOrFirmware {
+    # Codes that wsl.exe prints when the virtual machine platform is not there.
+    param([string]$Text)
+    return ($Text -match '0x80370102|0x80370114|0x8007019e|0x800701bc|HCS_E_HYPERV_NOT_INSTALLED|HCS_E_SERVICE_NOT_AVAILABLE')
 }
 
 function Invoke-Create {
     $refBranch = if ($Branch) { $Branch } else { $script:DefaultBranch }
 
     if ($Cli -and $Gui) {
-        Write-Host "Error: Choose either -Cli or -Gui, not both." -ForegroundColor Red
+        Write-Problem "Choose either -Cli or -Gui, not both."
         return 2
     }
+    if ($refBranch -notmatch '^[A-Za-z0-9._/-]+$') {
+        Write-Problem "Not a branch name: $refBranch"
+        return 2
+    }
+    if ($Answers -and -not (Test-Path -LiteralPath $Answers -PathType Leaf)) {
+        Write-Problem "Answers file not found: $Answers"
+        return 2
+    }
+    if ($Answers) { $script:Answers = (Resolve-Path -LiteralPath $Answers).ProviderPath }
 
     $hostInfo = Get-HostInfo
     if ($hostInfo.Build -gt 0 -and $hostInfo.Build -lt $script:MinWindowsBuild) {
-        Write-ProgressEvent -Step "check" -Status "failed" -Text "Windows 10 version 2004 (build 19041) or later is required for WSL2."
-        return 1
+        Write-ProgressEvent -Step "check" -Status "failed" -Text "Karakos needs Windows 10 version 2004 (build 19041) or later."
+        return 4
+    }
+    if (Test-VirtualizationOff) {
+        Write-ProgressEvent -Step "check" -Status "failed" -Text "Virtualization is turned off in this PC's firmware settings. The PC maker's support page says how to turn it on."
+        return 4
     }
 
-    if ($Resumed) {
-        Write-ProgressEvent -Step "wsl" -Status "done" -Text "WSL is ready."
-    }
-
-    if (-not (Test-WslInstalled)) {
+    Install-ScriptCopy
+    if (Test-WslInstalled) {
+        Write-ProgressEvent -Step "wsl" -Status "done" -Text "WSL is ready." -Percent 8
+    } else {
         $wslCode = Install-WslFeature
         if ($wslCode -ne 0) { return $wslCode }
     }
 
     $distroExists = Test-KarakosDistroExists
     if ($distroExists -and -not (Test-KarakosMarker)) {
-        Write-ProgressEvent -Step "check" -Status "failed" -Text "Another Linux distribution named '$($script:VmName)' already exists and was not created by this installer. Nothing was changed."
+        Write-ProgressEvent -Step "taken" -Status "failed" -Text "Another Linux machine is called '$($script:VmName)'. This installer did not make it, so nothing was changed."
         return 4
     }
 
@@ -894,186 +1123,264 @@ function Invoke-Create {
             New-Item -ItemType Directory -Force -Path $script:VmDir | Out-Null
         }
 
-        Write-ProgressEvent -Step "import" -Status "running" -Text "Creating the Karakos Linux machine..."
+        Write-ProgressEvent -Step "import" -Status "running" -Text "Making the private Linux machine." -Percent 34
         $imp = Invoke-Wsl -Arguments @("--import", $script:VmName, $script:VmDir, $dl.Path, "--version", "2")
         if ($imp.ExitCode -ne 0) {
-            Write-ProgressEvent -Step "import" -Status "failed" -Text "Could not import the Ubuntu image into WSL2."
-            if ($imp.Output) { Write-Host $imp.Output }
+            [Console]::Error.WriteLine($imp.Output)
+            if (Test-ImportNeedsRestartOrFirmware $imp.Output) {
+                if ($script:WslJustInstalled) { return (Request-Restart) }
+                Write-ProgressEvent -Step "import" -Status "failed" -Text "Windows cannot start a Linux machine. Turn on 'Virtual Machine Platform' in Windows features and virtualization in the PC's firmware settings, then try again."
+                return 4
+            }
+            Write-ProgressEvent -Step "import" -Status "failed" -Text "The private Linux machine could not be made."
             return 1
         }
-
-        Write-ProgressEvent -Step "configure" -Status "running" -Text "Configuring the Karakos Linux machine..."
-        Write-GuestWslConf
-        Write-ProgressEvent -Step "import" -Status "done" -Text "Private Linux machine made."
+        # Marked at once: a run that stops after this point can go on later.
+        $mark = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", "root", "--cd", "/", "--exec", "touch", $script:MarkerFile)
+        if ($mark.ExitCode -ne 0) {
+            [Console]::Error.WriteLine($mark.Output)
+            [void](Invoke-Wsl -Arguments @("--unregister", $script:VmName))
+            Write-ProgressEvent -Step "import" -Status "failed" -Text "The private Linux machine did not start."
+            return 1
+        }
+        # The download is not needed again, and it is 340 MB.
+        Remove-Item -Path $script:CacheDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-ProgressEvent -Step "import" -Status "done" -Text "The private Linux machine is made." -Percent 40
     } else {
-        Write-ProgressEvent -Step "import" -Status "done" -Text "Using existing Karakos Linux machine."
+        Write-ProgressEvent -Step "import" -Status "done" -Text "Going on with the Linux machine that is already here." -Percent 40
+    }
+
+    $confOk = (Invoke-Guest -User "root" -Script "grep -q '^systemd=true' /etc/wsl.conf && id -u $($script:GuestUser) >/dev/null 2>&1").ExitCode -eq 0
+    if (-not $confOk -and -not (Write-GuestWslConf)) {
+        Write-ProgressEvent -Step "configure" -Status "failed" -Text "The private Linux machine could not be prepared."
+        return 1
+    }
+    if ($Disk -gt 0 -and -not $distroExists) {
+        $resize = Invoke-Wsl -Arguments @("--manage", $script:VmName, "--resize", "${Disk}GB")
+        if ($resize.ExitCode -ne 0) {
+            [Console]::Error.WriteLine($resize.Output)
+            Write-PlainNote "The disk limit could not be set. The disk grows as it is used."
+        }
+    }
+
+    $kept = Register-KeepAliveTask
+    if (-not $kept) {
+        Write-PlainNote "Karakos could not be set to start when you sign in. Run 'karakos-vm.ps1 start' after each sign-in."
     }
 
     $bootCode = Invoke-GuestBootstrap -RefBranch $refBranch
     if ($bootCode -ne 0) { return $bootCode }
 
-    Register-KeepAliveTask
-    New-StartMenuShortcut -TargetUrl "http://127.0.0.1:$($script:DashboardPort)"
+    if ($Answers) {
+        if (-not (Copy-AnswersToGuest -Path $Answers)) {
+            Write-ProgressEvent -Step "answers" -Status "failed" -Text "The answers file could not be copied."
+            return 1
+        }
+        Write-ProgressEvent -Step "answers" -Status "done" -Text "The answers file is copied." -Percent 94
+    }
+
+    New-StartMenuShortcut
     Unregister-ResumeRunOnce
 
-    [void](Test-ForwardedPorts -DashboardPort $script:DashboardPort -SetupPort $script:SetupPort)
-
     if ($Cli) {
-        $cliCmd = "cd $($script:CheckoutDir) && python3 bin/setup-cli.py"
-        if ($Answers) {
-            $cliCmd = "$cliCmd --answers '$Answers'"
-        }
-        $cliRes = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "sh", "-c", $cliCmd) -Interactive
-        return $cliRes.ExitCode
-    }
-
-    if ($Gui) {
+        $code = Invoke-GuestTerminal -GuestCommand "cd $($script:CheckoutDir) && exec .venv/bin/python3 bin/setup-cli.py"
+        if ($code -ne 0) { return 1 }
+    } elseif ($Gui) {
         $setupUrl = Get-SetupUrlFromGuest
-        Write-PlainNote "Opening setup in your browser: $setupUrl"
-        try {
-            Start-Process $setupUrl
-        } catch {
-            Write-PlainNote "Open this address in your browser to finish setup: $setupUrl"
+        if ($setupUrl) {
+            if (-not (Wait-LocalPort -Port $script:SetupPort)) {
+                Write-ProgressEvent -Step "setup-url" -Status "failed" -Text "The setup page runs, but Windows cannot reach it on port $($script:SetupPort). Another program may use that port."
+                return 1
+            }
+            Open-Address -Url $setupUrl
+        } elseif (-not (Get-GuestStatusObject).setup_done) {
+            Write-ProgressEvent -Step "setup-url" -Status "failed" -Text "The setup page did not start."
+            return 1
         }
     }
 
+    Write-ProgressEvent -Step "create" -Status "done" -Text "The Karakos Linux machine is ready." -Percent 100
     return 0
 }
 
+function Test-Installed {
+    if ((Test-WslInstalled) -and (Test-KarakosDistroExists)) { return $true }
+    Write-Problem "Karakos is not installed yet."
+    return $false
+}
+
 function Invoke-Start {
-    if (-not (Test-KarakosDistroExists)) {
-        Write-Host "Error: Karakos is not installed yet." -ForegroundColor Red
+    if (-not (Test-Installed)) { return 1 }
+    Write-ProgressEvent -Step "start" -Status "running" -Text "Starting Karakos." -Percent 20
+    $kept = Register-KeepAliveTask
+    # The services start with the machine; this covers a machine that was already up.
+    $res = Invoke-Guest -Script "[ ! -f '$($script:CheckoutDir)/config/.env' ] || systemctl --user start karakos.target"
+    if ($res.ExitCode -ne 0) {
+        [Console]::Error.WriteLine($res.Output)
+        Write-ProgressEvent -Step "start" -Status "failed" -Text "The Linux machine runs, but Karakos did not start in it."
         return 1
     }
-    Register-KeepAliveTask
-    $null = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "true")
-    [void](Test-ForwardedPorts -DashboardPort $script:DashboardPort -SetupPort $script:SetupPort)
+    if (-not $kept) {
+        Write-ProgressEvent -Step "start" -Status "failed" -Text "Karakos started, but Windows may stop it after a few seconds, because its background task could not be made."
+        return 1
+    }
+    Write-ProgressEvent -Step "start" -Status "done" -Text "Karakos is running." -Percent 100
     return 0
 }
 
 function Invoke-Stop {
+    if (-not (Test-Installed)) { return 1 }
+    Write-ProgressEvent -Step "stop" -Status "running" -Text "Stopping Karakos." -Percent 20
     Stop-KeepAliveTask
-    if (Test-KarakosDistroExists) {
-        $res = Invoke-Wsl -Arguments @("--terminate", $script:VmName)
-        return $res.ExitCode
+    # End the services first, so that they can save their work.
+    if (Test-KarakosDistroRunning) {
+        [void](Invoke-Guest -Script "timeout 30 systemctl --user stop karakos.target || true")
     }
+    $res = Invoke-Wsl -Arguments @("--terminate", $script:VmName)
+    if ($res.ExitCode -ne 0) {
+        [Console]::Error.WriteLine($res.Output)
+        Write-ProgressEvent -Step "stop" -Status "failed" -Text "Karakos could not be stopped."
+        return 1
+    }
+    Write-ProgressEvent -Step "stop" -Status "done" -Text "Karakos is stopped. It starts again when you sign in to Windows." -Percent 100
     return 0
 }
 
 function Invoke-Status {
     $status = Get-GuestStatusObject
     if ($Json) {
-        Write-Output ($status | ConvertTo-Json -Compress -Depth 4)
+        Write-Line ($status | ConvertTo-Json -Compress -Depth 4)
         return 0
     }
-    Write-Host "Karakos state: $($status.state)"
-    Write-Host "Setup complete: $($status.setup_done)"
-    if ($status.dashboard_url) { Write-Host "Dashboard: $($status.dashboard_url)" }
-    if ($status.version) { Write-Host "Version: $($status.version)" }
-    Write-Host "Note: $($status.wslconfig_note)"
-    return 0
-}
-
-function Invoke-Open {
-    $status = Get-GuestStatusObject
-    $url = if ($status.dashboard_url) { $status.dashboard_url } else { "http://127.0.0.1:$($script:DashboardPort)" }
-    Start-Process $url
+    Write-Line "State: $($status.state)"
+    Write-Line "Setup done: $(([string]$status.setup_done).ToLowerInvariant())"
+    if ($status.dashboard_url) { Write-Line "Dashboard: $($status.dashboard_url)" }
+    if ($status.version) { Write-Line "Version: $($status.version)" }
+    Write-Line $status.wslconfig_note
     return 0
 }
 
 function Invoke-Url {
     $status = Get-GuestStatusObject
-    if ($status.dashboard_url) {
-        Write-Output $status.dashboard_url
-    } else {
-        Write-Output "http://127.0.0.1:$($script:DashboardPort)"
+    if (-not $status.dashboard_url) {
+        Write-Problem "No dashboard address is available yet."
+        return 1
     }
+    Write-Line $status.dashboard_url
+    return 0
+}
+
+function Invoke-Open {
+    if (-not (Test-Installed)) { return 1 }
+    if (-not (Test-KarakosDistroRunning)) {
+        $code = Invoke-Start
+        if ($code -ne 0) { return $code }
+    }
+    $url = (Get-GuestStatusObject).dashboard_url
+    if ($url) {
+        [void](Wait-LocalPort -Port ([Uri]$url).Port -Seconds 60)
+    } else {
+        $url = Get-SetupUrlFromGuest
+    }
+    if (-not $url) {
+        Write-Problem "Karakos has no page to open yet."
+        return 1
+    }
+    Open-Address -Url $url
     return 0
 }
 
 function Invoke-Password {
     if ([Console]::IsOutputRedirected) {
-        Write-Host "Error: Refusing to print the dashboard password when output is redirected. Run this in a terminal." -ForegroundColor Red
-        return 2
-    }
-    if (-not (Test-KarakosDistroExists)) {
-        Write-Host "Error: Karakos is not installed yet." -ForegroundColor Red
+        Write-Problem "The dashboard password is shown in a terminal only."
         return 1
     }
-    $cmd = "grep -E '^DASHBOARD_PASSWORD=' $($script:CheckoutDir)/config/.env 2>/dev/null | tail -n1 | cut -d= -f2-"
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "sh", "-c", $cmd)
-    if ($res.ExitCode -eq 0 -and $res.StdOut) {
-        Write-Output $res.StdOut.Trim()
-        return 0
+    if (-not (Test-Installed)) { return 1 }
+    $res = Invoke-Guest -Script "grep -E '^DASHBOARD_PASSWORD=' '$($script:CheckoutDir)/config/.env' | tail -n1 | cut -d= -f2-"
+    $value = ([string]$res.StdOut).Trim().Trim('"').Trim("'")
+    if (-not $value) {
+        Write-Problem "There is no dashboard password yet. Finish the setup first."
+        return 1
     }
-    Write-Host "Error: Could not read the dashboard password." -ForegroundColor Red
-    return 1
+    Write-Line $value
+    return 0
 }
 
 function Invoke-SetupUrl {
-    if (-not (Test-KarakosDistroExists)) {
-        Write-Host "Error: Karakos is not installed yet." -ForegroundColor Red
+    if (-not (Test-Installed)) { return 1 }
+    $url = Get-SetupUrlFromGuest
+    if (-not $url) {
+        Write-Problem "The setup page is not running. Karakos may be set up already."
         return 1
     }
-    Write-Output (Get-SetupUrlFromGuest)
+    Write-Line $url
     return 0
 }
 
 function Invoke-Logs {
-    if (-not (Test-KarakosDistroExists)) {
-        Write-Host "Error: Karakos is not installed yet." -ForegroundColor Red
-        return 1
-    }
-    $cmd = "journalctl --user -u 'karakos-*' -n 100 --no-pager"
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "sh", "-c", $cmd) -Interactive
-    return $res.ExitCode
+    if (-not (Test-Installed)) { return 1 }
+    $follow = if ([Console]::IsOutputRedirected) { "-n 100 --no-pager" } else { "-f" }
+    return (Invoke-GuestTerminal -GuestCommand "exec journalctl --user -u 'karakos-*' $follow")
 }
 
 function Invoke-Upgrade {
     param([string]$Ref = "")
-    if (-not (Test-KarakosDistroExists)) {
-        Write-Host "Error: Karakos is not installed yet." -ForegroundColor Red
+    if (-not (Test-Installed)) { return 1 }
+    if (-not $Ref) { $Ref = if ($Branch) { $Branch } else { $script:DefaultBranch } }
+    if ($Ref -notmatch '^[A-Za-z0-9._/-]+$') {
+        Write-Problem "Not a version or branch name: $Ref"
+        return 2
+    }
+    Write-ProgressEvent -Step "upgrade" -Status "running" -Text "Updating Karakos." -Percent 20
+    $res = Invoke-Guest -Script "KARAKOS_REF='$Ref' bash '$($script:CheckoutDir)/bin/native-upgrade.sh' < /dev/null" -OnLine {
+        param($line)
+        [Console]::Error.WriteLine($line)
+    }
+    if ($res.ExitCode -ne 0) {
+        Write-ProgressEvent -Step "upgrade" -Status "failed" -Text "Karakos could not be updated."
         return 1
     }
-    $envPart = ""
-    if ($Ref) { $envPart = "KARAKOS_REF='$Ref' " }
-    $cmd = "cd $($script:CheckoutDir) && ${envPart}bash bin/native-upgrade.sh"
-    $res = Invoke-Wsl -Arguments @("-d", $script:VmName, "-u", $script:GuestUser, "--", "sh", "-c", $cmd) -Interactive
-    return $res.ExitCode
+    Write-ProgressEvent -Step "upgrade" -Status "done" -Text "Karakos is up to date." -Percent 100
+    return 0
 }
 
 function Invoke-Uninstall {
+    # Look before anything is removed: a distribution that somebody else made stays.
+    $distroExists = (Test-WslInstalled) -and (Test-KarakosDistroExists)
+    if ($distroExists -and -not (Test-KarakosMarker)) {
+        Write-ProgressEvent -Step "taken" -Status "failed" -Text "Another Linux machine is called '$($script:VmName)'. This installer did not make it, so nothing was removed."
+        return 4
+    }
     if (-not $Yes) {
-        Write-Host "This deletes the Karakos Linux machine, its settings, its memory and its conversations."
-        Write-Host "WSL, your Discord messages and your other files stay."
+        if ($ProgressJson) {
+            Write-Problem "Uninstall needs -Yes when no one can answer."
+            return 2
+        }
+        Write-Host "This deletes the Karakos Linux machine with its settings, its memory and its conversations."
+        Write-Host "It cannot be undone. WSL, your Discord messages and your other files stay."
         $confirm = Read-Host "Type karakos to confirm"
         if ($confirm.Trim().ToLowerInvariant() -ne "karakos") {
-            Write-Host "Cancelled."
+            Write-Host "Nothing was removed."
             return 1
         }
     }
 
+    Write-ProgressEvent -Step "uninstall" -Status "running" -Text "Removing Karakos." -Percent 20
     Unregister-KeepAliveTask
-    Remove-StartMenuShortcut
-    Unregister-ResumeRunOnce
-
-    if (Test-KarakosDistroExists) {
-        if (-not (Test-KarakosMarker)) {
-            Write-Host "Error: Another Linux distribution named '$($script:VmName)' exists without the Karakos marker. Refusing to remove it." -ForegroundColor Red
-            return 4
-        }
+    if ($distroExists) {
         $res = Invoke-Wsl -Arguments @("--unregister", $script:VmName)
         if ($res.ExitCode -ne 0) {
-            Write-Host "Error: Could not remove the Karakos WSL distribution." -ForegroundColor Red
+            [Console]::Error.WriteLine($res.Output)
+            Write-ProgressEvent -Step "uninstall" -Status "failed" -Text "The Karakos Linux machine could not be removed."
             return 1
         }
     }
-
+    Remove-StartMenuShortcut
+    Unregister-ResumeRunOnce
     if (Test-Path $script:InstallRoot) {
         Remove-Item -Path $script:InstallRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
-
-    Write-PlainNote "Karakos has been uninstalled."
+    Write-ProgressEvent -Step "uninstall" -Status "done" -Text "Karakos is uninstalled." -Percent 100
     return 0
 }
 
@@ -1118,7 +1425,7 @@ function Parse-ExtraArgs {
                 if ($Command -eq "upgrade" -and -not $script:UpgradeRef -and -not $a.StartsWith("-")) {
                     $script:UpgradeRef = $a
                 } else {
-                    Write-Host "Error: Unknown option '$a'." -ForegroundColor Red
+                    Write-Problem "Unknown option '$a'."
                     return 2
                 }
             }
@@ -1145,13 +1452,19 @@ function Main {
         "upgrade"   { return (Invoke-Upgrade -Ref $script:UpgradeRef) }
         "uninstall" { return (Invoke-Uninstall) }
         default {
-            Write-Host "Usage: karakos-vm.ps1 <create|start|stop|status|open|url|password|setup-url|logs|upgrade|uninstall> [options]" -ForegroundColor Red
+            Write-Problem "Usage: karakos-vm.ps1 <create|start|stop|status|open|url|password|setup-url|logs|upgrade|uninstall> [options]"
             return 2
         }
     }
 }
 
 if (-not $NoRun) {
-    $exitCode = Main
-    exit $exitCode
+    try {
+        $exitCode = Main
+    } catch {
+        Write-ProgressEvent -Step "error" -Status "failed" -Text "Something went wrong: $($_.Exception.Message)"
+        [Console]::Error.WriteLine($_.ScriptStackTrace)
+        $exitCode = 1
+    }
+    exit [int](@($exitCode)[-1])
 }

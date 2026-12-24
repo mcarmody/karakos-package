@@ -65,16 +65,18 @@ function Get-KarakosVmScript {
         # Ignore on runtimes where TLS 1.2+ is already forced.
     }
 
-    Write-Step "Downloading Karakos VM helper from branch '$RefBranch'..."
+    if (-not $ProgressJson) { Write-Step "Downloading the Karakos control script ($RefBranch)..." }
     Invoke-WebRequest -Uri $url -OutFile $destPath -UseBasicParsing
     return $destPath
 }
 
-Write-Host ""
-Write-Host "================================" -ForegroundColor Cyan
-Write-Host "  Karakos Installer" -ForegroundColor Cyan
-Write-Host "================================" -ForegroundColor Cyan
-Write-Host ""
+if (-not $ProgressJson) {
+    Write-Host ""
+    Write-Host "================================" -ForegroundColor Cyan
+    Write-Host "  Karakos Installer" -ForegroundColor Cyan
+    Write-Host "================================" -ForegroundColor Cyan
+    Write-Host ""
+}
 
 # --- WSL2 path (default) ---
 if (-not $Docker) {
@@ -102,7 +104,9 @@ if (-not $Docker) {
     }
 
     $vmScript = Get-KarakosVmScript -Repo $KarakosRepo -RefBranch $KarakosBranch
-    $vmArgs = @("create", "-Branch", $KarakosBranch)
+    # A new process: Windows does not run script files by default, and this one
+    # needs -ExecutionPolicy Bypass for itself only.
+    $vmArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $vmScript, "create", "-Branch", $KarakosBranch)
     if ($Memory -gt 0) { $vmArgs += @("-Memory", [string]$Memory) }
     if ($Disk -gt 0)   { $vmArgs += @("-Disk", [string]$Disk) }
     if ($Cpus -gt 0)   { $vmArgs += @("-Cpus", [string]$Cpus) }
@@ -114,9 +118,14 @@ if (-not $Docker) {
     if ($Resumed)      { $vmArgs += "-Resumed" }
     if ($Yes)          { $vmArgs += "-Yes" }
 
-    & $vmScript @vmArgs
-    $vmExit = $LASTEXITCODE
-    if ($null -eq $vmExit) { $vmExit = 0 }
+    & powershell.exe @vmArgs
+    $vmExit = [int]$LASTEXITCODE
+    # Run through `irm | iex` there is no script file, and `exit` would close
+    # the user's window together with the messages in it.
+    if (-not $PSCommandPath) {
+        if ($vmExit -ne 0) { Write-Err "The installation stopped (code $vmExit)." }
+        return
+    }
     exit $vmExit
 }
 
