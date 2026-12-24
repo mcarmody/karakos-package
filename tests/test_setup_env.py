@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 import registry  # noqa: E402
 import settings_schema as schema  # noqa: E402
+import setup_answers as sa  # noqa: E402
 import setup_env  # noqa: E402
 
 GOOD = {
@@ -178,7 +179,7 @@ def test_env_writer_replaces_existing_and_appends_groups(tmp_path):
     assert "# Mail\n" in text
     assert "# Calendar\n" in text
     assert "# Home Assistant\n" in text
-    assert "# Outage alerts\n" in text
+    assert "# Alerts\n" in text
     assert "# GitHub\n" in text
     assert "# Network\n" in text
 
