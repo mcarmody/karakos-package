@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace KarakosSetup
 {
@@ -39,6 +40,53 @@ namespace KarakosSetup
             }
             InstallRoot = Path.Combine(localAppData, "Karakos");
             ScriptPath = Path.Combine(InstallRoot, "bin", "karakos-vm.ps1");
+        }
+
+        // Windows starts the app at sign-in from here: a file in Downloads gets deleted.
+        public string InstalledExePath
+        {
+            get { return Path.Combine(InstallRoot, "KarakosSetup.exe"); }
+        }
+
+        public string EnsureExeInstalled()
+        {
+            string self = Assembly.GetExecutingAssembly().Location;
+            string dest = InstalledExePath;
+            if (string.Equals(self, dest, StringComparison.OrdinalIgnoreCase))
+            {
+                return dest;
+            }
+            try
+            {
+                Directory.CreateDirectory(InstallRoot);
+                File.Copy(self, dest, true);
+            }
+            catch
+            {
+            }
+            return File.Exists(dest) ? dest : self;
+        }
+
+        // The running file cannot delete itself, so a hidden command does it a moment later.
+        public void RemoveInstallRootAfterExit()
+        {
+            string self = Assembly.GetExecutingAssembly().Location;
+            if (!string.Equals(self, InstalledExePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    "cmd.exe", "/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"" + InstallRoot + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Path.GetTempPath();
+                Process.Start(psi);
+            }
+            catch
+            {
+            }
         }
 
         public string EnsureScriptUnpacked()
@@ -135,8 +183,10 @@ namespace KarakosSetup
                 {
                     proc.StartInfo = psi;
                     proc.Start();
+                    // Both pipes at the same time: a full one would stop the script.
+                    Task<string> err = proc.StandardError.ReadToEndAsync();
                     string outText = proc.StandardOutput.ReadToEnd();
-                    string errText = proc.StandardError.ReadToEnd();
+                    string errText = err.Result;
                     proc.WaitForExit();
                     res.ExitCode = proc.ExitCode;
                     res.StdOut = outText ?? "";
@@ -224,7 +274,14 @@ namespace KarakosSetup
                 {
                     if (!p.HasExited)
                     {
-                        p.Kill();
+                        // With its children: the script alone would leave wsl.exe at work.
+                        ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/PID " + p.Id + " /T /F");
+                        psi.UseShellExecute = false;
+                        psi.CreateNoWindow = true;
+                        using (Process k = Process.Start(psi))
+                        {
+                            k.WaitForExit(10000);
+                        }
                     }
                 }
                 catch

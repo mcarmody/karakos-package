@@ -284,7 +284,7 @@ namespace KarakosSetup
             DrawMark(g, markRect, litRays, busy, busyPhase, markColor, offColor, onColor, reducedMotion, false, false);
 
             float textX = markX + markW + 16f * scale;
-            using (Font wordFont = new Font("Segoe UI Semibold", 15f, FontStyle.Regular, GraphicsUnit.Point))
+            using (Font wordFont = new Font("Segoe UI Semibold", 20f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
             using (SolidBrush wordBrush = new SolidBrush(fg))
             {
                 SizeF sz = g.MeasureString("Karakos", wordFont);

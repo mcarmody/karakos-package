@@ -94,6 +94,17 @@ namespace KarakosSetup
             Check(Logic.StatusToState(st, true, false) == AppState.Resumed, "resume -> resumed", "");
             Check(Logic.StatusToState(st, false, true) == AppState.Uninstall, "uninstall -> uninstall", "");
 
+            Check(st.WslInstalled, "wsl assumed when the script does not say", "");
+            Check(!Logic.ParseStatusJson("{\"state\":\"absent\",\"wsl_installed\":false}").WslInstalled, "wsl missing", "");
+            Check(Logic.ParseStatusJson("not json") == null, "unreadable status is null", "");
+            Check(Logic.ParseStatusJson("") == null, "empty status is null", "");
+            CheckEqualInt(0, new StatusInfo().HostMemory, "no invented memory");
+            Check(Logic.ParseStatusJson("\uFEFF" + json) != null, "status with a byte order mark", "");
+
+            StatusInfo stopped = new StatusInfo();
+            stopped.State = "stopped";
+            Check(Logic.StatusToState(stopped, false, false) == AppState.Starting, "stopped -> starting", "");
+
             StatusInfo runningNotSetup = new StatusInfo();
             runningNotSetup.State = "running";
             runningNotSetup.SetupDone = false;
@@ -174,6 +185,14 @@ namespace KarakosSetup
             CheckEqual("done", vis[1].Status, "updated step status");
             CheckEqual("s4", vis[2].Step, "visible step 2");
             Check(!tr.LastPercent.HasValue, "null percent clears last percent", "");
+            tr.Record(new ProgressEvent { Step = "s4", Status = "failed", Text = "It broke", Percent = null });
+            tr.RecordRawLine("raw detail");
+            CheckEqual("It broke", tr.FailedText, "the failed step's sentence is kept");
+            CheckEqual("raw detail", tr.GetLastLine(), "last line is the raw one");
+            tr.Restart();
+            CheckEqual("", tr.FailedText, "restart clears the failure");
+            CheckEqualInt(0, tr.GetVisibleSteps().Count, "restart clears the steps");
+            Check(tr.GetDetailsText().Contains("raw detail"), "restart keeps the details", "");
         }
 
         static void TestConfirmAndTray()
@@ -230,6 +249,20 @@ namespace KarakosSetup
             CheckEqual("size", o.RenderState, "cli state");
             CheckEqual("out.png", o.RenderPath, "cli render path");
             CheckEqualInt(150, o.ScalePercent, "cli scale");
+
+            CliOptions r = new CliOptions();
+            r.Disk = 40;
+            r.Memory = 6;
+            r.Cpus = 2;
+            r.Lan = true;
+            r.Yes = true;
+            CheckEqual("--resume --disk 40 --memory 6 --cpus 2 --lan --yes", r.ToResumeArguments(), "resume arguments");
+            CliOptions back = CliOptions.Parse(r.ToResumeArguments().Split(' '));
+            CheckEqual("create -Gui -ProgressJson -Disk 40 -Memory 6 -Cpus 2 -Lan -Yes -Resumed",
+                string.Join(" ", back.ToCreateArguments().ToArray()), "the choices come back after the restart");
+            CheckEqualInt(0, CliOptions.Parse(new string[] { "--disk", "x;y" }).Disk, "a bad number is ignored");
+            Check(Logic.IsWebAddress("http://127.0.0.1:3000/"), "web address", "");
+            Check(!Logic.IsWebAddress("calc.exe") && !Logic.IsWebAddress("file:///c:/x") && !Logic.IsWebAddress(null), "not a web address", "");
         }
     }
 }

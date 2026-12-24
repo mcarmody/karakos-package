@@ -46,18 +46,10 @@ namespace KarakosSetup
 
                 using (EventWaitHandle activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName))
                 {
-                    ScriptRunner runner = new ScriptRunner();
-                    if (opts.Tray)
+                    using (AppShell shell = new AppShell(new ScriptRunner(), activateEvent, opts))
                     {
-                        using (TrayAppContext ctx = new TrayAppContext(runner, activateEvent))
-                        {
-                            Application.Run(ctx);
-                        }
-                        return 0;
+                        Application.Run(shell);
                     }
-
-                    MainForm form = new MainForm(runner, opts, activateEvent);
-                    Application.Run(form);
                 }
             }
             return 0;

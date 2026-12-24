@@ -18,6 +18,8 @@ namespace KarakosSetup
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "Karakos";
+        private const string RunOnceKeyPath = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+        private const string RunOnceValueName = "KarakosSetupResume";
         private const uint BCM_SETSHIELD = 0x160C;
         private const int BaseWidth = 560;
         private const int TallHeight = 440;
@@ -29,12 +31,20 @@ namespace KarakosSetup
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+        private const int WM_DPICHANGED = 0x02E0;
+
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+        // True when the machine exists as the window closes: then the icon by the clock stays.
+        public bool MachineExists { get; private set; }
+        public bool Uninstalled { get; private set; }
+
         private readonly ScriptRunner _runner;
         private readonly CliOptions _options;
-        private readonly EventWaitHandle _activateEvent;
         private readonly ProgressTracker _tracker;
         private readonly System.Windows.Forms.Timer _animTimer;
         private readonly System.Windows.Forms.Timer _pollTimer;
@@ -46,6 +56,7 @@ namespace KarakosSetup
         private bool _installRunning;
         private bool _useMemoryLimit;
         private bool _useLan;
+        private bool _approved;
         private int _selectedMemory;
         private int _selectedCpus;
         private int _selectedDisk;
@@ -56,7 +67,9 @@ namespace KarakosSetup
         private float _scale;
         private bool _renderOnly;
         private Thread _workerThread;
-        private Thread _activateThread;
+        private string _failureHeading;
+        private string _failureBody;
+        private MethodInvoker _retry;
         private volatile bool _disposing;
 
         private Panel _bandPanel;
@@ -82,21 +95,23 @@ namespace KarakosSetup
         private Label _waitLabel;
         private Icon _appIcon;
 
-        public MainForm(ScriptRunner runner, CliOptions options, EventWaitHandle activateEvent)
+        public MainForm(ScriptRunner runner, CliOptions options) : this(runner, options, 0f)
+        {
+        }
+
+        // A scale above zero draws pictures only: no status, no timers.
+        private MainForm(ScriptRunner runner, CliOptions options, float renderScale)
         {
             _runner = runner;
             _options = options ?? new CliOptions();
-            _activateEvent = activateEvent;
             _tracker = new ProgressTracker();
             _status = new StatusInfo();
-            _limits = Logic.ComputeFormLimits(_status);
-            _selectedMemory = 6;
-            _selectedCpus = _limits.CpusDefault;
-            _selectedDisk = _limits.DiskDefault;
+            _renderOnly = renderScale > 0f;
             _pendingWslConfig = "";
             _failureNote = "";
-            _scale = 1f;
-            _renderOnly = false;
+            _failureHeading = "";
+            _failureBody = "";
+            ApplyLimits();
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 50;
@@ -106,15 +121,68 @@ namespace KarakosSetup
             _pollTimer.Interval = 3000;
             _pollTimer.Tick += OnPollTick;
 
+            AutoScaleMode = AutoScaleMode.None;
+            _scale = _renderOnly ? renderScale : WindowScale();
             InitializeChrome();
-            SetState(AppState.Size);
-
             if (!_renderOnly)
             {
-                StartActivateListener();
-                Shown += OnFirstShown;
                 FormClosing += OnMainFormClosing;
             }
+        }
+
+        // Every size and font here is multiplied by this, so the window looks the same at 100, 150 and 200 percent.
+        private float WindowScale()
+        {
+            try
+            {
+                uint dpi = GetDpiForWindow(Handle);
+                if (dpi > 0)
+                {
+                    return dpi / 96f;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+            using (Graphics g = CreateGraphics())
+            {
+                return g.DpiX / 96f;
+            }
+        }
+
+        private Font F(string family, float points)
+        {
+            return new Font(family, points * 96f / 72f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_DPICHANGED && !_renderOnly && _bandPanel != null)
+            {
+                float next = ((int)(m.WParam.ToInt64() & 0xFFFF)) / 96f;
+                if (next > 0f && Math.Abs(next - _scale) > 0.01f)
+                {
+                    _scale = next;
+                    string typed = _confirmBox != null ? _confirmBox.Text : "";
+                    Font = F("Segoe UI", 9f);
+                    _bandPanel.Height = S(BandHeight);
+                    _stripPanel.Height = S(StripHeight);
+                    SetState(_state);
+                    if (_confirmBox != null)
+                    {
+                        _confirmBox.Text = typed;
+                    }
+                }
+            }
+        }
+
+        private void ApplyLimits()
+        {
+            _limits = Logic.ComputeFormLimits(_status);
+            _selectedDisk = _limits.DiskDefault;
+            _selectedCpus = _limits.CpusDefault;
+            _selectedMemory = Math.Max(_limits.MemoryMin, Math.Min(_limits.MemoryMax, 6));
         }
 
         private void InitializeChrome()
@@ -124,11 +192,9 @@ namespace KarakosSetup
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96f, 96f);
             BackColor = SystemColors.Window;
             ForeColor = SystemColors.ControlText;
-            Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            Font = F("Segoe UI", 9f);
             ClientSize = new Size(S(BaseWidth), S(TallHeight));
             DoubleBuffered = true;
 
@@ -166,94 +232,158 @@ namespace KarakosSetup
             return (int)Math.Round(px * _scale);
         }
 
-        private void OnFirstShown(object sender, EventArgs e)
+        // Looks first and shows the window after that, so it never opens with the wrong page.
+        public void Begin()
         {
+            IntPtr unused = Handle;   // BeginInvoke needs it before the window is shown
             if (_options.Uninstall)
             {
-                SetState(AppState.Uninstall);
+                MachineExists = true;
+                ShowState(AppState.Uninstall);
+                return;
+            }
+            Look();
+        }
+
+        private void ShowState(AppState state)
+        {
+            SetState(state);
+            BringUp();
+        }
+
+        public void BringUp()
+        {
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            Show();
+            BringToFront();
+            Activate();
+            SetForegroundWindow(Handle);
+        }
+
+        private void Look()
+        {
+            ThreadPool.QueueUserWorkItem(delegate(object unused)
+            {
+                ScriptResult res = _runner.RunStatus();
+                StatusInfo st = res.ExitCode == 0 ? Logic.ParseStatusJson(res.StdOut) : null;
+                SafeInvoke(delegate { OnLooked(st, res); });
+            });
+        }
+
+        private void OnLooked(StatusInfo st, ScriptResult res)
+        {
+            if (st == null)
+            {
+                Fail("Karakos could not start",
+                    "Windows did not answer what this PC has. Try again; if it happens again, restart the PC.",
+                    LastLineOf(res), Look);
+                return;
+            }
+            _status = st;
+            ApplyLimits();
+            MachineExists = st.State != "absent";
+
+            if (_options.Resume)
+            {
+                if (_options.Disk > 0) { _selectedDisk = _options.Disk; }
+                _tracker.Seed("wsl", "done", "WSL is ready");
+                _tracker.Seed("download", "running", "Downloading Ubuntu");
+                ShowState(AppState.Resumed);
+                StartCreate();
                 return;
             }
 
+            AppState target = Logic.StatusToState(st, false, false);
+            if (target == AppState.Starting)
+            {
+                StartMachine();
+            }
+            else if (target == AppState.Done)
+            {
+                EnsureStartAtSignIn();
+                OpenUrl(st.DashboardUrl);
+                Close();
+            }
+            else if (target == AppState.Browser)
+            {
+                // Also the way on when the installation stopped inside the machine.
+                OpenSetup();
+            }
+            else
+            {
+                ShowState(target);
+            }
+        }
+
+        private static string LastLineOf(ScriptResult res)
+        {
+            string text = ((res.StdErr ?? "").Trim().Length > 0 ? res.StdErr : res.StdOut) ?? "";
+            string[] lines = text.Trim().Split('\n');
+            return Logic.SanitizeDetailLine(lines[lines.Length - 1].Trim());
+        }
+
+        private void Fail(string heading, string body, string note, MethodInvoker retry)
+        {
+            _failureHeading = heading;
+            _failureBody = body;
+            _failureNote = note ?? "";
+            _retry = retry;
+            _tracker.RecordRawLine(_failureNote);
+            ShowState(AppState.Failed);
+        }
+
+        // Only a running machine can say whether its setup is done, so a stopped one starts first.
+        private void StartMachine()
+        {
+            ShowState(AppState.Starting);
             ThreadPool.QueueUserWorkItem(delegate(object unused)
             {
-                StatusInfo st = FetchStatus();
-                AppState target = Logic.StatusToState(st, _options.Resume, _options.Uninstall);
+                ScriptResult res = _runner.RunAndCapture(new string[] { "start" });
                 SafeInvoke(delegate
                 {
-                    _status = st;
-                    _limits = Logic.ComputeFormLimits(st);
-                    _selectedDisk = _limits.DiskDefault;
-                    _selectedCpus = _limits.CpusDefault;
-                    _selectedMemory = Math.Max(_limits.MemoryMin, Math.Min(_limits.MemoryMax, 6));
-
-                    if (_options.Resume)
+                    if (res.ExitCode == 0)
                     {
-                        _tracker.Seed("wsl", "done", "WSL is ready");
-                        _tracker.Seed("download", "running", "Downloading Ubuntu");
-                        SetState(AppState.Resumed);
-                        StartCreate(false);
-                        return;
+                        Look();
                     }
-
-                    if (target == AppState.Done)
+                    else
                     {
-                        EnsureStartAtSignIn();
-                        if (!string.IsNullOrEmpty(st.DashboardUrl))
-                        {
-                            OpenUrl(st.DashboardUrl);
-                        }
-                        Close();
-                        return;
+                        Fail("Karakos did not start", "Its Linux machine is there, but it did not start. Try again; if it happens again, restart the PC.",
+                            LastLineOf(res), StartMachine);
                     }
-
-                    if (target == AppState.Browser)
-                    {
-                        SetState(AppState.Browser);
-                        OpenSetupUrlInBackground();
-                        _pollTimer.Start();
-                        return;
-                    }
-
-                    SetState(target);
                 });
             });
         }
 
-        private void StartActivateListener()
+        private void OpenSetup()
         {
-            if (_activateEvent == null)
+            EnsureStartAtSignIn();
+            ThreadPool.QueueUserWorkItem(delegate(object unused)
             {
-                return;
-            }
-            _activateThread = new Thread(delegate()
-            {
-                while (!_disposing)
+                ScriptResult res = _runner.RunAndCapture(new string[] { "setup-url" });
+                string url = (res.StdOut ?? "").Trim();
+                SafeInvoke(delegate
                 {
-                    try
+                    if (res.ExitCode == 0 && Logic.IsWebAddress(url))
                     {
-                        if (_activateEvent.WaitOne(500))
+                        OpenUrl(url);
+                        if (_state != AppState.Browser || !Visible)
                         {
-                            SafeInvoke(delegate
-                            {
-                                if (WindowState == FormWindowState.Minimized)
-                                {
-                                    WindowState = FormWindowState.Normal;
-                                }
-                                Show();
-                                BringToFront();
-                                Activate();
-                                SetForegroundWindow(Handle);
-                            });
+                            ShowState(AppState.Browser);
                         }
+                        _pollTimer.Start();
                     }
-                    catch
+                    else
                     {
-                        break;
+                        // The machine is there without a setup page: the installation stopped on the way, and create goes on.
+                        Fail("The setup page does not answer",
+                            "Karakos may have stopped before it was ready. Try again: finished steps are kept.",
+                            LastLineOf(res), StartCreate);
                     }
-                }
+                });
             });
-            _activateThread.IsBackground = true;
-            _activateThread.Start();
         }
 
         private void SafeInvoke(MethodInvoker action)
@@ -311,19 +441,28 @@ namespace KarakosSetup
                 _pollTimer.Stop();
                 return;
             }
+            // One question at a time: each one starts a PowerShell.
+            _pollTimer.Stop();
             ThreadPool.QueueUserWorkItem(delegate(object unused)
             {
                 StatusInfo st = FetchStatus();
-                if (st.SetupDone)
+                SafeInvoke(delegate
                 {
-                    SafeInvoke(delegate
+                    if (_state != AppState.Browser)
                     {
-                        _pollTimer.Stop();
+                        return;
+                    }
+                    if (st != null && st.SetupDone)
+                    {
                         _status = st;
                         EnsureStartAtSignIn();
-                        SetState(AppState.Done);
-                    });
-                }
+                        ShowState(AppState.Done);
+                    }
+                    else
+                    {
+                        _pollTimer.Start();
+                    }
+                });
             });
         }
 
@@ -343,50 +482,47 @@ namespace KarakosSetup
         private StatusInfo FetchStatus()
         {
             ScriptResult res = _runner.RunStatus();
-            if (res.ExitCode == 0 && !string.IsNullOrEmpty(res.StdOut))
+            return res.ExitCode == 0 ? Logic.ParseStatusJson(res.StdOut) : null;
+        }
+
+        public static void OpenUrl(string url)
+        {
+            if (!Logic.IsWebAddress(url))
             {
-                return Logic.ParseStatusJson(res.StdOut);
+                return;
             }
-            return new StatusInfo();
-        }
-
-        private void OpenSetupUrlInBackground()
-        {
-            ThreadPool.QueueUserWorkItem(delegate(object unused)
-            {
-                ScriptResult res = _runner.RunAndCapture(new string[] { "setup-url" });
-                if (res.ExitCode == 0 && !string.IsNullOrEmpty(res.StdOut))
-                {
-                    string url = res.StdOut.Trim();
-                    if (url.StartsWith("http://") || url.StartsWith("https://"))
-                    {
-                        OpenUrl(url);
-                    }
-                }
-            });
-        }
-
-        private static void OpenUrl(string url)
-        {
             try
             {
-                Process.Start(url);
+                Process.Start(url.Trim());
             }
             catch
             {
             }
         }
 
-        public static void EnsureStartAtSignIn()
+        private void EnsureStartAtSignIn()
+        {
+            MachineExists = true;
+            string exe = _runner.EnsureExeInstalled();
+            SetRegistryValue(RunKeyPath, RunValueName, "\"" + exe + "\" --tray");
+        }
+
+        // After the restart Windows opens the window once, with the same choices.
+        private void RegisterResume()
+        {
+            string exe = _runner.EnsureExeInstalled();
+            SetRegistryValue(RunOnceKeyPath, RunOnceValueName, "\"" + exe + "\" " + CurrentChoices().ToResumeArguments());
+        }
+
+        private static void SetRegistryValue(string path, string name, string value)
         {
             try
             {
-                string exePath = Application.ExecutablePath;
-                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(path))
                 {
                     if (key != null)
                     {
-                        key.SetValue(RunValueName, "\"" + exePath + "\" --tray");
+                        key.SetValue(name, value);
                     }
                 }
             }
@@ -474,8 +610,9 @@ namespace KarakosSetup
             int y = padTop;
 
             _headingLabel = new Label();
-            _headingLabel.Text = copy.Heading;
-            _headingLabel.Font = new Font("Segoe UI Semibold", (state == AppState.Cancel ? 11.5f : 14f), FontStyle.Regular, GraphicsUnit.Point);
+            bool ownFailure = state == AppState.Failed && !_renderOnly;
+            _headingLabel.Text = ownFailure && _failureHeading.Length > 0 ? _failureHeading : copy.Heading;
+            _headingLabel.Font = F("Segoe UI Semibold", state == AppState.Cancel ? 11.5f : 14f);
             _headingLabel.ForeColor = SystemColors.ControlText;
             _headingLabel.Location = new Point(padX, y);
             _headingLabel.Size = new Size(innerW, S(state == AppState.Cancel ? 24 : 28));
@@ -483,13 +620,13 @@ namespace KarakosSetup
             y += _headingLabel.Height + S(4);
 
             string bodyText = copy.Text;
-            if (state == AppState.Failed && !string.IsNullOrEmpty(_failureNote) && _renderOnly)
+            if ((ownFailure || (state == AppState.Unsupported && !_renderOnly)) && _failureBody.Length > 0)
             {
-                bodyText = copy.Text;
+                bodyText = _failureBody;
             }
             _textLabel = new Label();
             _textLabel.Text = bodyText;
-            _textLabel.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            _textLabel.Font = F("Segoe UI", 9f);
             _textLabel.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText;
             _textLabel.Location = new Point(padX, y);
             int textH = MeasureWrappedHeight(bodyText, _textLabel.Font, innerW);
@@ -510,16 +647,17 @@ namespace KarakosSetup
                 }
                 TextBox codeBox = new TextBox();
                 codeBox.Multiline = true;
+                codeBox.TabStop = false;
                 codeBox.ReadOnly = true;
                 codeBox.BorderStyle = BorderStyle.FixedSingle;
                 codeBox.BackColor = SystemColors.Control;
                 codeBox.ForeColor = SystemColors.ControlText;
-                codeBox.Font = new Font("Consolas", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+                codeBox.Font = F("Consolas", 9.5f);
                 codeBox.Text = preview.Replace("\n", Environment.NewLine);
                 codeBox.Location = new Point(padX, y);
                 codeBox.Size = new Size(innerW, S(68));
                 _contentPanel.Controls.Add(codeBox);
-                y += codeBox.Height + S(10);
+                y += codeBox.Height + S(6);
 
                 Label tail = new Label();
                 tail.Text = "The change starts the next time Linux restarts.";
@@ -527,6 +665,14 @@ namespace KarakosSetup
                 tail.Location = new Point(padX, y);
                 tail.Size = new Size(innerW, S(20));
                 _contentPanel.Controls.Add(tail);
+            }
+            else if (state == AppState.Starting)
+            {
+                _progressBar = new ProgressBar();
+                _progressBar.Style = ProgressBarStyle.Marquee;
+                _progressBar.Location = new Point(padX, y);
+                _progressBar.Size = new Size(innerW, S(15));
+                _contentPanel.Controls.Add(_progressBar);
             }
             else if (state == AppState.Progress || state == AppState.Resumed)
             {
@@ -559,13 +705,14 @@ namespace KarakosSetup
                     _detailsBox.Multiline = true;
                     _detailsBox.ReadOnly = true;
                     _detailsBox.ScrollBars = ScrollBars.Vertical;
-                    _detailsBox.Font = new Font("Consolas", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
+                    _detailsBox.Font = F("Consolas", 8.5f);
                     _detailsBox.BackColor = SystemColors.Control;
                     _detailsBox.ForeColor = SystemColors.ControlText;
                     _detailsBox.Location = new Point(padX, y + S(10));
                     _detailsBox.Size = new Size(innerW, S(DetailsGrow - 18));
-                    _detailsBox.Text = _tracker.GetDetailsText();
+                    _detailsBox.TabStop = false;
                     _contentPanel.Controls.Add(_detailsBox);
+                    RefreshDetails();
                 }
             }
             else if (state == AppState.Browser)
@@ -595,18 +742,15 @@ namespace KarakosSetup
             }
             else if (state == AppState.Failed)
             {
-                string raw = string.IsNullOrEmpty(_failureNote) ? _tracker.GetLastLine() : _failureNote;
-                if (string.IsNullOrEmpty(raw))
-                {
-                    raw = "download: connection closed after 212 MB of 598 MB";
-                }
                 TextBox errBox = new TextBox();
+                errBox.TabStop = false;
+                errBox.Visible = _failureNote.Length > 0;
                 errBox.ReadOnly = true;
                 errBox.BorderStyle = BorderStyle.FixedSingle;
                 errBox.BackColor = SystemColors.Control;
                 errBox.ForeColor = SystemColors.ControlText;
-                errBox.Font = new Font("Consolas", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
-                errBox.Text = raw;
+                errBox.Font = F("Consolas", 8.5f);
+                errBox.Text = _failureNote;
                 errBox.Location = new Point(padX, y);
                 errBox.Size = new Size(innerW, S(28));
                 _contentPanel.Controls.Add(errBox);
@@ -641,7 +785,7 @@ namespace KarakosSetup
         {
             Label memTitle = new Label();
             memTitle.Text = "Memory";
-            memTitle.Font = new Font("Segoe UI Semibold", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            memTitle.Font = F("Segoe UI Semibold", 9f);
             memTitle.Location = new Point(padX, y);
             memTitle.Size = new Size(innerW, S(18));
             _contentPanel.Controls.Add(memTitle);
@@ -702,16 +846,16 @@ namespace KarakosSetup
             Label memHelp = new Label();
             memHelp.Text = _useMemoryLimit
                 ? "The limit counts for every Linux app on this PC. You see the change before it is saved."
-                : "Without a limit, Windows gives Linux up to half of this PC's " + _status.HostMemory + " GB.";
+                : "Without a limit, Windows gives Linux up to half of this PC's " + (_status.HostMemory > 0 ? _status.HostMemory + " GB." : "memory.");
             memHelp.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText;
             memHelp.Location = new Point(padX, y);
             memHelp.Size = new Size(innerW, S(18));
             _contentPanel.Controls.Add(memHelp);
-            y += S(30);
+            y += S(26);
 
             Label diskTitle = new Label();
             diskTitle.Text = "Disk";
-            diskTitle.Font = new Font("Segoe UI Semibold", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            diskTitle.Font = F("Segoe UI Semibold", 9f);
             diskTitle.Location = new Point(padX, y);
             diskTitle.Size = new Size(S(200), S(18));
             _contentPanel.Controls.Add(diskTitle);
@@ -733,16 +877,16 @@ namespace KarakosSetup
             y += S(19);
 
             Label diskHelp = new Label();
-            diskHelp.Text = _status.HostDiskFree + " GB is free on C:.";
+            diskHelp.Text = _status.HostDiskFree > 0 ? _status.HostDiskFree + " GB is free on C:." : "It takes this space only as it fills.";
             diskHelp.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : SystemColors.GrayText;
             diskHelp.Location = new Point(padX, y);
             diskHelp.Size = new Size(S(300), S(18));
             _contentPanel.Controls.Add(diskHelp);
-            y += S(32);
+            y += S(27);
 
             _chkLan = new CheckBox();
             _chkLan.Text = "Reach Karakos from other devices at home";
-            _chkLan.Font = new Font("Segoe UI Semibold", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            _chkLan.Font = F("Segoe UI Semibold", 9f);
             _chkLan.Checked = _useLan;
             _chkLan.Location = new Point(padX, y);
             _chkLan.Size = new Size(innerW, S(20));
@@ -765,6 +909,16 @@ namespace KarakosSetup
             {
                 _useMemoryLimit = nextLimit;
                 SetState(_useMemoryLimit ? AppState.Limit : AppState.Size);
+            }
+        }
+
+        private void RefreshDetails()
+        {
+            if (_detailsBox != null)
+            {
+                _detailsBox.Text = _tracker.GetDetailsText();
+                _detailsBox.SelectionStart = _detailsBox.TextLength;
+                _detailsBox.ScrollToCaret();
             }
         }
 
@@ -870,7 +1024,19 @@ namespace KarakosSetup
                 AcceptButton = _mainButton;
             }
 
+            if (_mainButton != null) { _mainButton.TabIndex = 0; }
+            if (_otherButton != null) { _otherButton.TabIndex = 1; }
+            if (_detailsButton != null) { _detailsButton.TabIndex = 2; }
             _stripPanel.ResumeLayout();
+            // The key press goes to the main button, or to the field that has to be filled first.
+            if (_confirmBox != null)
+            {
+                ActiveControl = _confirmBox;
+            }
+            else
+            {
+                ActiveControl = _mainButton ?? _otherButton;
+            }
         }
 
         private int MeasureButtonWidth(string text)
@@ -903,14 +1069,17 @@ namespace KarakosSetup
                     }
                     else
                     {
-                        StartCreate(false);
+                        AskOrCreate();
                     }
                     break;
                 case AppState.WslConfig:
-                    StartCreate(true);
+                    _approved = true;
+                    AskOrCreate();
                     break;
                 case AppState.Admin:
-                    StartCreate(false);
+                    // -Yes lets the script install WSL. Without a limit or the network box it changes nothing else.
+                    _approved = true;
+                    StartCreate();
                     break;
                 case AppState.Restart:
                     try
@@ -926,18 +1095,15 @@ namespace KarakosSetup
                     SetState(AppState.Progress);
                     break;
                 case AppState.Browser:
-                    OpenSetupUrlInBackground();
+                    OpenSetup();
                     break;
                 case AppState.Done:
-                    EnsureStartAtSignIn();
-                    if (!string.IsNullOrEmpty(_status.DashboardUrl))
-                    {
-                        OpenUrl(_status.DashboardUrl);
-                    }
+                    OpenUrl(_status.DashboardUrl);
                     Close();
                     break;
                 case AppState.Failed:
-                    StartCreate(false);
+                    MethodInvoker again = _retry ?? StartCreate;
+                    again();
                     break;
                 case AppState.Unsupported:
                     OpenUrl(Logic.MicrosoftWslGuideUrl);
@@ -964,7 +1130,8 @@ namespace KarakosSetup
                     _useMemoryLimit = false;
                     _useLan = false;
                     _pendingWslConfig = "";
-                    StartCreate(false);
+                    _approved = false;
+                    AskOrCreate();
                     break;
                 case AppState.Progress:
                 case AppState.Resumed:
@@ -1000,7 +1167,7 @@ namespace KarakosSetup
 
                 Label h = new Label();
                 h.Text = "Stop installing?";
-                h.Font = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Point);
+                h.Font = F("Segoe UI Semibold", 11.5f);
                 h.Location = new Point(S(20), S(18));
                 h.Size = new Size(S(320), S(24));
                 dlg.Controls.Add(h);
@@ -1035,7 +1202,7 @@ namespace KarakosSetup
                 dlg.AcceptButton = btnKeep;
                 dlg.CancelButton = btnKeep;
 
-                if (dlg.ShowDialog(this) == DialogResult.Yes)
+                if (dlg.ShowDialog(this) == DialogResult.Yes && _installRunning)
                 {
                     _installRunning = false;
                     _runner.KillCurrent();
@@ -1044,41 +1211,123 @@ namespace KarakosSetup
             }
         }
 
-        private void StartCreate(bool approvedWslConfig)
+        private CliOptions CurrentChoices()
+        {
+            CliOptions c = new CliOptions();
+            c.Resume = _options.Resume;
+            c.Disk = _selectedDisk;
+            if (_options.Resume)
+            {
+                c.Memory = _options.Memory;
+                c.Cpus = _options.Cpus;
+                c.Lan = _options.Lan;
+                c.Yes = _options.Yes;
+                return c;
+            }
+            if (_useMemoryLimit)
+            {
+                c.Memory = _selectedMemory;
+                c.Cpus = _selectedCpus;
+            }
+            c.Lan = _useLan;
+            c.Yes = _approved;
+            return c;
+        }
+
+        // Windows asks for permission when WSL is missing; the window says first what for.
+        private void AskOrCreate()
+        {
+            if (!_status.WslInstalled)
+            {
+                SetState(AppState.Admin);
+            }
+            else
+            {
+                StartCreate();
+            }
+        }
+
+        private void StartCreate()
         {
             _installRunning = true;
             _failureNote = "";
             if (_state != AppState.Resumed)
             {
+                _tracker.Restart();
                 SetState(AppState.Progress);
             }
 
-            List<string> args = new List<string>();
-            args.Add("create");
-            args.Add("-Gui");
-            args.Add("-ProgressJson");
-            args.Add("-Disk");
-            args.Add(_selectedDisk.ToString());
-            if (_useMemoryLimit)
+            RunWorker(CurrentChoices().ToCreateArguments(), delegate(int code, StatusInfo st)
             {
-                args.Add("-Memory");
-                args.Add(_selectedMemory.ToString());
-                args.Add("-Cpus");
-                args.Add(_selectedCpus.ToString());
-            }
-            if (_useLan)
-            {
-                args.Add("-Lan");
-            }
-            if (approvedWslConfig)
-            {
-                args.Add("-Yes");
-            }
-            if (_options.Resume)
-            {
-                args.Add("-Resumed");
-            }
+                _installRunning = false;
+                if (code == 0)
+                {
+                    EnsureStartAtSignIn();
+                    if (st != null && st.SetupDone)
+                    {
+                        _status = st;
+                        ShowState(AppState.Done);
+                    }
+                    else
+                    {
+                        // The script has opened the setup page.
+                        ShowState(AppState.Browser);
+                        _pollTimer.Start();
+                    }
+                    return;
+                }
+                if (st != null)
+                {
+                    MachineExists = st.State != "absent";
+                }
+                AppState next = Logic.ExitCodeToState(code, _tracker.LastStep, _tracker.FailedText);
+                _failureHeading = "";
+                _failureBody = _tracker.FailedText.Length > 0 ? _tracker.FailedText : "Try again. Finished steps are kept.";
+                if (next == AppState.Failed)
+                {
+                    Fail("", _failureBody, LastRawLine(), StartCreate);
+                    return;
+                }
+                if (next == AppState.Restart)
+                {
+                    RegisterResume();
+                }
+                ShowState(next);
+            });
+        }
 
+        private string LastRawLine()
+        {
+            string last = _tracker.GetLastLine();
+            // The sentence above the box says it already.
+            return last.EndsWith(_tracker.FailedText) && _tracker.FailedText.Length > 0 ? "" : last;
+        }
+
+        private void StartUninstall()
+        {
+            _tracker.Restart();
+            SetState(AppState.Removing);
+            List<string> args = new List<string>(new string[] { "uninstall", "-Yes", "-ProgressJson" });
+            RunWorker(args, delegate(int code, StatusInfo st)
+            {
+                if (code == 0)
+                {
+                    RemoveStartAtSignIn();
+                    MachineExists = false;
+                    Uninstalled = true;
+                    ShowState(AppState.Gone);
+                }
+                else
+                {
+                    Fail("Karakos is not uninstalled",
+                        _tracker.FailedText.Length > 0 ? _tracker.FailedText : "Something stopped it. Try again.",
+                        LastRawLine(), StartUninstall);
+                }
+            });
+        }
+
+        private void RunWorker(List<string> args, Action<int, StatusInfo> finished)
+        {
             _workerThread = new Thread(delegate()
             {
                 int code = _runner.RunStreaming(
@@ -1094,100 +1343,44 @@ namespace KarakosSetup
                         {
                             _tracker.RecordRawLine(line);
                         }
-                        SafeInvoke(delegate
-                        {
-                            if (_state == AppState.Resumed && ev != null && ev.Step != "wsl" && ev.Step != "download")
-                            {
-                                SetState(AppState.Progress);
-                            }
-                            if (_progressBar != null)
-                            {
-                                if (_tracker.LastPercent.HasValue)
-                                {
-                                    _progressBar.Style = ProgressBarStyle.Continuous;
-                                    _progressBar.Value = Math.Max(0, Math.Min(100, _tracker.LastPercent.Value));
-                                }
-                                else
-                                {
-                                    _progressBar.Style = ProgressBarStyle.Marquee;
-                                }
-                            }
-                            RefreshStepLabels();
-                            if (_detailsBox != null)
-                            {
-                                _detailsBox.Text = _tracker.GetDetailsText();
-                            }
-                        });
+                        SafeInvoke(delegate { ShowProgress(ev); });
                     },
                     delegate(string errLine)
                     {
                         _tracker.RecordRawLine(errLine);
                     });
-
-                SafeInvoke(delegate
-                {
-                    _installRunning = false;
-                    if (code == 0)
-                    {
-                        StatusInfo st = FetchStatus();
-                        _status = st;
-                        if (st.SetupDone)
-                        {
-                            EnsureStartAtSignIn();
-                            SetState(AppState.Done);
-                        }
-                        else
-                        {
-                            SetState(AppState.Browser);
-                            _pollTimer.Start();
-                        }
-                    }
-                    else
-                    {
-                        _failureNote = _tracker.GetLastLine();
-                        AppState next = Logic.ExitCodeToState(code, _tracker.LastStep, _tracker.LastText);
-                        SetState(next);
-                    }
-                });
+                StatusInfo st = args[0] == "create" ? FetchStatus() : null;
+                SafeInvoke(delegate { finished(code, st); });
             });
             _workerThread.IsBackground = true;
             _workerThread.Start();
         }
 
-        private void StartUninstall()
+        private void ShowProgress(ProgressEvent ev)
         {
-            SetState(AppState.Removing);
-            _workerThread = new Thread(delegate()
+            if (_state == AppState.Resumed && ev != null && ev.Step != "wsl" && ev.Step != "download" && ev.Step != "info")
             {
-                int code = _runner.RunStreaming(
-                    new string[] { "uninstall", "-Yes", "-ProgressJson" },
-                    delegate(string line)
-                    {
-                        ProgressEvent ev = Logic.ParseProgressLine(line);
-                        if (ev != null) _tracker.Record(ev);
-                        else _tracker.RecordRawLine(line);
-                    },
-                    delegate(string err)
-                    {
-                        _tracker.RecordRawLine(err);
-                    });
-
-                SafeInvoke(delegate
+                SetState(AppState.Progress);
+            }
+            if (_state != AppState.Progress && _state != AppState.Resumed)
+            {
+                return;
+            }
+            if (_progressBar != null)
+            {
+                int? percent = _tracker.LastPercent;
+                if (percent.HasValue)
                 {
-                    if (code == 0)
-                    {
-                        RemoveStartAtSignIn();
-                        SetState(AppState.Gone);
-                    }
-                    else
-                    {
-                        _failureNote = _tracker.GetLastLine();
-                        SetState(AppState.Failed);
-                    }
-                });
-            });
-            _workerThread.IsBackground = true;
-            _workerThread.Start();
+                    _progressBar.Style = ProgressBarStyle.Continuous;
+                    _progressBar.Value = Math.Max(0, Math.Min(100, percent.Value));
+                }
+                else
+                {
+                    _progressBar.Style = ProgressBarStyle.Marquee;
+                }
+            }
+            RefreshStepLabels();
+            RefreshDetails();
         }
 
         public static void RenderStateToPng(AppState state, string outPath, float scale)
@@ -1198,14 +1391,9 @@ namespace KarakosSetup
                 Directory.CreateDirectory(dir);
             }
 
-            MainForm form = new MainForm(new ScriptRunner(), new CliOptions(), null);
-            form._renderOnly = true;
-            form._scale = scale > 0f ? scale : 1f;
-            form._status = new StatusInfo();
-            form._limits = Logic.ComputeFormLimits(form._status);
-            form._selectedMemory = 6;
-            form._selectedCpus = 2;
-            form._selectedDisk = 30;
+            MainForm form = new MainForm(new ScriptRunner(), new CliOptions(), scale > 0f ? scale : 1f);
+            form._status = StatusInfo.Example();
+            form.ApplyLimits();
             form._pendingWslConfig = "[wsl2]\nmemory=6GB\nprocessors=2";
             form._failureNote = "download: connection closed after 212 MB of 598 MB";
 
@@ -1227,7 +1415,14 @@ namespace KarakosSetup
 
             using (Bitmap bmp = new Bitmap(form.ClientSize.Width, form.ClientSize.Height, PixelFormat.Format32bppArgb))
             {
-                form.DrawToBitmap(bmp, new Rectangle(0, 0, form.ClientSize.Width, form.ClientSize.Height));
+                // Part by part: the form itself would come with its title bar.
+                foreach (Control part in new Control[] { form._contentPanel, form._stripPanel, form._bandPanel })
+                {
+                    if (part.Visible)
+                    {
+                        part.DrawToBitmap(bmp, part.Bounds);
+                    }
+                }
                 bmp.Save(outPath, ImageFormat.Png);
             }
 
@@ -1245,44 +1440,145 @@ namespace KarakosSetup
         }
     }
 
-    public class TrayAppContext : ApplicationContext
+    /// The whole app: one window at most, and the icon by the clock while a machine exists.
+    public class AppShell : ApplicationContext
     {
         private readonly ScriptRunner _runner;
         private readonly EventWaitHandle _activateEvent;
+        private readonly Control _ui;
         private readonly NotifyIcon _notifyIcon;
         private readonly System.Windows.Forms.Timer _pollTimer;
         private StatusInfo _status;
         private TrayState _trayState;
-        private int _noAnswerSeconds;
+        private DateTime _silentSince;
+        private DateTime _lastLook;
+        private bool _looking;
+        private bool _acting;
+        private volatile bool _ended;
         private Icon _currentIcon;
-        private MainForm _openWindow;
+        private MainForm _window;
 
-        public TrayAppContext(ScriptRunner runner, EventWaitHandle activateEvent)
+        public AppShell(ScriptRunner runner, EventWaitHandle activateEvent, CliOptions options)
         {
             _runner = runner;
             _activateEvent = activateEvent;
             _status = new StatusInfo();
             _trayState = TrayState.Starting;
+            _silentSince = DateTime.MinValue;
+            _lastLook = DateTime.MinValue;
+
+            // Answers from other threads come back through this control.
+            _ui = new Control();
+            IntPtr unused = _ui.Handle;
 
             _notifyIcon = new NotifyIcon();
-            _notifyIcon.Visible = true;
+            _notifyIcon.ContextMenuStrip = new ContextMenuStrip();
+            _notifyIcon.ContextMenuStrip.Opening += delegate { FillMenu(); };
             _notifyIcon.MouseClick += OnMouseClick;
             _notifyIcon.DoubleClick += OnDoubleClick;
+            FillMenu();
+            UpdateTrayVisuals();
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 15000;
-            _pollTimer.Tick += delegate { RefreshStatus(); };
+            _pollTimer.Tick += delegate { Tick(); };
 
-            UpdateTrayVisuals();
-            RefreshStatus();
+            Thread listener = new Thread(Listen);
+            listener.IsBackground = true;
+            listener.Start();
+
+            if (options.Tray)
+            {
+                ShowTray();
+            }
+            else
+            {
+                OpenWindow(options);
+            }
+        }
+
+        // A second start of the program sets the event and ends.
+        private void Listen()
+        {
+            while (!_ended)
+            {
+                try
+                {
+                    if (_activateEvent.WaitOne(500))
+                    {
+                        Ui(delegate { OpenWindow(new CliOptions()); });
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+        }
+
+        private void Ui(MethodInvoker action)
+        {
+            if (_ended)
+            {
+                return;
+            }
+            try
+            {
+                _ui.BeginInvoke(action);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        private void OpenWindow(CliOptions options)
+        {
+            if (_window != null && !_window.IsDisposed)
+            {
+                if (_window.Visible)
+                {
+                    _window.BringUp();
+                }
+                return;
+            }
+            MainForm form = new MainForm(_runner, options);
+            _window = form;
+            form.FormClosed += delegate
+            {
+                _window = null;
+                if (form.MachineExists)
+                {
+                    ShowTray();
+                }
+                else
+                {
+                    if (form.Uninstalled)
+                    {
+                        _runner.RemoveInstallRootAfterExit();
+                    }
+                    ExitThread();
+                }
+            };
+            form.Begin();
+        }
+
+        private void ShowTray()
+        {
+            _notifyIcon.Visible = true;
             _pollTimer.Start();
+            Look();
         }
 
         private void OnMouseClick(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
+            // Windows opens the menu for the right button by itself.
+            if (e.Button == MouseButtons.Left)
             {
-                ShowContextMenu();
+                MethodInfo mi = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (mi != null)
+                {
+                    mi.Invoke(_notifyIcon, null);
+                }
             }
         }
 
@@ -1295,15 +1591,14 @@ namespace KarakosSetup
             }
         }
 
-        private void ShowContextMenu()
+        private void FillMenu()
         {
-            ContextMenuStrip menu = new ContextMenuStrip();
+            ContextMenuStrip menu = _notifyIcon.ContextMenuStrip;
             TrayMenuSpec spec = Logic.GetTrayMenuSpec(_trayState);
-
+            menu.Items.Clear();
             ToolStripMenuItem header = new ToolStripMenuItem(spec.Header);
             header.Enabled = false;
             menu.Items.Add(header);
-
             for (int i = 0; i < spec.Items.Count; i++)
             {
                 string label = spec.Items[i];
@@ -1321,112 +1616,151 @@ namespace KarakosSetup
                 item.Click += delegate { RunAction(captured); };
                 menu.Items.Add(item);
             }
-
-            _notifyIcon.ContextMenuStrip = menu;
-            MethodInfo mi = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (mi != null)
-            {
-                mi.Invoke(_notifyIcon, null);
-            }
         }
 
         private void RunAction(string label)
         {
-            if (label == "Open dashboard" || label == "Try again")
+            if (label == "Open dashboard")
             {
-                if (!string.IsNullOrEmpty(_status.DashboardUrl))
-                {
-                    try { Process.Start(_status.DashboardUrl); } catch { }
-                }
-                else
-                {
-                    ThreadPool.QueueUserWorkItem(delegate { _runner.RunAndCapture(new string[] { "open" }); });
-                }
+                KarakosSetup.MainForm.OpenUrl(_status.DashboardUrl);
             }
             else if (label == "Open setup")
             {
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    ScriptResult res = _runner.RunAndCapture(new string[] { "setup-url" });
-                    if (res.ExitCode == 0 && !string.IsNullOrEmpty(res.StdOut))
-                    {
-                        try { Process.Start(res.StdOut.Trim()); } catch { }
-                    }
-                });
+                OpenWindow(new CliOptions());
             }
-            else if (label == "Start")
+            else if (label == "Start" || label == "Try again")
             {
                 _trayState = TrayState.Starting;
-                UpdateTrayVisuals();
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    _runner.RunAndCapture(new string[] { "start" });
-                    RefreshStatus();
-                });
+                RunVerb("start");
             }
             else if (label == "Stop")
             {
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    _runner.RunAndCapture(new string[] { "stop" });
-                    RefreshStatus();
-                });
+                RunVerb("stop");
             }
             else if (label == "Uninstall...")
             {
-                if (_openWindow != null && !_openWindow.IsDisposed)
-                {
-                    _openWindow.Activate();
-                    return;
-                }
                 CliOptions opts = new CliOptions();
                 opts.Uninstall = true;
-                _openWindow = new MainForm(_runner, opts, _activateEvent);
-                _openWindow.Show();
+                OpenWindow(opts);
             }
             else if (label == "Close this icon")
             {
+                if (_window != null && !_window.IsDisposed)
+                {
+                    _pollTimer.Stop();
+                    _notifyIcon.Visible = false;
+                    return;
+                }
                 ExitThread();
             }
         }
 
-        private void RefreshStatus()
+        private void RunVerb(string verb)
         {
+            _acting = true;
+            _silentSince = DateTime.MinValue;
+            UpdateTrayVisuals();
             ThreadPool.QueueUserWorkItem(delegate(object unused)
             {
-                ScriptResult res = _runner.RunStatus();
-                if (res.ExitCode != 0 || string.IsNullOrEmpty(res.StdOut))
+                ScriptResult res = _runner.RunAndCapture(new string[] { verb });
+                Ui(delegate
                 {
-                    return;
-                }
-                StatusInfo st = Logic.ParseStatusJson(res.StdOut);
-                bool reachable = false;
-                if (st.State == "running" && st.SetupDone && !string.IsNullOrEmpty(st.DashboardUrl))
-                {
-                    reachable = CheckDashboardReachable(st.DashboardUrl);
-                }
-                if (reachable || st.State != "running")
-                {
-                    _noAnswerSeconds = 0;
-                }
-                else
-                {
-                    _noAnswerSeconds += 15;
-                }
-                _status = st;
-                _trayState = Logic.ResolveTrayState(st, _noAnswerSeconds);
-                UpdateTrayVisuals();
+                    _acting = false;
+                    if (res.ExitCode != 0)
+                    {
+                        _notifyIcon.ShowBalloonTip(10000, "Karakos",
+                            verb == "stop" ? "Karakos could not be stopped." : "Karakos did not start. Try again, or restart the PC.",
+                            ToolTipIcon.Warning);
+                    }
+                    Look();
+                });
             });
         }
 
-        private static bool CheckDashboardReachable(string url)
+        // The status starts a PowerShell. While all is well, the dashboard's own answer is enough.
+        private void Tick()
         {
+            if (_looking || _acting)
+            {
+                return;
+            }
+            double sinceLook = (DateTime.UtcNow - _lastLook).TotalSeconds;
+            if (_trayState == TrayState.Running && sinceLook < 600)
+            {
+                string url = _status.DashboardUrl;
+                _looking = true;
+                ThreadPool.QueueUserWorkItem(delegate(object unused)
+                {
+                    bool ok = Answers(url);
+                    Ui(delegate
+                    {
+                        _looking = false;
+                        if (!ok)
+                        {
+                            Look();
+                        }
+                        else
+                        {
+                            _silentSince = DateTime.MinValue;
+                        }
+                    });
+                });
+            }
+            else if (sinceLook >= 60 || _trayState == TrayState.Starting || _silentSince != DateTime.MinValue)
+            {
+                Look();
+            }
+        }
+
+        private void Look()
+        {
+            if (_looking || _acting)
+            {
+                return;
+            }
+            _looking = true;
+            _lastLook = DateTime.UtcNow;
+            ThreadPool.QueueUserWorkItem(delegate(object unused)
+            {
+                ScriptResult res = _runner.RunStatus();
+                StatusInfo st = res.ExitCode == 0 ? Logic.ParseStatusJson(res.StdOut) : null;
+                bool silent = st != null && st.State == "running" && st.SetupDone && !Answers(st.DashboardUrl);
+                Ui(delegate
+                {
+                    _looking = false;
+                    if (st == null || _acting)
+                    {
+                        return;
+                    }
+                    if (!silent)
+                    {
+                        _silentSince = DateTime.MinValue;
+                    }
+                    else if (_silentSince == DateTime.MinValue)
+                    {
+                        _silentSince = DateTime.UtcNow;
+                    }
+                    int seconds = silent ? (int)(DateTime.UtcNow - _silentSince).TotalSeconds : 0;
+                    _status = st;
+                    _trayState = Logic.ResolveTrayState(st, seconds);
+                    UpdateTrayVisuals();
+                });
+            });
+        }
+
+        private static bool Answers(string url)
+        {
+            if (!Logic.IsWebAddress(url))
+            {
+                return false;
+            }
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = 3000;
                 req.AllowAutoRedirect = false;
+                req.Proxy = null;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     return ((int)resp.StatusCode) < 500;
@@ -1436,49 +1770,40 @@ namespace KarakosSetup
             {
                 if (ex.Response != null)
                 {
+                    int code = (int)((HttpWebResponse)ex.Response).StatusCode;
                     ex.Response.Close();
-                    return true;
+                    return code < 500;
                 }
-                return false;
-            }
-            catch
-            {
                 return false;
             }
         }
 
         private void UpdateTrayVisuals()
         {
-            try
+            Icon next = Brand.CreateTrayIcon(_trayState, Brand.IsLightTaskbar(), SystemInformation.SmallIconSize.Width);
+            Icon old = _currentIcon;
+            _currentIcon = next;
+            _notifyIcon.Icon = next;
+            if (old != null)
             {
-                bool light = Brand.IsLightTaskbar();
-                Icon next = Brand.CreateTrayIcon(_trayState, light, 32);
-                Icon old = _currentIcon;
-                _currentIcon = next;
-                _notifyIcon.Icon = next;
-                if (old != null)
-                {
-                    old.Dispose();
-                }
+                old.Dispose();
+            }
+            _notifyIcon.Text = Logic.GetTrayMenuSpec(_trayState).Header;
+        }
 
-                TrayMenuSpec spec = Logic.GetTrayMenuSpec(_trayState);
-                string tip = spec.Header;
-                if (tip.Length > 63)
-                {
-                    tip = tip.Substring(0, 63);
-                }
-                _notifyIcon.Text = tip;
-            }
-            catch
-            {
-            }
+        protected override void ExitThreadCore()
+        {
+            _ended = true;
+            _pollTimer.Stop();
+            _notifyIcon.Visible = false;
+            base.ExitThreadCore();
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                _pollTimer.Stop();
+                _ended = true;
                 _pollTimer.Dispose();
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();

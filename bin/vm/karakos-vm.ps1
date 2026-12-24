@@ -1023,9 +1023,11 @@ function Get-GuestStatusObject {
             cpus      = $hostInfo.Cpus
         }
         wslconfig_note = "In WSL, memory, processors and network mode belong to all Linux distributions together."
+        wsl_installed  = $true
     }
 
     if (-not (Test-WslInstalled)) {
+        $base.wsl_installed = $false
         return $base
     }
     if (-not (Test-KarakosDistroExists)) {

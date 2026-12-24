@@ -12,6 +12,7 @@ namespace KarakosSetup
         Limit,
         WslConfig,
         Admin,
+        Starting,
         Progress,
         Restart,
         Resumed,
@@ -64,6 +65,7 @@ namespace KarakosSetup
         public int HostDiskFree { get; set; }
         public int HostCpus { get; set; }
         public string WslConfigNote { get; set; }
+        public bool WslInstalled { get; set; }
 
         public StatusInfo()
         {
@@ -74,10 +76,22 @@ namespace KarakosSetup
             DefaultsMemory = 4;
             DefaultsDisk = 30;
             DefaultsCpus = 2;
-            HostMemory = 16;
-            HostDiskFree = 212;
-            HostCpus = 8;
+            // Zero means that the script could not read it; the window then names no number.
+            HostMemory = 0;
+            HostDiskFree = 0;
+            HostCpus = 0;
             WslConfigNote = "";
+            WslInstalled = true;
+        }
+
+        // The numbers in the drawings.
+        public static StatusInfo Example()
+        {
+            StatusInfo s = new StatusInfo();
+            s.HostMemory = 16;
+            s.HostDiskFree = 212;
+            s.HostCpus = 8;
+            return s;
         }
     }
 
@@ -145,6 +159,48 @@ namespace KarakosSetup
         public string RenderPath { get; set; }
         public int ScalePercent { get; set; }
 
+        // The choices of the size window, kept over the restart that WSL needs.
+        public int Disk { get; set; }
+        public int Memory { get; set; }
+        public int Cpus { get; set; }
+        public bool Lan { get; set; }
+        public bool Yes { get; set; }
+
+        // What Windows runs once after the restart.
+        public string ToResumeArguments()
+        {
+            List<string> a = new List<string>();
+            a.Add("--resume");
+            if (Disk > 0) { a.Add("--disk"); a.Add(Disk.ToString()); }
+            if (Memory > 0) { a.Add("--memory"); a.Add(Memory.ToString()); }
+            if (Cpus > 0) { a.Add("--cpus"); a.Add(Cpus.ToString()); }
+            if (Lan) { a.Add("--lan"); }
+            if (Yes) { a.Add("--yes"); }
+            return string.Join(" ", a.ToArray());
+        }
+
+        // The command line of `karakos-vm.ps1 create`.
+        public List<string> ToCreateArguments()
+        {
+            List<string> a = new List<string>();
+            a.Add("create");
+            a.Add("-Gui");
+            a.Add("-ProgressJson");
+            if (Disk > 0) { a.Add("-Disk"); a.Add(Disk.ToString()); }
+            if (Memory > 0) { a.Add("-Memory"); a.Add(Memory.ToString()); }
+            if (Cpus > 0) { a.Add("-Cpus"); a.Add(Cpus.ToString()); }
+            if (Lan) { a.Add("-Lan"); }
+            if (Yes) { a.Add("-Yes"); }
+            if (Resume) { a.Add("-Resumed"); }
+            return a;
+        }
+
+        private static int Number(string text, int min, int max)
+        {
+            int val;
+            return int.TryParse(text, out val) && val >= min && val <= max ? val : 0;
+        }
+
         public CliOptions()
         {
             RenderState = "";
@@ -173,6 +229,26 @@ namespace KarakosSetup
                 else if (a == "--uninstall")
                 {
                     opts.Uninstall = true;
+                }
+                else if (a == "--lan")
+                {
+                    opts.Lan = true;
+                }
+                else if (a == "--yes")
+                {
+                    opts.Yes = true;
+                }
+                else if (a == "--disk" && i + 1 < args.Length)
+                {
+                    opts.Disk = Number(args[++i], 1, 100000);
+                }
+                else if (a == "--memory" && i + 1 < args.Length)
+                {
+                    opts.Memory = Number(args[++i], 1, 10000);
+                }
+                else if (a == "--cpus" && i + 1 < args.Length)
+                {
+                    opts.Cpus = Number(args[++i], 1, 1000);
                 }
                 else if (a == "--state" && i + 1 < args.Length)
                 {
@@ -213,10 +289,14 @@ namespace KarakosSetup
     {
         private readonly List<ProgressStep> _steps;
         private readonly List<string> _details;
+        // Two reader threads write here while the window reads.
+        private readonly object _gate = new object();
 
         public string LastStep { get; private set; }
         public string LastText { get; private set; }
         public int? LastPercent { get; private set; }
+        // The sentence of the last step that failed; it is written for the person.
+        public string FailedText { get; private set; }
 
         public ProgressTracker()
         {
@@ -225,98 +305,134 @@ namespace KarakosSetup
             LastStep = "";
             LastText = "";
             LastPercent = null;
+            FailedText = "";
+        }
+
+        // For a new try: old steps and old errors go, the details stay.
+        public void Restart()
+        {
+            lock (_gate)
+            {
+                _steps.Clear();
+                LastStep = "";
+                LastText = "";
+                LastPercent = null;
+                FailedText = "";
+            }
         }
 
         public void Seed(string step, string status, string text)
         {
-            _steps.Add(new ProgressStep(step, status, text));
-            LastStep = step ?? "";
-            LastText = text ?? "";
+            lock (_gate)
+            {
+                _steps.Add(new ProgressStep(step, status, text));
+                LastStep = step ?? "";
+                LastText = text ?? "";
+            }
         }
 
         public void Record(ProgressEvent ev)
         {
-            if (ev == null)
+            lock (_gate)
             {
-                return;
-            }
-            string stepKey = string.IsNullOrEmpty(ev.Step) ? "step" : ev.Step;
-            string safeText = Logic.SanitizeDetailLine(ev.Text ?? "");
-            LastStep = stepKey;
-            if (!string.IsNullOrEmpty(safeText))
-            {
-                LastText = safeText;
-            }
-            if (ev.Percent.HasValue)
-            {
-                LastPercent = ev.Percent.Value;
-            }
-            else if (ev.Status == "running")
-            {
-                LastPercent = null;
-            }
-
-            if (stepKey != "info")
-            {
-                bool found = false;
-                for (int i = 0; i < _steps.Count; i++)
+                if (ev == null)
                 {
-                    if (_steps[i].Step == stepKey)
+                    return;
+                }
+                string stepKey = string.IsNullOrEmpty(ev.Step) ? "step" : ev.Step;
+                string safeText = Logic.SanitizeDetailLine(ev.Text ?? "");
+                LastStep = stepKey;
+                if (!string.IsNullOrEmpty(safeText))
+                {
+                    LastText = safeText;
+                }
+                if (ev.Status == "failed" && !string.IsNullOrEmpty(safeText))
+                {
+                    FailedText = safeText;
+                }
+                if (ev.Percent.HasValue)
+                {
+                    LastPercent = ev.Percent.Value;
+                }
+                else if (ev.Status == "running")
+                {
+                    LastPercent = null;
+                }
+
+                if (stepKey != "info")
+                {
+                    bool found = false;
+                    for (int i = 0; i < _steps.Count; i++)
                     {
-                        _steps[i].Status = ev.Status ?? "running";
-                        if (!string.IsNullOrEmpty(safeText))
+                        if (_steps[i].Step == stepKey)
                         {
-                            _steps[i].Text = safeText;
+                            _steps[i].Status = ev.Status ?? "running";
+                            if (!string.IsNullOrEmpty(safeText))
+                            {
+                                _steps[i].Text = safeText;
+                            }
+                            found = true;
+                            break;
                         }
-                        found = true;
-                        break;
+                    }
+                    if (!found)
+                    {
+                        _steps.Add(new ProgressStep(stepKey, ev.Status ?? "running", safeText));
                     }
                 }
-                if (!found)
-                {
-                    _steps.Add(new ProgressStep(stepKey, ev.Status ?? "running", safeText));
-                }
-            }
 
-            if (!string.IsNullOrEmpty(safeText))
-            {
-                _details.Add(stepKey + ": " + safeText);
+                if (!string.IsNullOrEmpty(safeText))
+                {
+                    _details.Add(stepKey + ": " + safeText);
+                }
             }
         }
 
         public void RecordRawLine(string line)
         {
-            string safe = Logic.SanitizeDetailLine(line ?? "");
-            if (!string.IsNullOrEmpty(safe))
+            lock (_gate)
             {
-                _details.Add(safe);
-                LastText = safe;
+                string safe = Logic.SanitizeDetailLine(line ?? "");
+                if (!string.IsNullOrEmpty(safe))
+                {
+                    _details.Add(safe);
+                    LastText = safe;
+                }
             }
         }
 
         public List<ProgressStep> GetVisibleSteps()
         {
-            List<ProgressStep> result = new List<ProgressStep>();
-            int start = _steps.Count > 3 ? _steps.Count - 3 : 0;
-            for (int i = start; i < _steps.Count; i++)
+            lock (_gate)
             {
-                result.Add(_steps[i]);
+                List<ProgressStep> result = new List<ProgressStep>();
+                int start = _steps.Count > 3 ? _steps.Count - 3 : 0;
+                for (int i = start; i < _steps.Count; i++)
+                {
+                    result.Add(_steps[i]);
+                }
+                return result;
             }
-            return result;
         }
 
         public string GetDetailsText()
         {
-            return string.Join(Environment.NewLine, _details.ToArray());
+            lock (_gate)
+            {
+                return string.Join(Environment.NewLine, _details.ToArray());
+            }
         }
 
         public string GetLastLine()
         {
-            if (_details.Count > 0)
+            lock (_gate)
             {
-                return _details[_details.Count - 1];
+                if (_details.Count > 0)
+                {
+                    return _details[_details.Count - 1];
+                }
+                return LastText ?? "";
             }
-            return LastText ?? "";
         }
     }
 
@@ -324,7 +440,7 @@ namespace KarakosSetup
     {
         public static readonly string[] AllRenderStateNames = new string[]
         {
-            "size", "limit", "wslconfig", "admin", "progress", "restart",
+            "size", "limit", "wslconfig", "admin", "starting", "progress", "restart",
             "resumed", "cancel", "browser", "done", "failed", "unsupported",
             "taken", "uninstall", "removing", "gone"
         };
@@ -388,6 +504,13 @@ namespace KarakosSetup
             return sb.ToString();
         }
 
+        public static bool IsWebAddress(string text)
+        {
+            Uri uri;
+            return Uri.TryCreate((text ?? "").Trim(), UriKind.Absolute, out uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        }
+
         public static string BuildArgumentString(IEnumerable<string> args)
         {
             List<string> parts = new List<string>();
@@ -407,7 +530,7 @@ namespace KarakosSetup
             {
                 return null;
             }
-            string trimmed = line.Trim();
+            string trimmed = line.Trim().Trim('\uFEFF');
             if (!trimmed.StartsWith("{") || !trimmed.EndsWith("}"))
             {
                 return null;
@@ -444,24 +567,26 @@ namespace KarakosSetup
 
         public static StatusInfo ParseStatusJson(string json)
         {
+            // Null when the answer cannot be read: a guess would look like this PC's own numbers.
             StatusInfo info = new StatusInfo();
             if (string.IsNullOrEmpty(json))
             {
-                return info;
+                return null;
             }
             try
             {
                 JavaScriptSerializer js = new JavaScriptSerializer();
-                Dictionary<string, object> dict = js.Deserialize<Dictionary<string, object>>(json);
-                if (dict == null)
+                Dictionary<string, object> dict = js.Deserialize<Dictionary<string, object>>(json.Trim().Trim('\uFEFF'));
+                if (dict == null || !dict.ContainsKey("state"))
                 {
-                    return info;
+                    return null;
                 }
                 info.State = GetString(dict, "state", "absent");
                 info.SetupDone = GetBool(dict, "setup_done", false);
                 info.DashboardUrl = GetString(dict, "dashboard_url", "");
                 info.Version = GetString(dict, "version", "");
                 info.WslConfigNote = GetString(dict, "wslconfig_note", "");
+                info.WslInstalled = GetBool(dict, "wsl_installed", true);
 
                 Dictionary<string, object> defaults = GetDict(dict, "defaults");
                 if (defaults != null)
@@ -480,7 +605,7 @@ namespace KarakosSetup
             }
             catch
             {
-                return new StatusInfo();
+                return null;
             }
             return info;
         }
@@ -498,6 +623,11 @@ namespace KarakosSetup
             if (status == null || string.IsNullOrEmpty(status.State) || status.State == "absent")
             {
                 return AppState.Size;
+            }
+            if (status.State == "stopped")
+            {
+                // Only a running machine can say whether its setup is done.
+                return AppState.Starting;
             }
             if (!status.SetupDone)
             {
@@ -535,9 +665,9 @@ namespace KarakosSetup
             {
                 status = new StatusInfo();
             }
-            int hostMem = status.HostMemory > 0 ? status.HostMemory : 16;
-            int hostDisk = status.HostDiskFree > 0 ? status.HostDiskFree : 212;
-            int hostCpus = status.HostCpus > 0 ? status.HostCpus : 8;
+            int hostMem = status.HostMemory > 0 ? status.HostMemory : 64;
+            int hostDisk = status.HostDiskFree > 0 ? status.HostDiskFree : 1000;
+            int hostCpus = status.HostCpus > 0 ? status.HostCpus : 64;
 
             FormLimits lim = new FormLimits();
             lim.MemoryMin = 3;
@@ -684,6 +814,7 @@ namespace KarakosSetup
                 case "limit": state = AppState.Limit; return true;
                 case "wslconfig": state = AppState.WslConfig; return true;
                 case "admin": state = AppState.Admin; return true;
+                case "starting": state = AppState.Starting; return true;
                 case "progress": state = AppState.Progress; return true;
                 case "restart": state = AppState.Restart; return true;
                 case "resumed": state = AppState.Resumed; return true;
@@ -728,6 +859,12 @@ namespace KarakosSetup
                     c.OtherButton = "Cancel";
                     c.Shield = true;
                     c.LitRays = 0;
+                    break;
+                case AppState.Starting:
+                    c.Heading = "Starting Karakos";
+                    c.Text = "This takes a few seconds.";
+                    c.LitRays = 2;
+                    c.Busy = true;
                     break;
                 case AppState.Progress:
                     c.Heading = "Installing Karakos";

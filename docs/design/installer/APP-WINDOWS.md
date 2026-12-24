@@ -134,6 +134,7 @@ Colours come from `SystemColors`, so High Contrast works. .NET Framework 4.8 has
 | `admin` | Windows needs a part it does not have yet | Karakos will turn on WSL, which comes from Microsoft. Windows asks for permission first. After this, the PC may need a restart. | Continue (with the shield) · Cancel |
 | `progress` | Installing Karakos | Keep this PC awake and online. When this part is done, your browser opens for the questions. | Show details · Cancel |
 | `restart` | Restart this PC to go on | WSL is installed and needs one restart. Save your work first. After you sign in again, this window opens by itself and goes on from here. | Restart now · Later |
+| `starting` | Starting Karakos | This takes a few seconds. | none; a `Marquee` bar. Only when an existing machine is stopped |
 | `resumed` | Welcome back | The restart is done. Karakos goes on where it stopped. | Show details · Cancel |
 | `cancel` | Stop installing? | What is already downloaded stays, so the next try starts from here. | Keep installing · Stop |
 | `browser` | Go on in your browser | Setup is open in your browser. Give Karakos a name, sign in to Claude and connect Discord there. This window waits for you. | Open setup again |
