@@ -3,6 +3,10 @@
 mcp/tools-server.py stays a thin dispatcher; everything testable lives here.
 Both entry points take (args, store, agent) and return a plain dict; failures
 are {"error": ...}, never exceptions.
+
+`include_private` is true only when the caller's turn is in a private channel.
+Without it, effectively private items are absent: left out of results, and an
+action naming one fails the way it does for a missing id.
 """
 import json
 import re
@@ -10,6 +14,7 @@ import sys
 
 from lib.graph import embed as _embed
 from lib.graph.schema import GraphNotInitialised
+from lib.graph.store import is_private
 
 NOT_INITIALISED = ("memory graph is not initialised; fresh install: run python3 -m lib.graph init; "
                   "upgrading 1.x data: run karakos migrate")
@@ -72,25 +77,43 @@ def _ref(v, field):
 # memory
 # --------------------------------------------------------------------------
 
-def memory_tool(args, store, agent) -> dict:
+def _flag(args, key="private"):
+    v = args.get(key)
+    if v is None:
+        return False
+    if not isinstance(v, bool):
+        raise _Bad(f"'{key}' must be a boolean")
+    return v
+
+
+def _hidden(store, include_private, target_type, target_id) -> bool:
+    if include_private:
+        return False
+    with store.read() as conn:
+        return is_private(conn, target_type, target_id)
+
+
+def memory_tool(args, store, agent, *, include_private=False) -> dict:
     action = args.get("action", "recent")
     try:
         if action == "write":
             return _write(args, store, agent)
         if action == "recall":
-            return _recall(args, store)
+            return _recall(args, store, include_private)
         if action == "status":
             return _status(store)
         if action == "forget":
-            return _forget(args, store, agent)
+            return _forget(args, store, agent, include_private)
         if action == "supersede":
-            return _supersede(args, store, agent)
+            return _supersede(args, store, agent, include_private)
+        if action == "set_private":
+            return _set_private(args, store, agent, include_private)
         if action == "remember":
-            return _remember(args, store, agent)
+            return _remember(args, store, agent, include_private)
         if action == "facts":
-            return _facts(args, store)
+            return _facts(args, store, include_private)
         if action == "recent":
-            return _recent(args, store)
+            return _recent(args, store, include_private)
         return {"error": f"Unknown tool or action: memory.{action}"}
     except _Bad as e:
         return {"error": str(e)}
@@ -127,6 +150,7 @@ def _write(args, store, agent, label="write") -> dict:
         raise _Bad("'domain' must be a string")
     domain = (domain or "").strip() or "general"
     tags = _str_list(args, "tags")
+    private = _flag(args)
 
     entity_id = None
     if subject:
@@ -139,7 +163,7 @@ def _write(args, store, agent, label="write") -> dict:
     obs_id, created = store.add_observation(
         content, kind=kind, entity=entity_id, importance=importance,
         confidence=confidence, domain=domain, agent=agent or None,
-        tags=tags or None, source="write", embed=False)
+        tags=tags or None, source="write", embed=False, private=private)
     embedded = None
     if created:
         if subkind:
@@ -175,16 +199,17 @@ def _reason(args):
     return (r or "").strip()[:500] or None
 
 
-def _forget(args, store, agent) -> dict:
+def _forget(args, store, agent, include_private) -> dict:
     oid = _obs_id(args)
     try:
-        store.forget_observation(oid, _reason(args), agent or None)
+        store.forget_observation(oid, _reason(args), agent or None,
+                                 include_private=include_private)
     except (KeyError, ValueError) as e:
         raise _Bad(str(e.args[0]))
     return {"status": "ok", "id": oid, "forgotten": True}
 
 
-def _supersede(args, store, agent) -> dict:
+def _supersede(args, store, agent, include_private) -> dict:
     oid = _obs_id(args)
     text = args.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -192,10 +217,34 @@ def _supersede(args, store, agent) -> dict:
     if len(text.strip()) > CONTENT_MAX:
         raise _Bad(f"'text' is too long ({len(text.strip())} > {CONTENT_MAX} chars)")
     try:
-        new_id = store.supersede_observation(oid, text, agent or None)
+        new_id = store.supersede_observation(oid, text, agent or None,
+                                             include_private=include_private)
     except (KeyError, ValueError) as e:
         raise _Bad(str(e.args[0]))
     return {"status": "ok", "id": new_id, "superseded": oid}
+
+
+SET_PRIVATE_TARGETS = ("observation", "entity", "edge")
+
+
+def _set_private(args, store, agent, include_private) -> dict:
+    target = args.get("target") or "observation"
+    if target not in SET_PRIVATE_TARGETS:
+        raise _Bad(f"'target' must be one of: {list(SET_PRIVATE_TARGETS)}")
+    v = args.get("id")
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v.strip())
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise _Bad(f"'id' must be a numeric {target} id")
+    if args.get("private") is None:
+        raise _Bad("set_private requires 'private' (true or false)")
+    private = _flag(args)
+    try:
+        store.set_private(target, v, private, _reason(args), agent or None,
+                          include_private=include_private)
+    except (KeyError, ValueError) as e:
+        raise _Bad(str(e.args[0]))
+    return {"status": "ok", "id": v, "target": target, "private": private}
 
 
 def _entity_names(store, ids):
@@ -209,7 +258,7 @@ def _entity_names(store, ids):
     return {r["id"]: r["name"] for r in rows}
 
 
-def _raw_recall(args, store, limit, kinds, mode):
+def _raw_recall(args, store, limit, kinds, mode, include_private):
     query = args.get("query")
     if query is not None and not isinstance(query, str):
         raise _Bad("'query' must be a string")
@@ -223,7 +272,7 @@ def _raw_recall(args, store, limit, kinds, mode):
     if domain is not None and not isinstance(domain, str):
         raise _Bad("'domain' must be a string")
     return store.recall(query, limit=limit, kinds=kinds or None, entity=entity,
-                        domain=(domain or None), mode=mode)
+                        domain=(domain or None), mode=mode, include_private=include_private)
 
 
 def _limit(args):
@@ -234,7 +283,7 @@ def _limit(args):
     return max(1, min(n, RECALL_MAX))
 
 
-def _recall(args, store) -> dict:
+def _recall(args, store, include_private) -> dict:
     mode = args.get("mode") or "auto"
     if mode not in RECALL_MODES:
         raise _Bad(f"'mode' must be one of: {list(RECALL_MODES)}")
@@ -242,13 +291,14 @@ def _recall(args, store) -> dict:
     bad = [k for k in kinds if k not in KINDS]
     if bad:
         raise _Bad(f"'kinds' entries must be from: {list(KINDS)}")
-    raw = _raw_recall(args, store, _limit(args), kinds, mode)
+    raw = _raw_recall(args, store, _limit(args), kinds, mode, include_private)
 
     names = _entity_names(store, [r["entity_id"] for r in raw["results"]])
     results = [{"type": "observation", "id": r["id"], "kind": r["kind"],
                 "text": r["content"], "entity": names.get(r["entity_id"]),
                 "importance": r["importance"], "score": r["score"],
-                "signals": r["signals"], "created_at": r["created_at"]}
+                "signals": r["signals"], "created_at": r["created_at"],
+                "private": r["private"]}
                for r in raw["results"]]
 
     ent_rows = list(raw.get("entities", []))
@@ -261,7 +311,8 @@ def _recall(args, store) -> dict:
     entities = []
     for e in ent_rows[:ENTITIES_MAX]:
         edges = [{"relation": n["relation"], "to": n["name"], "weight": n["weight"]}
-                 for n in store.neighbors(e["id"], limit=EDGES_PER_ENTITY)]
+                 for n in store.neighbors(e["id"], limit=EDGES_PER_ENTITY,
+                                          include_private=include_private)]
         entities.append({"id": e["id"], "name": e["name"], "kind": e.get("kind"),
                          "edges": edges})
     _touch(store, [e["id"] for e in entities])
@@ -331,7 +382,7 @@ def _status(store) -> dict:
 
 # -- deprecated 1.x aliases (removed in 2.1) -------------------------------
 
-def _remember(args, store, agent) -> dict:
+def _remember(args, store, agent, include_private) -> dict:
     subject = args.get("subject")
     if subject is not None and not isinstance(subject, str):
         raise _Bad("'subject' must be a string")
@@ -347,14 +398,24 @@ def _remember(args, store, agent) -> dict:
     with store.read() as conn:
         r = conn.execute("SELECT content, confidence, domain FROM observations WHERE id=?",
                          (w["id"],)).fetchone()
+    if not w["created"] and _hidden(store, include_private, "observation", w["id"]):
+        # matched a private row: answer with the caller's own values, not the row's
+        r = {"content": args["content"].strip(),
+             "confidence": _num(args, "confidence", 0.8, 0, 1),
+             "domain": (args.get("domain") or "").strip() or "general"}
     return {"status": "ok", "id": w["id"], "subject": subject.strip(),
             "content": r["content"], "confidence": r["confidence"], "domain": r["domain"],
             "deprecated": "use memory.write"}
 
 
-def _facts(args, store) -> dict:
+def _mark(row) -> dict:
+    """The 1.x alias shapes are fixed: they say `private` only when it is true."""
+    return {"private": True} if row["private"] else {}
+
+
+def _facts(args, store, include_private) -> dict:
     raw = _raw_recall({**args, "query": args.get("query") or ""}, store, _limit(args),
-                      ["fact"], "auto")
+                      ["fact"], "auto", include_private)
     ids = [r["id"] for r in raw["results"]]
     conf = {}
     if ids:
@@ -365,16 +426,16 @@ def _facts(args, store) -> dict:
     names = _entity_names(store, [r["entity_id"] for r in raw["results"]])
     return {"facts": [{"id": r["id"], "subject": names.get(r["entity_id"]),
                        "content": r["content"], "confidence": conf.get(r["id"]),
-                       "domain": r["domain"]} for r in raw["results"]],
+                       "domain": r["domain"], **_mark(r)} for r in raw["results"]],
             "deprecated": "use memory.recall"}
 
 
-def _recent(args, store) -> dict:
+def _recent(args, store, include_private) -> dict:
     raw = _raw_recall({k: v for k, v in args.items() if k != "query"}, store,
-                      _limit(args), ["episode"], "recent")
+                      _limit(args), ["episode"], "recent", include_private)
     return {"episodes": [{"id": r["id"], "summary": r["content"],
-                          "importance": r["importance"], "created_at": r["created_at"]}
-                         for r in raw["results"]],
+                          "importance": r["importance"], "created_at": r["created_at"],
+                          **_mark(r)} for r in raw["results"]],
             "deprecated": "use memory.recall with mode=recent"}
 
 
@@ -382,19 +443,19 @@ def _recent(args, store) -> dict:
 # graph
 # --------------------------------------------------------------------------
 
-def graph_tool(args, store, agent) -> dict:
+def graph_tool(args, store, agent, *, include_private=False) -> dict:
     action = args.get("action")
     try:
         if action == "add_entity":
-            return _add_entity(args, store)
+            return _add_entity(args, store, agent, include_private)
         if action == "add_edge":
-            return _add_edge(args, store)
+            return _add_edge(args, store, agent, include_private)
         if action == "delete_entity":
-            return _delete_entity(args, store, agent)
+            return _delete_entity(args, store, agent, include_private)
         if action == "delete_edge":
-            return _delete_edge(args, store, agent)
+            return _delete_edge(args, store, agent, include_private)
         if action == "merge_entities":
-            return _merge_entities(args, store, agent)
+            return _merge_entities(args, store, agent, include_private)
         return {"error": f"Unknown tool or action: graph.{action}"}
     except _Bad as e:
         return {"error": str(e)}
@@ -402,7 +463,7 @@ def graph_tool(args, store, agent) -> dict:
         return {"error": NOT_INITIALISED}
 
 
-def _add_entity(args, store) -> dict:
+def _add_entity(args, store, agent, include_private) -> dict:
     name = args.get("name")
     if not isinstance(name, str) or not name.strip():
         raise _Bad("add_entity requires a non-empty 'name'")
@@ -422,9 +483,12 @@ def _add_entity(args, store) -> dict:
     if summary and len(summary) > 1000:
         raise _Bad("'summary' is too long (max 1000)")
     aliases = _str_list(args, "aliases")
+    private = _flag(args)
 
-    eid, created = store.add_entity(name, kind, summary, aliases)
-    if not created and summary:
+    eid, created = store.add_entity(name, kind, summary, aliases, private=private,
+                                    agent=agent or None)
+    # a shared channel does not rewrite the summary of a private entity
+    if not created and summary and not _hidden(store, include_private, "entity", eid):
         # store keeps an existing summary; the tool replaces it when longer.
         with store.write() as conn:
             row = conn.execute("SELECT summary FROM entities WHERE id=?", (eid,)).fetchone()
@@ -435,7 +499,7 @@ def _add_entity(args, store) -> dict:
     return {"id": eid, "created": created}
 
 
-def _add_edge(args, store) -> dict:
+def _add_edge(args, store, agent, include_private) -> dict:
     src = _ref(args.get("src"), "src")
     dst = _ref(args.get("dst"), "dst")
     rel = args.get("relation")
@@ -452,25 +516,31 @@ def _add_edge(args, store) -> dict:
     cm = args.get("create_missing", True)
     if not isinstance(cm, bool):
         raise _Bad("'create_missing' must be a boolean")
+    private = _flag(args)
     try:
-        eid, created, w = store.add_edge(src, dst, rel, weight=weight, create_missing=cm)
+        eid, created, w = store.add_edge(src, dst, rel, weight=weight, create_missing=cm,
+                                         private=private, agent=agent or None,
+                                         include_private=include_private)
     except KeyError as e:
         raise _Bad(str(e.args[0]) if e.args else "unknown entity")
     except ValueError as e:
         raise _Bad(str(e))
+    if not created and _hidden(store, include_private, "edge", eid):
+        w = 1.0 if weight is None else weight  # never the private row's own weight
     return {"id": eid, "created": created, "weight": w}
 
 
-def _delete_entity(args, store, agent) -> dict:
+def _delete_entity(args, store, agent, include_private) -> dict:
     ref = _ref(args.get("name", args.get("id")), "name")
     try:
-        eid, edges = store.delete_entity(ref, _reason(args), agent or None)
+        eid, edges = store.delete_entity(ref, _reason(args), agent or None,
+                                         include_private=include_private)
     except KeyError as e:
         raise _Bad(str(e.args[0]))
     return {"status": "ok", "id": eid, "deleted": True, "edges_removed": edges}
 
 
-def _delete_edge(args, store, agent) -> dict:
+def _delete_edge(args, store, agent, include_private) -> dict:
     src = _ref(args.get("src"), "src")
     dst = _ref(args.get("dst"), "dst")
     rel = args.get("relation")
@@ -478,17 +548,19 @@ def _delete_edge(args, store, agent) -> dict:
         raise _Bad("delete_edge requires a non-empty 'relation'")
     rel = re.sub(r"\s+", "_", rel.strip().lower())
     try:
-        eid = store.delete_edge(src, dst, rel, _reason(args), agent or None)
+        eid = store.delete_edge(src, dst, rel, _reason(args), agent or None,
+                                include_private=include_private)
     except KeyError as e:
         raise _Bad(str(e.args[0]))
     return {"status": "ok", "id": eid, "deleted": True}
 
 
-def _merge_entities(args, store, agent) -> dict:
+def _merge_entities(args, store, agent, include_private) -> dict:
     src = _ref(args.get("from"), "from")
     dst = _ref(args.get("into"), "into")
     try:
-        out = store.merge_entities(src, dst, _reason(args), agent or None)
+        out = store.merge_entities(src, dst, _reason(args), agent or None,
+                                   include_private=include_private)
     except KeyError as e:
         raise _Bad(str(e.args[0]))
     except ValueError as e:

@@ -7,7 +7,7 @@ schema, or calls recall/tool code (which touches last_seen_at).
 import json
 import re
 
-from lib.graph.schema import GraphNotInitialised
+from lib.graph.schema import GraphNotInitialised, has_private_columns
 from lib.graph.store import norm, open_graph
 
 KINDS = ("fact", "episode", "pattern")
@@ -35,6 +35,12 @@ class BrowseError(Exception):
 
 def _bad(detail):
     return BrowseError(400, "bad_request", detail)
+
+
+def _private_col(conn, alias, name="private") -> str:
+    """The row's own flag. A graph nothing has written to since the flag existed
+    has no column, and a read-only connection must not add one."""
+    return f"{alias}.private AS {name}" if has_private_columns(conn) else f"0 AS {name}"
 
 
 # -- parameters -----------------------------------------------------------------
@@ -152,7 +158,7 @@ def _obs_row(r, mentions):
         "tags": _tags(r["tags"]), "reinforcement_count": r["reinforcement_count"],
         "source": r["source"], "created_at": r["created_at"], "updated_at": r["updated_at"],
         "consolidated_at": r["consolidated_at"], "archived_at": r["archived_at"],
-        "superseded_by": r["superseded_by"],
+        "superseded_by": r["superseded_by"], "private": bool(r["private"]),
     }
 
 
@@ -183,10 +189,11 @@ def list_observations(store, q=None, kind=None, entity=None, domain=None, agent=
                      "(SELECT observation_id FROM observation_mentions WHERE entity_id = ?))")
         args += [entity, entity]
     base = (f"FROM observations o LEFT JOIN entities en ON en.id = o.entity_id")
-    sel = f"SELECT {OBS_COLS}, en.name AS ename, en.kind AS ekind "
     nxt = None
 
     with store.read_ro() as conn:
+        sel = (f"SELECT {OBS_COLS}, {_private_col(conn, 'o')}, "
+               "en.name AS ename, en.kind AS ekind ")
         if q:
             if cur is not None and cur[0] != "o":
                 raise _bad("cursor for a search must look like o:<offset>")
@@ -260,7 +267,7 @@ def list_entities(store, q=None, kind=None, state="active", limit=25, cursor=Non
         args += [pat, pat]
     with store.read_ro() as conn:
         rows = conn.execute(
-            f"SELECT {ENT_COLS}, "
+            f"SELECT {ENT_COLS}, {_private_col(conn, 'e')}, "
             "(SELECT COUNT(*) FROM observations o WHERE o.archived_at IS NULL AND "
             " o.superseded_by IS NULL AND (o.entity_id = e.id OR o.id IN "
             " (SELECT observation_id FROM observation_mentions WHERE entity_id = e.id))) "
@@ -273,7 +280,8 @@ def list_entities(store, q=None, kind=None, state="active", limit=25, cursor=Non
     if len(rows) > limit:
         rows = rows[:limit]
         nxt = f"o:{offset + limit}"
-    return {"entities": [{k: r[k] for k in r.keys()} for r in rows], "next": nxt}
+    return {"entities": [{**{k: r[k] for k in r.keys()}, "private": bool(r["private"])}
+                         for r in rows], "next": nxt}
 
 
 def get_entity(store, entity_id) -> dict:
@@ -282,19 +290,22 @@ def get_entity(store, entity_id) -> dict:
         raise _bad("id must be an integer")
     with store.read_ro() as conn:
         row = conn.execute(
-            f"SELECT {ENT_COLS}, e.created_at, e.updated_at FROM entities e WHERE e.id = ?",
+            f"SELECT {ENT_COLS}, e.created_at, e.updated_at, {_private_col(conn, 'e')} "
+            "FROM entities e WHERE e.id = ?",
             (eid,)).fetchone()
         if row is None:
             raise BrowseError(404, "unknown_entity", f"no entity with id {eid}")
         ent = {k: row[k] for k in row.keys()}
+        ent["private"] = bool(ent["private"])
         ent["aliases"] = [r[0] for r in conn.execute(
             "SELECT alias_norm FROM entity_aliases WHERE entity_id=? ORDER BY alias_norm",
             (eid,))]
-        neighbors = [dict(r) for r in conn.execute(
-            "SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'out' AS direction "
+        flag = _private_col(conn, "ed")  # the edge's own flag
+        neighbors = [{**dict(r), "private": bool(r["private"])} for r in conn.execute(
+            f"SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'out' AS direction, {flag} "
             "FROM edges ed JOIN entities e ON e.id=ed.dst_id WHERE ed.src_id=? "
             "UNION ALL "
-            "SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'in' "
+            f"SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'in', {flag} "
             "FROM edges ed JOIN entities e ON e.id=ed.src_id WHERE ed.dst_id=? "
             "ORDER BY weight DESC LIMIT ?", (eid, eid, NEIGHBOR_LIMIT))]
         by_kind = {r["kind"]: r["n"] for r in conn.execute(

@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from lib.graph import embed as _embed
+from lib.graph.schema import ensure_private_columns
 from lib.graph.store import norm
 
 _log = logging.getLogger("graph-consolidate")
@@ -305,7 +306,7 @@ def _pass_dedup(tx, store, now, messages_dir, score_fn, cfg, stats, log):
     with tx.write() as conn:
         rows = conn.execute(
             "SELECT id, kind, entity_id, content, importance, base_importance, "
-            "reinforcement_count, created_at, embedding, embed_model FROM observations "
+            "reinforcement_count, created_at, embedding, embed_model, private FROM observations "
             "WHERE archived_at IS NULL AND superseded_by IS NULL ORDER BY id").fetchall()
         groups = {}
         for r in rows:
@@ -331,6 +332,14 @@ def _pass_dedup(tx, store, now, messages_dir, score_fn, cfg, stats, log):
                 if win["kind"] == "episode":
                     win["base_importance"] = max(win["base_importance"] or 0.0,
                                                  lose["base_importance"] or 0.0)
+                if lose["private"] and not win["private"]:
+                    win["private"] = 1
+                    store._raise_private(conn, "observation", win["id"], reason="dedup merge")
+                # a mention can be what makes the loser private: the winner keeps it
+                conn.execute(
+                    "INSERT OR IGNORE INTO observation_mentions(observation_id, entity_id) "
+                    "SELECT ?, entity_id FROM observation_mentions WHERE observation_id=?",
+                    (win["id"], lose["id"]))
                 conn.execute("UPDATE observations SET superseded_by=? WHERE id=?",
                              (win["id"], lose["id"]))
                 conn.execute(
@@ -443,6 +452,7 @@ class _DryTx:
     def __init__(self, store):
         self.conn = store.connect()
         self.conn.execute("BEGIN IMMEDIATE")
+        ensure_private_columns(self.conn)  # rolled back with everything else
         self._n = 0
 
     @contextmanager

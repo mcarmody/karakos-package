@@ -11,6 +11,11 @@ columns. They run in the server's executor, so a slow query does not block other
 **Not part of the `release/2.0` stability contract.** These endpoints may change on
 `release/2.0`; 7.2 documents them in EXTENDING.
 
+**`private`.** Observation, entity and edge (neighbour) rows carry `private`, a
+boolean: the row's own flag. These routes are owner-only and do not filter on it. An
+observation is also hidden from shared channels when its entity or a mentioned entity
+is private, and an edge when either endpoint is.
+
 **Keyword search only.** `q` uses FTS5 (`observations_fts`), built the way `recall`
 builds it: word tokens, each double-quoted, joined with `OR`, ranked by `bm25`. The
 semantic half of `recall` needs the embedding model in-process and stays available to
@@ -85,7 +90,8 @@ that cap. A cursor of the wrong form for the request is `bad_request`.
     "updated_at": "2026-10-03T12:29:56Z",
     "consolidated_at": null,
     "archived_at": null,
-    "superseded_by": null
+    "superseded_by": null,
+    "private": false
   }],
   "next": "b:1"
 }
@@ -112,6 +118,7 @@ that cap. A cursor of the wrong form for the request is `bad_request`.
     "importance": 5.0,
     "last_seen_at": "2026-10-03T12:29:56Z",
     "archived_at": null,
+    "private": false,
     "observation_count": 1,
     "edge_count": 1
   }],
@@ -139,10 +146,11 @@ come from `/graph/observations?entity=<id>`. `aliases` are the stored normalised
     "archived_at": null,
     "created_at": "2026-10-03T12:29:56Z",
     "updated_at": "2026-10-03T12:29:56Z",
+    "private": false,
     "aliases": ["al"]
   },
   "neighbors": [{"id": 2, "name": "Beta", "kind": "thing", "relation": "knows",
-                 "weight": 1.0, "direction": "out"}],
+                 "weight": 1.0, "direction": "out", "private": false}],
   "counts": {"fact": 1, "episode": 0, "pattern": 0}
 }
 ```

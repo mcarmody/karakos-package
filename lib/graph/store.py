@@ -13,13 +13,47 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from lib.graph import embed as _embed_mod
-from lib.graph.schema import AUDIT_DDL, GraphNotInitialised, check_schema, ensure_schema
+from lib.graph.schema import (AUDIT_DDL, GraphNotInitialised, check_schema,
+                              ensure_private_columns, ensure_schema, has_private_columns)
 
 DB_REL = Path("memory") / "graph.db"
 EDGE_STEP = 0.1
 EDGE_CAP = 5.0
 WRITE_EMBED_BUDGET_S = 5.0
 _WS = re.compile(r"\s+")
+_PRIVATE_TABLE = {"observation": "observations", "entity": "entities", "edge": "edges"}
+
+# "Effectively private", as SQL over the given alias. Anything but 0 counts, and
+# an archived entity still hides what is about it.
+_OBS_PRIVATE = (
+    "({a}.private != 0 "
+    "OR EXISTS (SELECT 1 FROM entities pe WHERE pe.id = {a}.entity_id AND pe.private != 0) "
+    "OR EXISTS (SELECT 1 FROM observation_mentions pm JOIN entities pn ON pn.id = pm.entity_id "
+    "WHERE pm.observation_id = {a}.id AND pn.private != 0))")
+_EDGE_PRIVATE = (
+    "({a}.private != 0 OR EXISTS (SELECT 1 FROM entities pe "
+    "WHERE pe.id IN ({a}.src_id, {a}.dst_id) AND pe.private != 0))")
+
+
+def observation_private_sql(alias="o") -> str:
+    """WHERE fragment, true for an effectively private observation. Only for a
+    graph that has the columns."""
+    return _OBS_PRIVATE.format(a=alias)
+
+
+def edge_private_sql(alias="ed") -> str:
+    return _EDGE_PRIVATE.format(a=alias)
+
+
+def is_private(conn, target_type, target_id) -> bool:
+    """Effective privacy of one row. False for a missing row or an old graph."""
+    table = _PRIVATE_TABLE[target_type]
+    if not has_private_columns(conn):
+        return False
+    cond = {"observation": _OBS_PRIVATE, "edge": _EDGE_PRIVATE,
+            "entity": "{a}.private != 0"}[target_type].format(a="t")
+    return conn.execute(f"SELECT 1 FROM {table} t WHERE t.id=? AND {cond}",
+                        (target_id,)).fetchone() is not None
 
 
 def norm(text) -> str:
@@ -77,6 +111,7 @@ class GraphStore:
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                ensure_private_columns(conn)
                 yield conn
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -90,29 +125,42 @@ class GraphStore:
             check_schema(conn)
 
     # -- entities ----------------------------------------------------------
-    def _find_entity(self, conn, ref, kind=None):
+    def _find_entity(self, conn, ref, kind=None, include_private=True):
+        """With include_private=False a private entity does not exist: a public
+        one of the same name still resolves."""
+        pub = "" if include_private or not has_private_columns(conn) else " AND e.private = 0"
         if isinstance(ref, int):
-            return conn.execute("SELECT * FROM entities WHERE id=?", (ref,)).fetchone()
+            return conn.execute(f"SELECT * FROM entities e WHERE e.id=?{pub}", (ref,)).fetchone()
         n = norm(ref)
         if kind is not None:
-            row = conn.execute("SELECT * FROM entities WHERE name_norm=? AND kind=? "
-                               "AND archived_at IS NULL", (n, kind)).fetchone()
+            row = conn.execute("SELECT * FROM entities e WHERE e.name_norm=? AND e.kind=? "
+                               f"AND e.archived_at IS NULL{pub}", (n, kind)).fetchone()
             if row:
                 return row
             return conn.execute(
                 "SELECT e.* FROM entities e JOIN entity_aliases a ON a.entity_id=e.id "
-                "WHERE a.alias_norm=? AND e.kind=? AND e.archived_at IS NULL "
+                f"WHERE a.alias_norm=? AND e.kind=? AND e.archived_at IS NULL{pub} "
                 "ORDER BY e.id LIMIT 1", (n, kind)).fetchone()
-        row = conn.execute("SELECT * FROM entities WHERE name_norm=? AND archived_at IS NULL "
-                           "ORDER BY id LIMIT 1", (n,)).fetchone()
+        row = conn.execute("SELECT * FROM entities e WHERE e.name_norm=? "
+                           f"AND e.archived_at IS NULL{pub} ORDER BY e.id LIMIT 1",
+                           (n,)).fetchone()
         if row:
             return row
         return conn.execute(
             "SELECT e.* FROM entities e JOIN entity_aliases a ON a.entity_id=e.id "
-            "WHERE a.alias_norm=? AND e.archived_at IS NULL ORDER BY e.id LIMIT 1",
+            f"WHERE a.alias_norm=? AND e.archived_at IS NULL{pub} ORDER BY e.id LIMIT 1",
             (n,)).fetchone()
 
-    def _entity(self, conn, name, kind, summary=None, aliases=()):
+    def _raise_private(self, conn, target_type, target_id, agent=None, reason=None):
+        """Set the flag to 1 (never lowers), with an audit row when it changes."""
+        table = _PRIVATE_TABLE[target_type]
+        cur = conn.execute(f"UPDATE {table} SET private=1 WHERE id=? AND private=0",
+                           (target_id,))
+        if cur.rowcount:
+            self._audit(conn, agent, "set_private", target_type, target_id, reason,
+                        {"from": 0, "to": 1})
+
+    def _entity(self, conn, name, kind, summary=None, aliases=(), private=False, agent=None):
         ts = now_iso()
         row = self._find_entity(conn, name, kind)
         if row is None:
@@ -127,8 +175,8 @@ class GraphStore:
         if created:
             cur = conn.execute(
                 "INSERT INTO entities(name, name_norm, kind, summary, created_at, "
-                "updated_at, last_seen_at) VALUES (?,?,?,?,?,?,?)",
-                (str(name).strip(), norm(name), kind, summary, ts, ts, ts))
+                "updated_at, last_seen_at, private) VALUES (?,?,?,?,?,?,?,?)",
+                (str(name).strip(), norm(name), kind, summary, ts, ts, ts, int(bool(private))))
             eid = cur.lastrowid
         else:
             eid = row["id"]
@@ -136,6 +184,8 @@ class GraphStore:
                 conn.execute("UPDATE entities SET summary=?, updated_at=? WHERE id=?",
                              (summary, ts, eid))
             conn.execute("UPDATE entities SET last_seen_at=? WHERE id=?", (ts, eid))
+            if private:
+                self._raise_private(conn, "entity", eid, agent)
         for a in aliases or ():
             an = norm(a)
             if an and an != norm(name):
@@ -143,19 +193,23 @@ class GraphStore:
                              "VALUES (?,?)", (eid, an))
         return eid, created
 
-    def add_entity(self, name, kind="thing", summary=None, aliases=()):
+    def add_entity(self, name, kind="thing", summary=None, aliases=(), private=False,
+                   agent=None):
         if not norm(name):
             raise ValueError("entity name is empty")
         with self.write() as conn:
-            return self._entity(conn, name, kind, summary, aliases)
+            return self._entity(conn, name, kind, summary, aliases, private, agent)
 
-    def _resolve_or_create(self, conn, ref, create=True):
+    def _resolve_or_create(self, conn, ref, create=True, include_private=True):
+        """include_private=False: a private entity named by id, or by name where
+        nothing may be created, reads as missing. Creating by a private name
+        still resolves to it, since (name_norm, kind) is unique."""
         if isinstance(ref, int):
-            row = self._find_entity(conn, ref)
+            row = self._find_entity(conn, ref, include_private=include_private)
             if row is None or row["archived_at"]:
                 raise KeyError(f"no entity with id {ref}")
             return row["id"]
-        row = self._find_entity(conn, ref)
+        row = self._find_entity(conn, ref, include_private=include_private or create)
         if row is not None:
             return row["id"]
         if not create:
@@ -174,13 +228,14 @@ class GraphStore:
             return d
 
     # -- edges -------------------------------------------------------------
-    def add_edge(self, src, dst, relation, weight=None, create_missing=True):
+    def add_edge(self, src, dst, relation, weight=None, create_missing=True, private=False,
+                 agent=None, include_private=True):
         if not str(relation or "").strip():
             raise ValueError("relation is empty")
         ts = now_iso()
         with self.write() as conn:
-            s = self._resolve_or_create(conn, src, create_missing)
-            d = self._resolve_or_create(conn, dst, create_missing)
+            s = self._resolve_or_create(conn, src, create_missing, include_private)
+            d = self._resolve_or_create(conn, dst, create_missing, include_private)
             if s == d:
                 raise ValueError("self-edges are not allowed")
             row = conn.execute(
@@ -190,28 +245,36 @@ class GraphStore:
                 w = min(EDGE_CAP, (row["weight"] or 1.0) + EDGE_STEP)
                 conn.execute("UPDATE edges SET weight=?, updated_at=? WHERE id=?",
                              (w, ts, row["id"]))
+                if private:
+                    self._raise_private(conn, "edge", row["id"], agent)
                 return row["id"], False, w
             w = 1.0 if weight is None else min(EDGE_CAP, float(weight))
             cur = conn.execute(
-                "INSERT INTO edges(src_id, dst_id, relation, weight, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?)", (s, d, relation, w, ts, ts))
+                "INSERT INTO edges(src_id, dst_id, relation, weight, created_at, updated_at, "
+                "private) VALUES (?,?,?,?,?,?,?)",
+                (s, d, relation, w, ts, ts, int(bool(private))))
             return cur.lastrowid, True, w
 
-    def neighbors(self, entity_id, limit=20):
+    def neighbors(self, entity_id, limit=20, include_private=False):
         with self.read() as conn:
+            conn.execute("BEGIN")  # one snapshot for the column check and the query
+            pub = ""
+            if not include_private and has_private_columns(conn):
+                # both endpoints, so a private `entity_id` has no visible edges
+                pub = f" AND NOT {edge_private_sql('ed')}"
             rows = conn.execute(
                 "SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'out' AS direction "
-                "FROM edges ed JOIN entities e ON e.id=ed.dst_id WHERE ed.src_id=? "
+                f"FROM edges ed JOIN entities e ON e.id=ed.dst_id WHERE ed.src_id=?{pub} "
                 "UNION ALL "
                 "SELECT e.id, e.name, e.kind, ed.relation, ed.weight, 'in' "
-                "FROM edges ed JOIN entities e ON e.id=ed.src_id WHERE ed.dst_id=? "
+                f"FROM edges ed JOIN entities e ON e.id=ed.src_id WHERE ed.dst_id=?{pub} "
                 "ORDER BY weight DESC LIMIT ?", (entity_id, entity_id, int(limit))).fetchall()
             return [dict(r) for r in rows]
 
     # -- observations ------------------------------------------------------
     def add_observation(self, content, kind="fact", entity=None, importance=None,
                         confidence=None, domain=None, agent=None, tags=None,
-                        source="write", created_at=None, embed=True):
+                        source="write", created_at=None, embed=True, private=False):
         content = str(content or "").strip()
         if not content:
             raise ValueError("content is empty")
@@ -233,14 +296,17 @@ class GraphStore:
                 if norm(r["content"]) == cn:
                     conn.execute("UPDATE observations SET updated_at=? WHERE id=?",
                                  (ts, r["id"]))
+                    if private:
+                        self._raise_private(conn, "observation", r["id"], agent)
                     return r["id"], False
             cur = conn.execute(
                 "INSERT INTO observations(kind, content, entity_id, importance, "
                 "base_importance, confidence, domain, agent, tags, source, created_at, "
-                "inserted_at, updated_at, embedding, embed_model) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "inserted_at, updated_at, embedding, embed_model, private) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (kind, content, eid, imp, imp, confidence, domain, agent, tags, source,
-                 created_at or ts, ts, ts, blob, _embed_mod.MODEL_NAME if blob else None))
+                 created_at or ts, ts, ts, blob, _embed_mod.MODEL_NAME if blob else None,
+                 int(bool(private))))
             return cur.lastrowid, True
 
     # -- hygiene: soft delete, supersede, merge ------------------------------
@@ -256,11 +322,13 @@ class GraphStore:
             (now_iso(), agent, action, target_type, target_id, reason,
              json.dumps(detail) if detail is not None else None))
 
-    def forget_observation(self, obs_id, reason=None, agent=None):
+    # include_private=False (a caller in a shared channel): an effectively private
+    # target raises exactly what a missing one does, before any other check.
+    def forget_observation(self, obs_id, reason=None, agent=None, include_private=True):
         with self.write() as conn:
             row = conn.execute("SELECT id, archived_at FROM observations WHERE id=?",
                                (obs_id,)).fetchone()
-            if row is None:
+            if row is None or (not include_private and is_private(conn, "observation", obs_id)):
                 raise KeyError(f"no observation with id {obs_id}")
             if row["archived_at"]:
                 raise ValueError(f"observation {obs_id} is already forgotten")
@@ -270,14 +338,14 @@ class GraphStore:
             self._audit(conn, agent, "forget", "observation", obs_id, reason)
         return obs_id
 
-    def supersede_observation(self, obs_id, text, agent=None, embed=True):
+    def supersede_observation(self, obs_id, text, agent=None, embed=True, include_private=True):
         text = str(text or "").strip()
         if not text:
             raise ValueError("text is empty")
         blob = _embed_one(text) if embed else None
         with self.write() as conn:
             old = conn.execute("SELECT * FROM observations WHERE id=?", (obs_id,)).fetchone()
-            if old is None:
+            if old is None or (not include_private and is_private(conn, "observation", obs_id)):
                 raise KeyError(f"no observation with id {obs_id}")
             if old["archived_at"] or old["superseded_by"]:
                 raise ValueError(f"observation {obs_id} is already forgotten or superseded")
@@ -285,58 +353,97 @@ class GraphStore:
             cur = conn.execute(
                 "INSERT INTO observations(kind, subkind, content, entity_id, importance, "
                 "base_importance, confidence, domain, agent, tags, source, created_at, "
-                "inserted_at, updated_at, embedding, embed_model) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,'write',?,?,?,?,?)",
+                "inserted_at, updated_at, embedding, embed_model, private) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,'write',?,?,?,?,?,?)",
                 (old["kind"], old["subkind"], text, old["entity_id"], old["importance"],
                  old["base_importance"], old["confidence"], old["domain"],
                  agent or old["agent"], old["tags"], ts, ts, ts, blob,
-                 _embed_mod.MODEL_NAME if blob else None))
+                 _embed_mod.MODEL_NAME if blob else None, old["private"]))
             new_id = cur.lastrowid
+            # A mention of a private entity hides the old row; keep it on the new one.
+            conn.execute("INSERT OR IGNORE INTO observation_mentions(observation_id, entity_id) "
+                         "SELECT ?, entity_id FROM observation_mentions WHERE observation_id=?",
+                         (new_id, obs_id))
             conn.execute("UPDATE observations SET superseded_by=?, updated_at=? WHERE id=?",
                          (new_id, ts, obs_id))
             self._audit(conn, agent, "supersede", "observation", obs_id,
                         detail={"new_id": new_id, "old_content": old["content"]})
         return new_id
 
-    def delete_entity(self, ref, reason=None, agent=None):
+    def set_private(self, target_type, target_id, private, reason=None, agent=None,
+                    include_private=True):
+        """Set one row's own flag. Lowering 1 to 0 needs a reason."""
+        table = _PRIVATE_TABLE.get(target_type)
+        if table is None:
+            raise ValueError(f"bad target type {target_type!r}")
+        new = int(bool(private))
         with self.write() as conn:
-            row = self._find_entity(conn, ref)
+            row = conn.execute(f"SELECT private FROM {table} WHERE id=?",
+                               (target_id,)).fetchone()
+            if row is None or (not include_private
+                               and is_private(conn, target_type, target_id)):
+                raise KeyError(f"no {target_type} with id {target_id}")
+            old = int(bool(row["private"]))
+            if old and not new and not str(reason or "").strip():
+                raise ValueError("a reason is required to set private back to false")
+            conn.execute(f"UPDATE {table} SET private=? WHERE id=?", (new, target_id))
+            self._audit(conn, agent, "set_private", target_type, target_id, reason,
+                        {"from": old, "to": new})
+        return target_id
+
+    def delete_entity(self, ref, reason=None, agent=None, include_private=True):
+        """With include_private=False the returned edge count covers visible edges only."""
+        with self.write() as conn:
+            row = self._find_entity(conn, ref, include_private=include_private)
             if row is None or row["archived_at"]:
                 raise KeyError(f"no entity {ref!r}")
             eid = row["id"]
             edges = [dict(r) for r in conn.execute(
-                "SELECT id, src_id, dst_id, relation, weight FROM edges "
+                "SELECT id, src_id, dst_id, relation, weight, private FROM edges "
                 "WHERE src_id=? OR dst_id=?", (eid, eid))]
+            counted = len(edges) if include_private else \
+                sum(not is_private(conn, "edge", e["id"]) for e in edges)
             conn.execute("DELETE FROM edges WHERE src_id=? OR dst_id=?", (eid, eid))
             ts = now_iso()
             conn.execute("UPDATE entities SET archived_at=?, updated_at=? WHERE id=?",
                          (ts, ts, eid))
             self._audit(conn, agent, "delete_entity", "entity", eid, reason,
                         {"name": row["name"], "edges_removed": edges})
-        return eid, len(edges)
+        return eid, counted
 
-    def delete_edge(self, src, dst, relation, reason=None, agent=None):
+    def delete_edge(self, src, dst, relation, reason=None, agent=None, include_private=True):
         with self.write() as conn:
-            s = self._resolve_or_create(conn, src, create=False)
-            d = self._resolve_or_create(conn, dst, create=False)
+            s = self._resolve_or_create(conn, src, False, include_private)
+            d = self._resolve_or_create(conn, dst, False, include_private)
             row = conn.execute(
-                "SELECT id, src_id, dst_id, relation, weight FROM edges "
+                "SELECT id, src_id, dst_id, relation, weight, private FROM edges "
                 "WHERE src_id=? AND dst_id=? AND relation=?", (s, d, relation)).fetchone()
-            if row is None:
+            if row is None or (not include_private and is_private(conn, "edge", row["id"])):
                 raise KeyError("no such edge")
             conn.execute("DELETE FROM edges WHERE id=?", (row["id"],))
             self._audit(conn, agent, "delete_edge", "edge", row["id"], reason, dict(row))
         return row["id"]
 
-    def merge_entities(self, src, dst, reason=None, agent=None):
-        """Fold entity `src` into `dst`. `src` is archived, never removed."""
+    def merge_entities(self, src, dst, reason=None, agent=None, include_private=True):
+        """Fold entity `src` into `dst`. `src` is archived, never removed. The
+        survivor, and an edge that absorbs a duplicate, take the higher `private`.
+        With include_private=False the returned counts cover visible rows only."""
         with self.write() as conn:
-            s = self._resolve_or_create(conn, src, create=False)
-            d = self._resolve_or_create(conn, dst, create=False)
+            s = self._resolve_or_create(conn, src, False, include_private)
+            d = self._resolve_or_create(conn, dst, False, include_private)
             if s == d:
                 raise ValueError("cannot merge an entity into itself")
             sr = conn.execute("SELECT * FROM entities WHERE id=?", (s,)).fetchone()
             moved = {"observations": 0, "edges": 0, "edges_dropped": 0}
+            hidden = dict(moved)  # of those, the effectively private ones
+            hidden["observations"] = conn.execute(
+                "SELECT COUNT(*) FROM observations o WHERE o.entity_id=? AND "
+                + observation_private_sql("o"), (s,)).fetchone()[0]
+            hidden_edges = {r["id"] for r in conn.execute(
+                "SELECT ed.id FROM edges ed WHERE (ed.src_id=? OR ed.dst_id=?) AND "
+                + edge_private_sql("ed"), (s, s))}
+            if sr["private"]:
+                self._raise_private(conn, "entity", d, agent, reason)
             moved["observations"] = conn.execute(
                 "UPDATE observations SET entity_id=? WHERE entity_id=?", (d, s)).rowcount
             conn.execute("INSERT OR IGNORE INTO observation_mentions(observation_id, entity_id)"
@@ -358,12 +465,16 @@ class GraphStore:
                 dup = conn.execute("SELECT id FROM edges WHERE src_id=? AND dst_id=? "
                                    "AND relation=?", (ns, nd, e["relation"])).fetchone()
                 if ns == nd or dup:
+                    if ns != nd and e["private"]:
+                        self._raise_private(conn, "edge", dup["id"], agent, reason)
                     conn.execute("DELETE FROM edges WHERE id=?", (e["id"],))
-                    moved["edges_dropped"] += 1
+                    key = "edges_dropped"
                 else:
                     conn.execute("UPDATE edges SET src_id=?, dst_id=? WHERE id=?",
                                  (ns, nd, e["id"]))
-                    moved["edges"] += 1
+                    key = "edges"
+                moved[key] += 1
+                hidden[key] += e["id"] in hidden_edges
             ts = now_iso()
             # Free the (name_norm, kind) slot so the name can be reused later.
             conn.execute("UPDATE entities SET archived_at=?, updated_at=?, "
@@ -371,6 +482,8 @@ class GraphStore:
             conn.execute("UPDATE entities SET updated_at=? WHERE id=?", (ts, d))
             self._audit(conn, agent, "merge_entities", "entity", s, reason,
                         {"into": d, "name": sr["name"], **moved})
+        if not include_private:
+            moved = {k: v - hidden[k] for k, v in moved.items()}
         return {"from": s, "into": d, **moved}
 
     # -- embeddings --------------------------------------------------------
