@@ -3,8 +3,16 @@
 
   "system_name": "Hearth",
   "owner_name": "Alex",
+  "timezone": "",
+  "location": "",
+
+  "primary_model": "sonnet",
+  "monitor_model": "haiku",
+
   "primary_agent_name": "Hearth",
   "monitor_agent_name": "monitor",
+  "builder_enabled": "false",
+  "reviewer_enabled": "false",
 
   "discord_bot_token_env": "KARAKOS_DISCORD_BOT_TOKEN",
   "discord_bot_id": "1000000000000001",
@@ -15,5 +23,33 @@
   "owner_discord_id": "1000000000000005",
 
   "cost_daily_limit": "25.00",
-  "cost_monthly_limit": "500.00"
+  "cost_monthly_limit": "500.00",
+  "cost_warning_threshold": "0.75",
+  "max_concurrent_builders": "1",
+  "max_concurrent_reviewers": "2",
+
+  "mail_provider": "none",
+  "mail_mode": "read",
+
+  "calendar_mode": "none",
+  "calendar_write": "false",
+
+  "ha_url": "",
+  "ha_token": "",
+  "ha_control": "false",
+
+  "notify_url": "",
+  "outage_alert_after_s": "300",
+
+  "github_token": "",
+  "github_repos": "",
+
+  "memory_max_episodes": "15",
+  "memory_decay_rate": "0.25",
+  "message_retention_days": "90",
+  "tool_audit_retention_days": "30",
+
+  "dashboard_port": "3000",
+  "agent_server_port": "18791",
+  "dashboard_lan": "false"
 }

@@ -16,7 +16,7 @@ pause_on_exit() {
     local rc=$?
     if [ $rc -ne 0 ]; then
         echo
-        if [ -n "${ANSWERS_FILE:-}" ]; then
+        if [ -n "${ANSWERS_FILE:-}" ] || [ ! -t 0 ]; then
             echo -e "\033[0;31mSetup failed (exit code $rc).\033[0m" >&2
         else
             echo -e "\033[0;31mSetup failed (exit code $rc). Press any key to close.\033[0m"
@@ -261,11 +261,7 @@ load_answers() {
     [ -f "$ANSWERS_FILE" ] || { error "answers file not found: $ANSWERS_FILE"; exit 1; }
     parsed=$(python3 "${SCRIPT_DIR}/lib/setup_answers.py" "$ANSWERS_FILE") || exit 1
     rm -f "$STATE_FILE"
-    (umask 077; echo "$parsed" | jq '{
-        system_name, owner_name, primary_agent_name, monitor_agent_name,
-        discord_bot_token, discord_bot_id, discord_server_id,
-        channel_general, channel_signals, channel_staff, owner_discord_id,
-        cost_daily_limit, cost_monthly_limit, claude_oauth_token}' > "$STATE_FILE")
+    (umask 077; printf '%s\n' "$parsed" > "$STATE_FILE")
     log "Loaded answers from $ANSWERS_FILE"
 }
 
@@ -525,8 +521,19 @@ EOF
 
     chmod 600 "$ENV_FILE"
 
+    # In --answers mode, write every extra schema setting into config/.env and
+    # replace values setup.sh wrote with their validated answers.
+    if [ -n "$ANSWERS_FILE" ]; then
+        python3 "${SCRIPT_DIR}/lib/setup_env.py" "$ANSWERS_FILE" --env "$ENV_FILE" || exit 1
+        chmod 600 "$ENV_FILE"
+    fi
+
     # Create agents.yaml (schema 2) through the registry, so quoting is the YAML
     # library's problem, not the shell's. Refuses an existing file.
+    PRIMARY_MODEL=$(get_state primary_model)
+    MONITOR_MODEL=$(get_state monitor_model)
+    PRIMARY_MODEL="${PRIMARY_MODEL:-sonnet}"
+    MONITOR_MODEL="${MONITOR_MODEL:-haiku}"
     if [ -f "$AGENTS_CONFIG" ]; then
         warn "config/agents.yaml already exists; leaving it untouched"
     else
@@ -534,7 +541,20 @@ EOF
             --primary-id "${PRIMARY_AGENT_ID}" --primary-name "${PRIMARY_AGENT_NAME}" \
             --monitor-id "${MONITOR_AGENT_ID}" --monitor-name "${MONITOR_AGENT_NAME}" \
             --monitor-template agents/templates/monitor.md \
+            --primary-model "${PRIMARY_MODEL}" --monitor-model "${MONITOR_MODEL}" \
             --channel general
+    fi
+
+    # Optional builder and reviewer agents requested via --answers.
+    if [ -n "$ANSWERS_FILE" ]; then
+        if [ "$(get_state builder_enabled)" = "true" ]; then
+            WORKSPACE_ROOT="${SCRIPT_DIR}" bash "${SCRIPT_DIR}/bin/create-agent.sh" \
+                --template builder builder || warn "could not register builder agent"
+        fi
+        if [ "$(get_state reviewer_enabled)" = "true" ]; then
+            WORKSPACE_ROOT="${SCRIPT_DIR}" bash "${SCRIPT_DIR}/bin/create-agent.sh" \
+                --template reviewer reviewer || warn "could not register reviewer agent"
+        fi
     fi
 
     # Build queue database (spec 3.3): same schema function the migrator uses.
