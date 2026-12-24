@@ -120,15 +120,16 @@ final class ScriptRunner {
         do {
             try proc.run()
             let pid = proc.processIdentifier
-            // Put the child in its own process group so cancel() terminates the entire tree.
-            _ = setpgid(pid, pid)
+            // cancel() has to end the whole tree. Process starts its child as the leader of
+            // a new group; where it does not, ask for it, and fall back to the child alone.
+            if getpgid(pid) != pid { _ = setpgid(pid, pid) }
             lock.lock()
             activeProcess = proc
-            activePGID = pid
+            activePGID = getpgid(pid) == pid ? pid : 0
             let shouldKill = cancelled
             lock.unlock()
             if shouldKill {
-                killProcessGroup(pid)
+                cancel()
             }
         } catch {
             DispatchQueue.main.async {
@@ -169,21 +170,55 @@ final class ScriptRunner {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        // Set before the start: a script that ends at once would never call it.
+        let sem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in sem.signal() }
         do {
             try proc.run()
         } catch {
             return (1, "", error.localizedDescription)
         }
 
-        let sem = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in sem.signal() }
+        // Read while it runs, or a full pipe stops the script. Something that it left running
+        // may keep the pipes open, so the end of the script counts and not the end of the pipe.
+        let out = PipeText(outPipe)
+        let err = PipeText(errPipe)
         if sem.wait(timeout: .now() + timeout) == .timedOut {
             proc.terminate()
             return (1, "", "Timed out")
         }
+        return (proc.terminationStatus, out.finish(), err.finish())
+    }
+}
 
-        let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return (proc.terminationStatus, out, err)
+/// Collects what a pipe delivers, on its own queue.
+private final class PipeText {
+    private let handle: FileHandle
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var data = Data()
+
+    init(_ pipe: Pipe) {
+        handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            guard let self = self else { return }
+            if chunk.isEmpty {
+                h.readabilityHandler = nil
+                self.done.signal()
+            } else {
+                self.lock.lock()
+                self.data.append(chunk)
+                self.lock.unlock()
+            }
+        }
+    }
+
+    func finish() -> String {
+        _ = done.wait(timeout: .now() + 1)
+        handle.readabilityHandler = nil
+        lock.lock()
+        defer { lock.unlock() }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }

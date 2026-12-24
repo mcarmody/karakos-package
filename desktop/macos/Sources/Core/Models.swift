@@ -376,6 +376,11 @@ public enum Copy {
         StepLine(step: "vm", text: "Private Linux machine made", status: .done),
         StepLine(step: "bootstrap", text: "Installing the parts Karakos needs", status: .running),
     ]
+    public static let noStatus = "Karakos could not look at this Mac. Try again."
+    public static let setupPageMissing = "The setup page does not answer. Try again: the installation goes on where it stopped."
+    public static let uninstallFailed = "Karakos could not be removed completely. Try again."
+    public static let startFailed = "Karakos did not start. Try again."
+
     public static let exampleFailureNote = "download: connection closed after 212 MB of 598 MB"
 }
 

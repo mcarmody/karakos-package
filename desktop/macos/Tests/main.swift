@@ -196,6 +196,11 @@ do {
         "Download failed",
         "extracts text from json progress line"
     )
+    checkEqual(
+        KarakosLogic.sanitizedDetailLine(from: ["npm: no network", #"{"step":"dl","status":"failed","text":"Download failed","percent":null}"#]),
+        "npm: no network",
+        "prefers a tool's own line over the sentence that the window already shows"
+    )
     checkEqual(KarakosLogic.sanitizedDetailLine(from: []), "", "empty returns empty")
 }
 

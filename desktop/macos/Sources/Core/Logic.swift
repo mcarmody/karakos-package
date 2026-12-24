@@ -151,15 +151,12 @@ public enum KarakosLogic {
     }
 
     public static func sanitizedDetailLine(from rawLines: [String]) -> String {
-        for line in rawLines.reversed() {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            if let event = parseProgressLine(trimmed) {
-                return event.text
-            }
-            return trimmed
+        // The text above the box already shows the last progress line, so prefer what a tool said.
+        let lines = rawLines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if let raw = lines.last(where: { parseProgressLine($0) == nil }) {
+            return raw
         }
-        return ""
+        return lines.last.flatMap(parseProgressLine)?.text ?? ""
     }
 
     public static func isSupportedMacOS(major: Int) -> Bool {

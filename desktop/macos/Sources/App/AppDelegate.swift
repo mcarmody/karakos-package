@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
@@ -11,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dashboardUnreachableSince: Date?
     private var currentMenuState: MenuBarState = .stopped
     private var cancelledByUser = false
+    private var retry: (() -> Void)?
+    private var lastCreateArguments: [String]?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let renderReq = KarakosLogic.cliRenderOptions(from: CommandLine.arguments) {
@@ -29,13 +32,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !KarakosLogic.isSupportedMacOS(major: os.majorVersion) {
             wc.configure(from: VMStatus.example, macOSVersion: versionText)
             wc.showState(.unsupported, animate: false)
-            wc.showWindow(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            present()
             return
         }
 
-        refreshStatusAndRoute(macOSVersion: versionText)
+        refreshStatusAndRoute(macOSVersion: versionText, quiet: Self.launchedAtLogin())
         startMenuPolling()
+    }
+
+    /// Opened again while it runs: the same as opening it.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            refreshStatusAndRoute(macOSVersion: currentMacOSVersion())
+        }
+        return true
+    }
+
+    private static func launchedAtLogin() -> Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit Karakos", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        return main
+    }
+
+    private func present() {
+        NSApp.setActivationPolicy(.regular)
+        windowController?.showWindow(nil)
+        windowController?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func fail(_ message: String?, retry: @escaping () -> Void) {
+        self.retry = retry
+        windowController?.showFailure(scriptMessage: message)
+        present()
+    }
+
+    /// The menu bar icon comes back at the next login. The machine itself has its own launch agent.
+    private func setLoginItem(_ on: Bool) {
+        let service = SMAppService.mainApp
+        do {
+            if on, service.status != .enabled {
+                try service.register()
+            } else if !on, service.status == .enabled {
+                try service.unregister()
+            }
+        } catch {
+            NSLog("Login item: \(error.localizedDescription)")
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -66,9 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openDashboardURL()
         }
         wc.onTryAgain = { [weak self] in
-            guard let self = self else { return }
-            wc.showState(.size, animate: true)
-            self.refreshStatusAndRoute(macOSVersion: self.currentMacOSVersion())
+            self?.retry?()
+        }
+        wc.onCloseWindow = {
+            NSApp.setActivationPolicy(.accessory)
         }
         wc.onOpenSystemSettings = {
             if let url = URL(string: "x-apple.systempreferences:com.apple.Software-Update-Settings.extension") {
@@ -88,25 +154,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return KarakosLogic.macOSVersionString(major: os.majorVersion, minor: os.minorVersion, patch: os.patchVersion)
     }
 
-    private func refreshStatusAndRoute(macOSVersion: String) {
+    private func refreshStatusAndRoute(macOSVersion: String, quiet: Bool = false) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = ScriptRunner.runSync(arguments: ["status", "--json"])
-            let parsed = KarakosLogic.parseStatusJSON(res.stdout) ?? VMStatus.example
+            let answer = KarakosLogic.parseStatusJSON(res.stdout)
             DispatchQueue.main.async {
                 guard let self = self, let wc = self.windowController else { return }
+                guard let parsed = answer else {
+                    if quiet { return }
+                    wc.clearRawLines()
+                    wc.appendRawLine(res.stderr.isEmpty ? "status: code \(res.code)" : res.stderr)
+                    self.fail(Copy.noStatus) { [weak self] in
+                        self?.refreshStatusAndRoute(macOSVersion: macOSVersion)
+                    }
+                    return
+                }
                 self.lastStatus = parsed
+                if quiet {
+                    // Opened by the login: the machine starts by itself, and the icon shows it.
+                    self.updateMenuBarState(from: parsed, dashboardReachable: true)
+                    return
+                }
                 wc.configure(from: parsed, macOSVersion: macOSVersion)
 
                 let action = KarakosLogic.launchAction(from: parsed)
                 switch action {
                 case .showWindow(let state, let needsStart):
                     wc.showState(state, animate: false)
-                    wc.showWindow(nil)
-                    NSApp.activate(ignoringOtherApps: true)
+                    self.present()
                     if needsStart {
                         self.startVMInBackground {
                             self.openSetupURL()
                         }
+                    } else if state == .browser {
+                        self.openSetupURL()
                     }
                     if state == .browser {
                         self.startSetupPolling()
@@ -126,11 +207,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startInstall(memory: Int, disk: Int, cpus: Int, lan: Bool) {
+        runCreate(KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan))
+    }
+
+    /// Goes on where an earlier run stopped: the script skips what is finished.
+    private func resumeInstall() {
+        runCreate(lastCreateArguments ?? ["create", "--progress-json"])
+    }
+
+    private func runCreate(_ args: [String]) {
         guard let wc = windowController else { return }
+        lastCreateArguments = args
         cancelledByUser = false
+        setupPollTimer?.invalidate()
         wc.beginProgress()
 
-        let args = KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan)
         var lastErrorText: String?
 
         runner.run(
@@ -159,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else if nextState == .unsupported {
                     wc.showState(.unsupported, animate: true)
                 } else {
-                    wc.showFailure(scriptMessage: lastErrorText)
+                    self.fail(lastErrorText) { [weak self] in self?.resumeInstall() }
                 }
             }
         )
@@ -167,7 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startUninstall() {
         guard let wc = windowController else { return }
+        setupPollTimer?.invalidate()
+        wc.clearRawLines()
         wc.showState(.removing, animate: true)
+        setLoginItem(false)
         runner.run(
             arguments: KarakosLogic.buildUninstallArguments(),
             onLine: { [weak wc] line in
@@ -176,9 +270,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onExit: { [weak self] code in
                 guard let self = self, let wc = self.windowController else { return }
                 if code == 0 {
+                    self.statusItem?.isVisible = false
                     wc.showState(.gone, animate: true)
                 } else {
-                    wc.showFailure(scriptMessage: "Uninstall did not finish. Try again.")
+                    self.fail(Copy.uninstallFailed) { [weak self] in self?.startUninstall() }
                 }
             }
         )
@@ -197,8 +292,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self.setupPollTimer?.invalidate()
                         self.setupPollTimer = nil
                         self.windowController?.showState(.done, animate: true)
-                        self.windowController?.showWindow(nil)
-                        NSApp.activate(ignoringOtherApps: true)
+                        self.present()
+                        self.setLoginItem(true)
                         self.updateMenuBarState(from: st, dashboardReachable: true)
                     }
                 }
@@ -208,8 +303,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startVMInBackground(then done: @escaping () -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = ScriptRunner.runSync(arguments: ["start"], timeout: 120)
-            DispatchQueue.main.async { done() }
+            let res = ScriptRunner.runSync(arguments: ["start"], timeout: 180)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if res.code == 0 {
+                    done()
+                    return
+                }
+                self.windowController?.clearRawLines()
+                self.windowController?.appendRawLine(res.stderr)
+                self.fail(Copy.startFailed) { [weak self] in
+                    self?.windowController?.window?.close()
+                    self?.startVMInBackground(then: done)
+                }
+            }
         }
     }
 
@@ -217,9 +324,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             let res = ScriptRunner.runSync(arguments: ["setup-url"], timeout: 30)
             let urlStr = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = KarakosLogic.safeWebURL(from: urlStr) else { return }
-            DispatchQueue.main.async {
-                NSWorkspace.shared.open(url)
+            let url = KarakosLogic.safeWebURL(from: urlStr)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let url = url {
+                    NSWorkspace.shared.open(url)
+                } else if !self.lastStatus.setupDone {
+                    // An installation that stopped half way has a machine and no setup page.
+                    self.setupPollTimer?.invalidate()
+                    self.windowController?.clearRawLines()
+                    self.fail(Copy.setupPageMissing) { [weak self] in self?.resumeInstall() }
+                }
             }
         }
     }
@@ -244,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = item
+        item.isVisible = false  // Nothing to show before there is a machine.
         applyMenuBar(state: .stopped)
     }
 
@@ -300,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateMenuBarState(from status: VMStatus, dashboardReachable: Bool) {
+        statusItem?.isVisible = status.state != "absent"
         let next = KarakosLogic.menuBarState(from: status, dashboardReachable: dashboardReachable)
         if next != currentMenuState {
             applyMenuBar(state: next)
@@ -383,8 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuUninstallClicked() {
         guard let wc = windowController else { return }
         wc.showState(.uninstall, animate: false)
-        wc.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        present()
     }
 
     @objc private func menuQuitClicked() {

@@ -177,8 +177,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         showState(.failed, animate: true)
     }
 
+    /// Lines of the action that starts now; a failure box must not show older ones.
+    func clearRawLines() {
+        rawLines = []
+        detailsTextView.string = ""
+    }
+
     func copyDetailsToPasteboard() {
-        let content = rawLines.isEmpty ? Copy.exampleFailureNote : rawLines.joined(separator: "\n")
+        let content = rawLines.joined(separator: "\n")
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(content, forType: .string)
@@ -332,13 +338,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             detailBox.cornerRadius = 6
             detailBox.frame = NSRect(x: left, y: body.frame.maxY + 14, width: contentW, height: 34)
             let lastLine = KarakosLogic.sanitizedDetailLine(from: rawLines)
-            let codeLabel = NSTextField(labelWithString: lastLine.isEmpty ? Copy.exampleFailureNote : lastLine)
+            let codeLabel = NSTextField(labelWithString: lastLine)
             codeLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
             codeLabel.textColor = .labelColor
             codeLabel.lineBreakMode = .byTruncatingMiddle
-            codeLabel.frame = NSRect(x: 10, y: 8, width: contentW - 20, height: 18)
-            detailBox.addSubview(codeLabel)
-            bodyContainer.addSubview(detailBox)
+            codeLabel.sizeToFit()
+            let labelH = codeLabel.frame.height
+            detailBox.contentViewMargins = .zero
+            codeLabel.frame = NSRect(x: 10, y: (32 - labelH) / 2, width: contentW - 22, height: labelH)
+            detailBox.contentView?.addSubview(codeLabel)
+            if !lastLine.isEmpty { bodyContainer.addSubview(detailBox) }
 
             addButtons(
                 rightEdge: CGFloat(Layout.windowWidth) - right,
@@ -726,7 +735,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     @objc private func closeClicked() {
         window?.close()
-        onCloseWindow?()
     }
 
     @objc private func copyDetailsClicked() {
@@ -760,6 +768,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     // MARK: - Window Close Guard
+
+    func windowWillClose(_ notification: Notification) {
+        onCloseWindow?()
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if currentState == .progress {
@@ -810,6 +822,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         content.layoutSubtreeIfNeeded()
         content.displayIfNeeded()
         guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return false }
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            // The window paints its background, and there is no window here.
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            NSColor.windowBackgroundColor.setFill()
+            content.bounds.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
         content.cacheDisplay(in: content.bounds, to: rep)
         return writePNG(rep, to: path)
     }
