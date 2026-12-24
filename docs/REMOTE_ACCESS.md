@@ -1,6 +1,6 @@
 # Reaching the dashboard from outside your home
 
-The dashboard has its own login (a password, or a passkey where set up). It
+The dashboard has its own login (a password). It
 listens on `127.0.0.1` and speaks plain HTTP, so it is safe at home and
 unsafe on the internet as it stands. Remote access is wiring: something that
 terminates HTTPS and forwards to the dashboard on the same machine. Nothing in
@@ -50,7 +50,7 @@ internet, which is Option 2 without the control.
 ## Option 2: nginx on a public address
 
 Use this only if you need a public URL. The dashboard login is then the only
-lock, so choose a long password or use a passkey, and keep the host patched.
+lock, so choose a long password and keep the host patched.
 
 Requirements: a DNS name pointing at your home address (for example
 `dash.example.com`), ports 80 and 443 forwarded to the host, and a
@@ -68,7 +68,9 @@ server {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Overwrite, never append: the login limiter trusts the first address in
+        # this header, so a client-supplied value would let a visitor dodge it.
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -89,9 +91,8 @@ Then:
 
 - From outside your network the address should load over HTTPS and show the
   login page. The plain `http://` address should redirect or refuse.
-- `curl -sI https://your-address` should return a response with no
-  `Server` version detail you did not expect, and the session cookie set after
-  login should carry `Secure`.
+- `curl -sI https://your-address` should return 200 or a redirect to `/login`,
+  and the session cookie set after login should carry `Secure`.
 - From the same network, `http://host:3000` should fail unless you meant
   to open it (`DASHBOARD_BIND`).
 
@@ -99,7 +100,8 @@ Then:
 
 - **The page loads but chat hangs or stops mid-reply:** the proxy is buffering
   or timing out. Check `proxy_buffering off` and the read timeout.
-- **You are logged out on every request:** the cookie is `Secure` but the
-  request reached the dashboard as plain HTTP. Check `X-Forwarded-Proto`.
+- **You are logged out on every request:** the cookie is `Secure` and the
+  browser opened the `http://` address, so it never sends the cookie back. Use
+  the `https://` address.
 - **Bad gateway:** the dashboard is not running or the port in `proxy_pass`
   is wrong. See [NATIVE.md](NATIVE.md) for the service names.
