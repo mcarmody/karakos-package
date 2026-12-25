@@ -172,7 +172,9 @@ class TestDenied:
     def test_path_tool_tilde_and_home_forms(self, env):
         assert denied(run(env, {"file_path": "~/kp/config/secrets/logins-key"}, tool_name="Read"))
         assert denied(run(env, {"file_path": "$HOME/kp/data/logins.db"}, tool_name="Read"))
-        assert denied(run(env, {"file_path": "../home/kp/config/secrets/logins-key"}, tool_name="Read", cwd=env["fixtures"]))
+        relative = os.path.relpath(env["ws"] / "config" / "secrets" / "logins-key", env["fixtures"])
+        assert relative.startswith("..")
+        assert denied(run(env, {"file_path": relative}, tool_name="Read", cwd=env["fixtures"]))
 
     def test_deny_shape_and_reason(self, env):
         out = bash(env, "cat ~/kp/config/secrets/logins-key")
