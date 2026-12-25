@@ -389,14 +389,16 @@ describe("release", () => {
   });
 
   it("rate limits at 10 fills an hour per site_key, and the 11th is refused", async () => {
-    await created("alex");
+    const row = await created("alex");
     for (let i = 0; i < 10; i++) {
       const res = await release();
       expect(await res.json()).toEqual({ username: "household", password: FIXTURE });
+      // The browser service's report of each fill is not another release.
+      store.addEvent(db(), { login_id: row.id, kind: "fill", principal_or_agent: "agent", state: "signed_in" });
     }
     const over = await release();
     expect(await over.json()).toEqual({ state: "rate_limited" });
-    expect(events("fill")).toHaveLength(10);
+    expect(events("fill").filter((e) => e.state === "released")).toHaveLength(10);
     expect(events("release_refused")).toMatchObject([{ state: "rate_limited" }]);
     // Fills older than an hour stop counting.
     db().prepare("UPDATE login_events SET ts = ts - 7200 WHERE kind = 'fill'").run();

@@ -6,6 +6,7 @@ import Sheet from "./components/Sheet";
 import {
   deleteConsequence,
   eventLine,
+  isUse,
   monogram,
   needsLine,
   needsYou,
@@ -178,7 +179,7 @@ export default function LoginDetail({ login, askId = null, me, accounts, browser
     else setError("Could not delete. Try again.");
   };
 
-  const fills30 = (events ?? []).filter((e) => e.kind === "fill" && e.ts >= now.getTime() / 1000 - 30 * DAY).length;
+  const fills30 = (events ?? []).filter((e) => isUse(e) && e.ts >= now.getTime() / 1000 - 30 * DAY).length;
   const capped = (events ?? []).length >= 50;
   const warning = ownerTarget ? ownerChangeWarning(login.owner, ownerTarget === "me" ? me : "shared", me, accounts) : null;
   const status = paused ? needsLine(login) : useLine(login, now);

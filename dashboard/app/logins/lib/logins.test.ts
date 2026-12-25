@@ -217,12 +217,13 @@ describe("statusTone", () => {
 });
 
 describe("usesThisWeek", () => {
-  it("counts fills in the last seven days only", () => {
+  it("counts releases in the last seven days, not their results", () => {
     const now = Math.floor(NOW.getTime() / 1000);
     const events = [
-      event({ ts: now - 100 }),
-      event({ ts: now - 6 * 86400 }),
-      event({ ts: now - 8 * 86400 }),
+      event({ state: "released", ts: now - 100 }),
+      event({ state: "signed_in", ts: now - 90 }),
+      event({ state: "released", ts: now - 6 * 86400 }),
+      event({ state: "released", ts: now - 8 * 86400 }),
       event({ kind: "try", ts: now - 10 }),
     ];
     expect(usesThisWeek(events, NOW)).toBe(2);
@@ -255,7 +256,10 @@ describe("eventLine", () => {
     expect(eventLine(event({ kind: "fill", who: "agent", errand_title: "Pay the bill", state: "signed_in" }))).toBe(
       "Agent signed in for Pay the bill · ✓ Signed in"
     );
-    expect(eventLine(event({ kind: "fill", who: "agent", state: "released" }))).toBe("Agent signed in");
+    expect(eventLine(event({ kind: "fill", who: "agent", state: "released" }))).toBe("Agent used it");
+    expect(eventLine(event({ kind: "fill", who: "agent", errand_title: "Pay the bill", state: "rejected" }))).toBe(
+      "Agent tried to sign in for Pay the bill · ✕ Rejected"
+    );
     expect(eventLine(event({ kind: "release_refused", who: "agent", state: "wrong_site" }))).toBe(
       "Agent was refused: Wrong site, not filled"
     );

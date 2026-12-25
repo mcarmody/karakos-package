@@ -74,13 +74,13 @@ export default function PasskeysPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           response: attestation,
-          deviceName: deviceName.trim() || "iPhone",
+          deviceName: deviceName.trim(),
         }),
       });
       const body = await verifyRes.json().catch(() => ({}));
       if (!verifyRes.ok) throw new Error(body?.error || "Enrolment failed");
 
-      setStatus("This device can now sign in with Face ID.");
+      setStatus("This device can now sign in with a passkey.");
       setDeviceName("");
       load();
     } catch (err) {
@@ -125,7 +125,7 @@ export default function PasskeysPage() {
         Passkeys
       </h1>
       <p className="text-sm mb-6" style={{ color: "var(--text-secondary)" }}>
-        A passkey replaces the password on this device with Face ID or Touch ID.
+        A passkey replaces the password on this device with its fingerprint, face or PIN check.
         Enrol each device once. The password keeps working everywhere, and is
         the only way in over the LAN address, where passkeys are unavailable.
       </p>

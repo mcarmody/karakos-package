@@ -137,10 +137,11 @@ export function decideRelease(db: Database.Database, req: ReleaseRequest): Relea
     refuse("paused");
     return { status: 200, body: { state: "paused", paused_reason: row.paused_reason } };
   }
+  // One release row per release: the fill result that follows is a `fill` event too.
   const { n } = db
     .prepare(
       `SELECT COUNT(*) AS n FROM login_events e JOIN logins l ON l.id = e.login_id
-       WHERE e.kind = 'fill' AND l.site_key = ? AND e.ts > ?`
+       WHERE e.kind = 'fill' AND e.state = 'released' AND l.site_key = ? AND e.ts > ?`
     )
     .get(req.site_key, nowSec() - 3600) as { n: number };
   if (n >= RELEASES_PER_HOUR) {

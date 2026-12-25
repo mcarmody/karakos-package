@@ -176,12 +176,15 @@ export function savedState(login: Login, now: Date): string {
   return "Never used";
 }
 
+/** One use. The release writes one `released` fill, and its outcome a second fill that is not another use. */
+export const isUse = (e: LoginEvent): boolean => e.kind === "fill" && e.state === "released";
+
 const WEEK_SECONDS = 7 * 86400;
 
-/** Fills in the last seven days. */
+/** Uses in the last seven days. */
 export function usesThisWeek(events: LoginEvent[], now: Date): number {
   const cutoff = now.getTime() / 1000 - WEEK_SECONDS;
-  return events.filter((e) => e.kind === "fill" && e.ts >= cutoff).length;
+  return events.filter((e) => isUse(e) && e.ts >= cutoff).length;
 }
 
 /** The header line on the list. The uses part is left out when `uses` is null. */
@@ -209,8 +212,9 @@ export function eventLine(e: LoginEvent): string {
       return `Owner changed by ${who}`;
     case "fill": {
       const title = e.errand_title ? ` for ${e.errand_title}` : "";
-      const status = e.state && e.state !== "released" ? ` · ${statusWords(e.state)}` : "";
-      return `${who} signed in${title}${status}`;
+      if (!e.state || e.state === "released") return `${who} used it${title}`;
+      const verb = e.state === "signed_in" ? "signed in" : "tried to sign in";
+      return `${who} ${verb}${title} · ${statusWords(e.state)}`;
     }
     case "release_refused":
       return e.state ? `${who} was refused: ${statusWords(e.state)}` : `${who} was refused`;

@@ -64,7 +64,7 @@ export default function LoginPage() {
         safeNext(new URLSearchParams(window.location.search).get("next")) ?? body?.home
       );
     } catch (err) {
-      // A cancelled Face ID prompt throws NotAllowedError. That is a person
+      // A cancelled passkey prompt throws NotAllowedError. That is a person
       // changing their mind, not a failure worth painting red.
       if (err instanceof Error && err.name === "NotAllowedError") {
         setError("");
@@ -222,7 +222,7 @@ export default function LoginPage() {
               >
                 <path d="M2 6.2V4.6A2.6 2.6 0 0 1 4.6 2h1.6M16 6.2V4.6A2.6 2.6 0 0 0 13.4 2h-1.6M2 11.8v1.6A2.6 2.6 0 0 0 4.6 16h1.6M16 11.8v1.6A2.6 2.6 0 0 1 13.4 16h-1.6M6.6 7.4v1.2M11.4 7.4v1.2M6.6 11.6c1.4 1.1 3.4 1.1 4.8 0" />
               </svg>
-              {passkeyBusy ? "Waiting for your device…" : "Sign in with Face ID"}
+              {passkeyBusy ? "Waiting for your device…" : "Sign in with a passkey"}
             </button>
 
             <div className="flex items-center gap-3" style={{ marginTop: 26 }}>
