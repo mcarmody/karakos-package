@@ -1,0 +1,7 @@
+<!doctype html><title>Sign in</title>
+<form action="/fill/language" method="get"><button type="submit" onclick="event.preventDefault()">Language</button></form>
+<form id="f" action="/fill/auth" method="post">
+<button type="button">Help with User ID</button>
+<input type="text" name="email" id="userid"><input type="password" name="password">
+<button type="submit" onclick="event.preventDefault()">English</button>
+<button type="button" onclick="document.getElementById('f').submit()">Sign in</button></form>

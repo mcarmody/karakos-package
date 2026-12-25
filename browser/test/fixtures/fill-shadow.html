@@ -1,0 +1,30 @@
+<!doctype html><title>Sign in</title><h1>Sign in</h1>
+<!-- Both inputs live in a CLOSED shadow root: no light-DOM query, and no open-root piercing, can see them. -->
+<sign-in-box></sign-in-box>
+<script>
+customElements.define("sign-in-box", class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: "closed" });
+    root.innerHTML =
+      '<label>Email / User ID / Policy Number <input type="text" id="u"></label>' +
+      '<label>Password <input type="password" id="p"></label>' +
+      '<button type="button" id="go">Sign in</button>';
+    const send = () => {
+      const f = document.createElement("form");
+      f.method = "post";
+      f.action = "/fill/auth";
+      for (const [n, id] of [["email", "u"], ["password", "p"]]) {
+        const i = document.createElement("input");
+        i.type = "hidden";
+        i.name = n;
+        i.value = root.getElementById(id).value;
+        f.appendChild(i);
+      }
+      document.body.appendChild(f);
+      f.submit();
+    };
+    root.getElementById("go").addEventListener("click", send);
+    root.addEventListener("keydown", (e) => e.key === "Enter" && send());
+  }
+});
+</script>

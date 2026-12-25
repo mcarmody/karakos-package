@@ -1,0 +1,2 @@
+<!doctype html><title>Approve</title><h1>Approve the notification sent to your device</h1>
+<script>setInterval(function(){fetch('/approved').then(function(r){return r.text()}).then(function(t){if(t==='yes')location.href='/signed'})},150)</script>

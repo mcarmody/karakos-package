@@ -1,0 +1,17 @@
+{
+  "name": "karakos-browser-signin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fills a saved website login into the house browser over CDP, on loopback",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,23 @@
+<!doctype html><title>Sign in</title><h1 id="h">Verifying</h1>
+<p id="wait">Waiting for your passkey</p>
+<a href="#" id="choice" hidden>Use my password</a>
+<form id="f" action="/fill/step2" method="post" hidden><input type="password" name="password">
+<button type="submit">Sign in</button></form>
+<script>
+  // Like a site whose prompt hangs: the choice shows only when get() was replaced by the relay's skip script.
+  var show = function () {
+    if (/native code/.test(String(navigator.credentials.get))) return;
+    document.getElementById("wait").hidden = true;
+    document.getElementById("choice").hidden = false;
+  };
+  document.getElementById("choice").addEventListener("click", function (e) {
+    e.preventDefault();
+    document.getElementById("choice").hidden = true;
+    document.getElementById("f").hidden = false;
+  });
+  try {
+    navigator.credentials.get({ publicKey: { challenge: new Uint8Array(1) } }).then(show, show);
+  } catch (e) {
+    show();
+  }
+</script>
