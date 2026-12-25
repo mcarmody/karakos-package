@@ -93,15 +93,13 @@ this machine must never be able to obtain.
 ## Putting the dashboard on the web
 
 To reach the page from a phone away from home, publish the dashboard behind its
-own login, over HTTPS:
+own login over HTTPS. [REMOTE_ACCESS.md](REMOTE_ACCESS.md) walks through it with
+nginx. For this page, what matters is:
 
-1. Keep `DASHBOARD_BIND=127.0.0.1` in `config/.env`, so the plain HTTP port is
-   reachable only from the machine itself.
-2. Put an HTTPS reverse proxy or tunnel on the same machine in front of it. It
-   must pass the public host name on, as `Host` or `X-Forwarded-Host`, or saving
-   fails with "Bad origin".
-3. Set `KARAKOS_COOKIE_SECURE=1`, so the session cookie is only sent over HTTPS.
-4. Use a long, unique `DASHBOARD_PASSWORD`. Anyone who signs in can overwrite
-   secrets and talk to your agents.
-
-Restart after changing `config/.env` (`make down && make up`).
+- Keep `DASHBOARD_BIND=127.0.0.1`, so the plain HTTP port is reachable only from
+  the machine itself.
+- The proxy must pass the public host name on (`proxy_set_header Host $host;` in
+  nginx), or saving fails with "Bad origin".
+- Set `KARAKOS_COOKIE_SECURE=1`, so the session cookie is only sent over HTTPS.
+- Use a long, unique `DASHBOARD_PASSWORD`. Anyone who signs in can overwrite
+  secrets and talk to your agents.
