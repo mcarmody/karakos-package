@@ -63,9 +63,22 @@ def test_each_pattern_blocked(repo, kind):
 
 
 @pytest.mark.parametrize("name", [".env", ".env.local", "k/server.pem", "a.key", "id_rsa",
-                                  "x/secrets/cfg.json"])
+                                  "x/secrets/cfg.json", "config/secrets/abc",
+                                  "dashboard/app/secrets/abc",
+                                  "x/dashboard/app/settings/secrets/abc",
+                                  "dashboard/app/settings/secrets/.env"])
 def test_forbidden_paths(repo, name):
     stage(repo, name, "harmless\n")
+    r = run(repo)
+    assert r.returncode == 1 and name in r.stderr
+
+
+@pytest.mark.parametrize("name", ["dashboard/app/settings/secrets/page.tsx",
+                                  "dashboard/app/api/settings/secrets/route.ts"])
+def test_drop_box_source_is_allowed_but_still_scanned(repo, name):
+    stage(repo, name, "harmless\n")
+    assert run(repo).returncode == 0
+    stage(repo, name, f"const k = '{SAMPLES['github']}'\n")
     r = run(repo)
     assert r.returncode == 1 and name in r.stderr
 
