@@ -546,11 +546,11 @@ test("17. secrets never reach the relay's output", async () => {
   }
 });
 
-test("18. DEBUG=pw:api refuses to start", async () => {
+for (const debug of ["pw:api", "*", "pw*", "express,p*"]) test(`18. DEBUG=${debug} refuses to start`, async () => {
   const port = await freePort();
   const out = { stdout: "", stderr: "" };
   const child = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", DEBUG: "pw:api" },
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", DEBUG: debug },
   });
   child.stdout.on("data", (d) => (out.stdout += d));
   child.stderr.on("data", (d) => (out.stderr += d));

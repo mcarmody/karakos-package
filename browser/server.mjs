@@ -112,8 +112,15 @@ const ts = () => new Date().toISOString();
 const logLine = (route, state, extra) => console.log(JSON.stringify({ ts: ts(), route, state, ...extra }));
 const EMPTY_RAW = { url: "", fullUrl: "", hello: "", error: "" };
 
-// Playwright's DEBUG=pw:api prints every fill("...") value, password included. Refuse to run under it.
-if (/\bpw:/.test(env.DEBUG || "")) {
+// Playwright's DEBUG=pw:api prints every fill("...") value, password included, and so does any wildcard that
+// reaches it (`*`, `pw*`). Refuse to run under either.
+const debugsPlaywright = (value) =>
+  value.split(/[\s,]+/).some((t) => {
+    if (!t || t.startsWith("-")) return false;
+    const [head, ...rest] = t.split("*");
+    return head.startsWith("pw:") || (rest.length > 0 && "pw:".startsWith(head));
+  });
+if (debugsPlaywright(env.DEBUG || "")) {
   logLine("startup", "refused_debug_pw");
   process.exit(78);
 }
@@ -857,8 +864,6 @@ function busyReply(res, route) {
   send(res, 409, { error: "Another step is running", ts: ts() });
 }
 
-// Start a step in the background and answer 202 at once; the outcome lands in lastResult
-// and the client reads it from GET /relay/status.
 // Start a step in the background and answer 202 at once; the outcome lands in lastResult
 // and the client reads it from GET /relay/status.
 function startStep(res, route, fn) {

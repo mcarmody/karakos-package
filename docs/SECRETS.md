@@ -257,7 +257,8 @@ Only a result, never a username or a password:
 Before asking for a password the service checks the page's origin with the
 dashboard, then fills and submits in one step, and empties the password box if
 the form is still showing. It takes no picture of a page that shows a password
-box, and it refuses to start with `DEBUG=pw:`, which would print passwords.
+box, and it refuses to start with a `DEBUG` value that turns
+on Playwright's log (`pw:api`, `*`), which would print passwords.
 
 Most sites are filled by the `generic` adapter. Amazon has its own, for its
 two-page sign-in. To change which site uses which, or which sites have their
