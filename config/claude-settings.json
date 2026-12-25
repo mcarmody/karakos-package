@@ -82,6 +82,15 @@
             "command": "$WORKSPACE_ROOT/system/hooks/block-repeat-loop-stop.py"
           }
         ]
+      },
+      {
+        "matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$WORKSPACE_ROOT/system/hooks/block-logins-read.py"
+          }
+        ]
       }
     ],
     "Stop": [

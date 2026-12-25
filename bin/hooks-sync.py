@@ -45,6 +45,8 @@ def desired(cfg: dict) -> dict[str, list[dict]]:
             {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": [_cmd("protected-paths-edit.py")]},
             {"matcher": "Bash", "hooks": bash},
             {"matcher": "ScheduleWakeup", "hooks": [_cmd("block-repeat-loop-stop.py")]},
+            {"matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob",
+             "hooks": [_cmd("block-logins-read.py")]},
         ],
         "Stop": [
             {"hooks": [_cmd("stop-deferred-work.py"), _cmd("stop-weekday-check.py"),

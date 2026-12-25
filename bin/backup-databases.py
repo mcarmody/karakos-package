@@ -15,6 +15,10 @@ Destination: --dest, else $KARAKOS_BACKUP_DIR, else <install>/.karakos/backups/d
 copies survive the loss of the data volume). Keep: --keep, else $KARAKOS_BACKUP_KEEP,
 else 7. Run by the scheduler as the `db-backup` job (lib/job_registry.py).
 
+Only databases are copied, so the website login key (config/secrets/logins-key)
+never lands beside data/logins.db in a backup; keep a copy of it elsewhere
+(docs/SECRETS.md).
+
 --restore overwrites the live database files: stop the stack first (docs/UPGRADING.md).
 
 Exit codes: 0 done, 1 a database could not be backed up (the others still were) or

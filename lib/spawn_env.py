@@ -40,6 +40,9 @@ _SECRET_REF = re.compile(r"\$\{secret:(.*)\}", re.DOTALL)
 SECRET_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}")
 # Far above anything the page saves (16 KiB), well under what exec accepts.
 MAX_SECRET_BYTES = 64 * 1024
+# The website login store's key and release token share the folder but never
+# reach an environment (docs/SECRETS.md, "Website logins").
+RESERVED_SECRET_NAMES = frozenset({"logins-key", "logins-release-token"})
 
 
 def _allowed(name: str) -> bool:
@@ -58,6 +61,8 @@ def read_secret(name: str, folder: str) -> tuple[str | None, str]:
     real = os.path.realpath(os.path.join(folder, name))
     if not real.startswith(os.path.join(os.path.realpath(folder), "")):
         return None, "is a link that leaves the secrets folder"
+    if name in RESERVED_SECRET_NAMES or os.path.basename(real) in RESERVED_SECRET_NAMES:
+        return None, "belongs to the website login store"
     try:
         # O_NONBLOCK: a FIFO with that name must not hang the spawn.
         fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
