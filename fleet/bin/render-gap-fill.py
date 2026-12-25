@@ -28,13 +28,13 @@ from io import BytesIO
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 import hosts as _hosts  # noqa: E402
 
-WORKSPACE = Path(os.environ.get("KARAKOS_WORKSPACE") or Path(__file__).resolve().parents[1])
+WORKSPACE = Path(os.environ.get("KARAKOS_WORKSPACE") or Path(os.path.abspath(__file__)).parents[1])
 
 _gap_fill_ws = Path(os.environ["KARAKOS_WORKSPACE"]) if os.environ.get("KARAKOS_WORKSPACE") else None
 PHRASES = (_gap_fill_ws / "data" if _gap_fill_ws else _paths.data()) / "voice" / "gap-fill-phrases.json"

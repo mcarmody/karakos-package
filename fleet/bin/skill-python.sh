@@ -24,7 +24,18 @@
 set -uo pipefail
 
 SKILL=${1:?usage: skill-python.sh <skill-name>}
-WS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# Follow links to this script (a git hook, ~/.local/bin) one at a time, stopping before one that
+# leads into the engine (a tree holding EXPORT.json): the household's neighbours are not there.
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  to=$(readlink "$self")
+  case $to in /*) ;; *) to=$(dirname "$self")/$to ;; esac
+  at=$(CDPATH= cd -P "$(dirname "$to")" && pwd) || break
+  while [ "$at" != / ] && [ ! -e "$at/EXPORT.json" ]; do at=$(dirname "$at"); done
+  [ "$at" = / ] || break
+  self=$to
+done
+WS="$(CDPATH= cd -P "$(dirname "$self")/.." && pwd)"
 
 case "$(uname -m)" in
   aarch64)

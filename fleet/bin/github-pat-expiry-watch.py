@@ -36,12 +36,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import household  # noqa: E402
+import paths as _paths  # noqa: E402
 
-WS = Path(os.environ.get("KARAKOS_HOME") or Path(__file__).resolve().parents[2])
+WS = _paths.home()
 CREDENTIAL = "~/.karakos/secrets/github-pat"
 
 
@@ -222,7 +223,7 @@ def selftest() -> int:
                 (d / stale).unlink(missing_ok=True)
             env = dict(os.environ, PAT_WATCH_GH=str(fake_gh), PAT_WATCH_NOTIFY=str(fake_notify),
                        PAT_WATCH_NOW=now, FAKE_DIR=str(d))
-            r = subprocess.run([sys.executable, str(Path(__file__).resolve())], env=env,
+            r = subprocess.run([sys.executable, str(Path(os.path.abspath(__file__)))], env=env,
                                capture_output=True, text=True, timeout=120)
             posted = (d / "posted").read_text() if (d / "posted").exists() else ""
             no_app = (d / "no_app").read_text() if (d / "no_app").exists() else "not called"

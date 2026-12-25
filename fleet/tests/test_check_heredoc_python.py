@@ -7,10 +7,11 @@ Covers check_file()'s core cases and main()'s exit codes.
 """
 
 import importlib.util
+import os
 import pathlib
 import sys
 
-REPO = pathlib.Path(__file__).resolve().parent.parent
+REPO = pathlib.Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(REPO / "bin"))
 
 _spec = importlib.util.spec_from_file_location(

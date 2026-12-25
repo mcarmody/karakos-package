@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "tmux-send-secret.sh"
+SCRIPT = Path(os.path.abspath(__file__)).parent.parent / "bin" / "tmux-send-secret.sh"
 FAKE = "FAKE0123456789abcdefFAKE.Xy12Ab.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")

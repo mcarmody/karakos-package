@@ -1,6 +1,14 @@
 # HELCARAXË path seam for bash. Source it: . "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
 # KARAKOS_CORE = engine checkout, KARAKOS_HOME = household instance. Today both are this workspace.
 _karakos_paths_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+if [ -z "${KARAKOS_CORE:-}" ] && [ -e "$_karakos_paths_root/EXPORT.json" ]; then
+  # Sourced from the read-only engine itself: core is the household's core/ when it has one.
+  _karakos_paths_home="${KARAKOS_HOME:-${HOME:-$(getent passwd "$(stat -c %U "$_karakos_paths_root")" | cut -d: -f6)}/.karakos/workspace}"
+  if [ -d "$_karakos_paths_home/core/lib" ] && [ -e "$_karakos_paths_home/.git" ]; then
+    _karakos_paths_root="$_karakos_paths_home/core"
+  fi
+  unset _karakos_paths_home
+fi
 : "${KARAKOS_CORE:=$_karakos_paths_root}"
 if [ -z "${KARAKOS_HOME:-}" ]; then
   # core/ layout: the household instance is the workspace above core/.

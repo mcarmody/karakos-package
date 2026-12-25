@@ -20,14 +20,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(WORKSPACE / "bin" / "lib"))
 
 import lkgc  # noqa: E402

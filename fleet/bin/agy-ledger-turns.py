@@ -20,6 +20,7 @@ Run once on each host that holds the ledger, right after a cost-ledger-sync:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sqlite3
 import sys
@@ -27,7 +28,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import cost_ledger  # noqa: E402
 
 RID_RE = re.compile(r"^agy_.+_\d+(?:_\d+)?(_d)?$")

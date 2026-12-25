@@ -12,12 +12,14 @@ resolved the link, so it goes through bin/render-page.sh in status mode.
     verify_links.py --search zappos "running shoes"
 """
 import json
+import os
 import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parents[3]
+# The root above skills/: follow directory links (.claude/skills), never the file's own link.
+WORKSPACE = Path(os.path.realpath(os.path.dirname(os.path.abspath(__file__)))).parents[2]
 RENDER = WORKSPACE / "bin" / "render-page.sh"
 
 

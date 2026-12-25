@@ -42,12 +42,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
-_LIB_DIR = str(Path(__file__).resolve().parents[0])
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[0])
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-WORKSPACE = Path(os.environ.get("AMOS_WORKSPACE") or Path(__file__).resolve().parent.parent)
+WORKSPACE = Path(os.environ.get("AMOS_WORKSPACE") or Path(os.path.abspath(__file__)).parent.parent)
 
 KINDS = ("alert", "report", "reply", "notice", "build", "heartbeat", "outage")
 ORIGINS = ("reply", "supervisor", "script", "agent")

@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
@@ -33,7 +33,7 @@ def resolve_agy_bin() -> str:
 def resolve_model_id(model_name: str) -> str:
     """Resolve model alias or name to agy model ID using lib/agy_models.py or config/agy-model-map.json."""
     if model_name.lower() in ("agy-sonnet", "agy-opus"):
-        lib_dir = str(Path(__file__).resolve().parents[1] / "lib")
+        lib_dir = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         import agy_models
@@ -140,7 +140,7 @@ def _export_after(conversation_id: str | None, prompt_text: str, started_at: flo
     if os.environ.get("AGY_EXPORT") == "off":
         return
     try:
-        lib_dir = str(Path(__file__).resolve().parents[1] / "lib")
+        lib_dir = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         import agy_transcript_export as ate
@@ -327,7 +327,7 @@ def main() -> None:
         _export_after(None, prompt_text, started_at, args.agent, args.cwd)
         sys.exit(code)
     else:
-        adapter_path = Path(__file__).resolve().parent / "agy-stream-adapter.py"
+        adapter_path = Path(os.path.abspath(__file__)).parent / "agy-stream-adapter.py"
         spec = importlib.util.spec_from_file_location("agy_stream_adapter", adapter_path)
         if spec is None or spec.loader is None:
             print(f"cannot load adapter from {adapter_path}", file=sys.stderr)
@@ -338,7 +338,7 @@ def main() -> None:
 
         # Cost telemetry: the adapter posts each result to the cost ledger with the
         # OTLP endpoint and attribution from this env (same contract as claude children).
-        lib_dir = str(Path(__file__).resolve().parents[1] / "lib")
+        lib_dir = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         import cost_telemetry

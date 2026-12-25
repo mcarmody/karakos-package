@@ -2,12 +2,13 @@
 
 Run: python3 -m pytest tests/test_taskboard_cancel_finished.py -q
 """
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.path.abspath(__file__)).parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
 import taskboard  # noqa: E402

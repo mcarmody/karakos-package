@@ -40,7 +40,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent.parent / "lib"))
 import ask_config  # noqa: E402
 import paths  # noqa: E402
 from discord_embeds import clip_embed  # noqa: E402

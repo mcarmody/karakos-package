@@ -13,7 +13,10 @@ import importlib.util
 import subprocess
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[3] / "lib")
+# The root above skills/, however this script was reached: .claude/skills is a directory link, so
+# follow directory links, never the file's own link into the engine.
+_ROOT = Path(os.path.realpath(os.path.dirname(os.path.abspath(__file__)))).parents[2]
+_LIB_DIR = str(_ROOT / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
@@ -25,8 +28,7 @@ def _load_claims_check():
     Tries the engine's bin (paths.core()), then the bin next to this script's
     checkout. Either way the checker is loaded from a file, not from sys.path.
     """
-    here = Path(__file__).resolve().parents[3]
-    for d in (_paths.core() / "bin", here / "bin"):
+    for d in (_paths.core() / "bin", _ROOT / "bin"):
         f = d / "post-claims-check.py"
         if f.is_file():
             try:

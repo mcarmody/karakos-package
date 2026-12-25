@@ -1,11 +1,12 @@
 """core/lib/ask_config.py: install settings, the state directory and the hooks loader; core/lib/paths.py."""
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent  # core/ (this file lives in core/tests)
+ROOT = Path(os.path.abspath(__file__)).parent.parent  # the checkout, or core/ when run from core/tests
 sys.path.insert(0, str(ROOT / "lib"))
 
 import ask_config  # noqa: E402
@@ -112,4 +113,5 @@ def test_paths_core_follows_karakos_core(tmp_path, monkeypatch):
     monkeypatch.setenv("KARAKOS_CORE", str(tmp_path))
     assert paths.core() == tmp_path
     monkeypatch.delenv("KARAKOS_CORE")
-    assert paths.core() == ROOT
+    # the household's core/ when ROOT has one, else ROOT itself (core/tests, an exported tree)
+    assert paths.core() == (ROOT / "core" if (ROOT / "core" / "lib").is_dir() else ROOT)

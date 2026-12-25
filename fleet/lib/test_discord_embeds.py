@@ -1,9 +1,10 @@
 """Tests for lib/discord_embeds.py. Run: python3 -m pytest lib/test_discord_embeds.py"""
 import json
+import os
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(os.path.abspath(__file__)).parent))
 import discord_embeds as de  # noqa: E402
 
 

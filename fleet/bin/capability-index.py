@@ -9,10 +9,11 @@ Names only for credentials; see lib/capability_index.py.
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(WORKSPACE / "lib"))
 import capability_index as ci  # noqa: E402
 

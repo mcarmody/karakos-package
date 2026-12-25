@@ -13,7 +13,7 @@ import os
 import re
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))  # core/lib: household facade
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[2] / "lib"))  # core/lib: household facade
 import principals  # noqa: E402
 _principal_ids = principals.principal_discord_ids()
 _PRINCIPAL = (

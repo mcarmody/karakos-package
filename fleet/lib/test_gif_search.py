@@ -3,12 +3,13 @@ Run: python3 -m pytest -q lib/test_gif_search.py"""
 import io
 import json
 import logging
+import os
 import pathlib
 import sys
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(os.path.abspath(__file__)).parent))
 import gif_search as gs  # noqa: E402
 
 TENOR_HTML = (

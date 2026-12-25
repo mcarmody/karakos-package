@@ -21,14 +21,14 @@ from datetime import datetime, timezone
 from typing import Optional
 import sys
 
-_LIB_DIR = str(pathlib.Path(__file__).resolve().parent)
+_LIB_DIR = str(pathlib.Path(os.path.abspath(__file__)).parent)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
 from sys_session_scope import override_key
 
-WORKSPACE = pathlib.Path(os.environ.get("WORKSPACE") or pathlib.Path(__file__).resolve().parent.parent)
+WORKSPACE = pathlib.Path(os.environ.get("WORKSPACE") or pathlib.Path(os.path.abspath(__file__)).parent.parent)
 PATH = (pathlib.Path(os.environ["WORKSPACE"]) if os.environ.get("WORKSPACE") else _paths.home()) / "state" / "token-budget-override.json"
 
 MIN_MILLIONS = 1

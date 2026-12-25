@@ -8,10 +8,11 @@ serializing this message": it hides every embed on the message, including
 a caller-built rich embed, not just Discord's own auto-unfurl. A payload
 with embeds must come back with `flags` untouched.
 """
+import os
 import pathlib
 import sys
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(os.path.abspath(__file__)).parent
 WORKSPACE = HERE.parent
 sys.path.insert(0, str(WORKSPACE))
 

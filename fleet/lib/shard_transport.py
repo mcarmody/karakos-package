@@ -25,7 +25,7 @@ import pathlib
 import sys
 from typing import Optional
 
-WORKSPACE = pathlib.Path(os.environ.get("WORKSPACE") or pathlib.Path(__file__).resolve().parent.parent)
+WORKSPACE = pathlib.Path(os.environ.get("WORKSPACE") or pathlib.Path(os.path.abspath(__file__)).parent.parent)
 
 
 def registry_path(workspace: Optional[pathlib.Path] = None) -> pathlib.Path:

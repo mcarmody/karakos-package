@@ -42,7 +42,7 @@ _AUTH_HEADER_RE = re.compile(r"(Authorization:\s*(?:Basic|Bearer)\s+)\S+", re.IG
 _registered_secrets: list[str] = []
 
 
-APP_TOKEN_BIN = Path(__file__).resolve().parent.parent / "gh-app-token"
+APP_TOKEN_BIN = Path(os.path.abspath(__file__)).parent.parent / "gh-app-token"
 
 _OWNER_RE = re.compile(r"^[A-Za-z0-9-]+$")
 

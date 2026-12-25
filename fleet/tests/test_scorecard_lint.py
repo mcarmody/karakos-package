@@ -3,10 +3,11 @@
 A review's Scorecard can state in absolute terms what its Issues body says is
 conditional. The lint is advisory; these tests pin what it flags and what it leaves alone.
 """
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import scorecard_lint as sl  # noqa: E402
 
 ISSUES_BODY = (

@@ -1,8 +1,9 @@
 """Tests for bin/rules-citations.py (dangling CLAUDE.md / AGENTS.md citations)."""
 import importlib.util
+import os
 from pathlib import Path
 
-WS = Path(__file__).resolve().parents[1]
+WS = Path(os.path.abspath(__file__)).parents[1]
 if WS.name == "core":
     WS = WS.parent
 _spec = importlib.util.spec_from_file_location("rules_citations", WS / "bin" / "rules-citations.py")

@@ -10,12 +10,13 @@ Runs where the ledger file is (the Pi); elsewhere use `ssh pi`.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent.parent / "lib"))
 import cost_ledger  # noqa: E402
 
 

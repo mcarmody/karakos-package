@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-BIN = Path(__file__).resolve().parents[1] / "bin"
+BIN = Path(os.path.abspath(__file__)).parents[1] / "bin"
 TS = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 
 

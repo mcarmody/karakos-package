@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-CORE = Path(__file__).resolve().parents[1]
+CORE = Path(os.path.abspath(__file__)).parents[1]
 CHECKER = CORE / "bin" / "post-claims-check.py"
 POSTER = CORE / "skills" / "discord-forum-post" / "scripts" / "post-to-forum.py"
 

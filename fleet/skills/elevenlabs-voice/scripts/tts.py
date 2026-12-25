@@ -42,7 +42,7 @@ FALLBACK_LOG_PATH = Path.home() / ".local" / "share" / "amos" / "tts-fallback.js
 # clear error path. Loaded via importlib (not `sys.path` + `import tts`)
 # because this file is ALSO named tts.py — a plain `import tts` would be one
 # sys.path-ordering accident away from importing itself.
-_PIPER_TTS_PATH = Path(__file__).resolve().parents[2] / "piper-tts" / "scripts" / "tts.py"
+_PIPER_TTS_PATH = Path(os.path.abspath(__file__)).parents[2] / "piper-tts" / "scripts" / "tts.py"
 
 
 def _load_piper_module():
@@ -91,7 +91,7 @@ def get_api_key_or_none():
             pass
 
     # Also check .env in workspace root
-    env_path = Path(__file__).resolve().parents[2] / ".env"
+    env_path = Path(os.path.abspath(__file__)).parents[2] / ".env"
     if env_path.exists():
         for line in env_path.read_text().splitlines():
             line = line.strip()

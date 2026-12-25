@@ -21,7 +21,9 @@ import sys
 import uuid
 from pathlib import Path
 
-import paths
+# Run directly, sys.path[0] is the folder behind this file's link (the engine): put ours first.
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent))
+import paths  # noqa: E402
 
 BRAIN_DIR = Path(os.environ.get("AGY_BRAIN_DIR") or Path.home() / ".gemini" / "antigravity-cli" / "brain")
 PROJECTS_DIR = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")

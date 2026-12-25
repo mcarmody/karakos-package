@@ -1,5 +1,6 @@
 """cost-ledger-sync: the desktop/Pi merge of cost_ledger rows (CRICKHOLLOW P4 wave 2)."""
 import importlib.util
+import os
 import pathlib
 import shlex
 import subprocess
@@ -8,7 +9,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 import cost_ledger  # noqa: E402
 

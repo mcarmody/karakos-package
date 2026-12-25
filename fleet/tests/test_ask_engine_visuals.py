@@ -9,7 +9,7 @@ import pathlib
 
 import pytest
 
-REPO = pathlib.Path(__file__).resolve().parent.parent
+REPO = pathlib.Path(os.path.abspath(__file__)).parent.parent
 _spec = importlib.util.spec_from_file_location("ask_visuals", REPO / "bin" / "ask.py")
 ask = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ask)

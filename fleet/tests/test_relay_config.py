@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-REPO = pathlib.Path(__file__).resolve().parent.parent
+REPO = pathlib.Path(os.path.abspath(__file__)).parent.parent
 
 _spec = importlib.util.spec_from_file_location(
     "relay_config", REPO / "bin" / "lib" / "relay_config.py")

@@ -42,8 +42,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Optional
 
+import os
 import sys
-_LIB_DIR = str(Path(__file__).resolve().parent)
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parent)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
@@ -53,7 +54,7 @@ try:  # package import (`from lib import ...`) or bare (lib/ on sys.path)
 except ImportError:
     import thread_registry as _core
 
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE_ROOT = Path(os.path.abspath(__file__)).parent.parent
 REGISTRY_PATH = _paths.state() / "primary-onboarded-threads.json"
 
 # Genuinely still open (spec section 6, item 1): unbounded ad-hoc thread

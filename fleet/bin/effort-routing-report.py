@@ -11,16 +11,17 @@ import argparse
 import collections
 import json
 import math
+import os
 import pathlib
 import sys
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-WORKSPACE = pathlib.Path(__file__).resolve().parent.parent
+WORKSPACE = pathlib.Path(os.path.abspath(__file__)).parent.parent
 LOG_PATH = _paths.logs() / "effort-routing.jsonl"
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import pathlib
 import re
 from typing import Optional
@@ -112,7 +113,7 @@ def with_onboarded_workers(shards: dict, workspace=None) -> dict:
     that list has the id, else the id itself. Never overrides an existing session_workers entry. Missing or
     corrupt file -> returns `shards` unchanged (fail open). Only the shard 'amos-crab' is touched.
     """
-    root = pathlib.Path(workspace) if workspace else pathlib.Path(__file__).resolve().parent.parent
+    root = pathlib.Path(workspace) if workspace else pathlib.Path(os.path.abspath(__file__)).parent.parent
     try:
         onboarded = json.loads((root / ONBOARDED_REGISTRY).read_text(encoding="utf-8"))
     except (OSError, ValueError):

@@ -11,8 +11,8 @@ Fix with: bin/review-request.sh <source> --id <ID> --note <what-changed.md>
 """
 import argparse, hashlib, json, os, pathlib, socket, subprocess, sys
 
-WS = pathlib.Path(__file__).resolve().parent.parent
-_LIB_DIR = str(pathlib.Path(__file__).resolve().parents[1] / "lib")
+WS = pathlib.Path(os.path.abspath(__file__)).parent.parent
+_LIB_DIR = str(pathlib.Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import hosts as _hosts  # noqa: E402

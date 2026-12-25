@@ -21,11 +21,12 @@ output (a whole PR diff pulled when a few grep hits were wanted).
 """
 import argparse
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent / "amos-drift-hook.py"
+HOOK = Path(os.path.abspath(__file__)).parent / "amos-drift-hook.py"
 # The hook module owns parse_transcript; importing it keeps one parser rather
 # than a second copy that quietly disagrees with the live one.
 _spec = importlib.util.spec_from_file_location("_drift_hook", HOOK)
@@ -36,7 +37,7 @@ _spec.loader.exec_module(_hook)
 PROJECTS = Path.home() / ".claude/projects"
 # The relay agent's own sessions — Amos talking to the principal and to other agents.
 # This is the population the commitment is about.
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402

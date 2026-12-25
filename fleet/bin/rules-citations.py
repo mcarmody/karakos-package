@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-WS = Path(__file__).resolve().parents[1]
+WS = Path(os.path.abspath(__file__)).parents[1]
 if WS.name == "core":  # run through the core/ link
     WS = WS.parent
 

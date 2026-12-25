@@ -42,8 +42,19 @@ set -uo pipefail
 
 WS="${OPENCLAW_WORKSPACE:-$KARAKOS_HOME}"
 HOOK_SRC="$WS/bin/hooks/pre-commit-secrets.py"
+# Follow links to this script (a git hook, ~/.local/bin) one at a time, stopping before one that
+# leads into the engine (a tree holding EXPORT.json): the household's neighbours are not there.
+self=$0
+while [ -L "$self" ]; do
+  to=$(readlink "$self")
+  case $to in /*) ;; *) to=$(dirname "$self")/$to ;; esac
+  at=$(CDPATH= cd -P "$(dirname "$to")" && pwd) || break
+  while [ "$at" != / ] && [ ! -e "$at/EXPORT.json" ]; do at=$(dirname "$at"); done
+  [ "$at" = / ] || break
+  self=$to
+done
 # shellcheck source=lib/hook-install.sh
-. "$(dirname "$(readlink -f "$0")")/lib/hook-install.sh"
+. "$(CDPATH= cd -P "$(dirname "$self")" && pwd)/lib/hook-install.sh"
 
 check_only=0; uninstall=0; selftest=0; SCOPE=workspace
 while [ $# -gt 0 ]; do
@@ -71,6 +82,8 @@ commit_hooks_selftest() (
   repo="$tmp/repo"
   git init -q "$repo"
   cp "$WS/.gitleaks.toml" "$repo/.gitleaks.toml" 2>/dev/null
+  # the hook takes lib/paths.py from the checkout it guards, and refuses without it
+  mkdir -p "$repo/lib" && cp "$WS/lib/paths.py" "$repo/lib/paths.py" || exit 1
   (
     cd "$repo" && git config user.email t@t && git config user.name t \
       && mkdir -p .git/hooks && ln -sf "$HOOK_SRC" .git/hooks/pre-commit

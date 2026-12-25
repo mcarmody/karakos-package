@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(os.path.abspath(__file__)).parent.parent
 sys.path.insert(0, str(REPO / "lib"))
 
 import agy_hook_shim as shim  # noqa: E402

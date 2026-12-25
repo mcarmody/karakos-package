@@ -28,12 +28,12 @@ import time
 from pathlib import Path
 from typing import Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent))
 import agy_models  # noqa: E402
 import paths as _paths  # noqa: E402
 
 CONFIG_FILE = _paths.config_file("model-budget.json")
-WEEKLY_USAGE_SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "weekly-usage-pct.py"
+WEEKLY_USAGE_SCRIPT = Path(os.path.abspath(__file__)).parent.parent / "bin" / "weekly-usage-pct.py"
 DEFAULTS = {"enabled": True, "min_remaining_pct": 2.0, "cache_seconds": 120.0}
 PROBE_TIMEOUT_S = 25
 READINGS_ENV = "MODEL_BUDGET_READINGS_FILE"

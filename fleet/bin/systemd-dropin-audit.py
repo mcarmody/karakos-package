@@ -20,11 +20,12 @@ Exit 0 when every drop-in is recorded,
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 import paths as _paths  # noqa: E402
 
 SEARCH_DIRS = ("config", "docs", "bin", "specs", "services", "skills", "projects/pty-supervisor", "core/services")

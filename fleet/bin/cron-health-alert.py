@@ -29,6 +29,9 @@ day (review item #18 is about exactly that cost):
   - A failure that is still failing is re-poked after RE_POKE_CRITICAL_H
     (critical) or RE_POKE_OTHER_H (everything else), mirroring
     herald-warning-dedup.py's "STALE after 3 days" rule.
+  - A monitor (the checker's MONITORS table) is re-poked after
+    RE_POKE_MONITOR_H, or RE_POKE_CRITICAL_H when it is the sole watcher of a
+    critical dependency. Any poke that names one monitor lists them all.
   - A failure that clears is remembered for RESOLVED_MEMORY_H. If it fails
     again inside that window it is treated as the same, already-reported
     failure, so a job that flaps does not re-poke every half hour.
@@ -47,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -56,12 +60,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[1] / "lib")
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[1] / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402
 
-WORKSPACE = Path(os.environ.get("KARAKOS_WORKSPACE", Path(__file__).resolve().parent.parent))
+WORKSPACE = Path(os.environ.get("KARAKOS_WORKSPACE", Path(os.path.abspath(__file__)).parent.parent))
 CHECKER = WORKSPACE / "bin" / "check-cron-heartbeats.py"
 POKE = WORKSPACE / "bin" / "poke-amos.sh"
 REPORT = Path(os.environ["KARAKOS_WORKSPACE"]) / "logs" / "cron-health.txt" if os.environ.get("KARAKOS_WORKSPACE") else _paths.logs() / "cron-health.txt"
@@ -72,6 +76,7 @@ HEARTBEAT = Path(os.environ.get("KARAKOS_HEARTBEAT_DIR",
 
 RE_POKE_CRITICAL_H = 6
 RE_POKE_OTHER_H = 72
+RE_POKE_MONITOR_H = 24
 RESOLVED_MEMORY_H = 24
 CHECKER_TIMEOUT_S = 600
 
@@ -90,6 +95,18 @@ def parse_failures(output: str) -> dict:
     return failures
 
 
+def load_monitors() -> dict:
+    """The checker's MONITORS table; {} when it cannot be loaded."""
+    try:
+        spec = importlib.util.spec_from_file_location("check_cron_heartbeats", CHECKER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.MONITORS
+    except Exception as e:  # alerting must outlive a broken table
+        print(f"cron-health-alert: no monitor table: {e}", file=sys.stderr)
+        return {}
+
+
 def _ts(value) -> datetime | None:
     try:
         return datetime.fromisoformat(value) if value else None
@@ -97,12 +114,13 @@ def _ts(value) -> datetime | None:
         return None
 
 
-def decide(failures: dict, state: dict, now: datetime) -> tuple:
+def decide(failures: dict, state: dict, now: datetime, monitors: dict | None = None) -> tuple:
     """Return (new_state, to_poke, recovered).
 
     to_poke: names that warrant a poke this run, "new" or "still failing".
     recovered: names that cleared since the last run.
     """
+    monitors = monitors or {}
     new_state = {}
     to_poke = {}
     recovered = []
@@ -115,6 +133,7 @@ def decide(failures: dict, state: dict, now: datetime) -> tuple:
             "first_seen": now.isoformat(timespec="seconds"),
             "last_poked": None,
             "resolved_at": None,
+            "flips": 0,  # cleared/failed changes since the last poke
         }
         if prev:
             resolved_at = _ts(prev.get("resolved_at"))
@@ -125,8 +144,13 @@ def decide(failures: dict, state: dict, now: datetime) -> tuple:
         else:
             entry["first_seen"] = prev.get("first_seen") or entry["first_seen"]
             entry["last_poked"] = prev.get("last_poked")
+            entry["flips"] = prev.get("flips", 0) + (1 if prev.get("resolved_at") else 0)
             last = _ts(entry["last_poked"])
-            limit_h = RE_POKE_CRITICAL_H if info["critical"] else RE_POKE_OTHER_H
+            guards, sole = monitors.get(name, (None, False))
+            if info["critical"] or sole:
+                limit_h = RE_POKE_CRITICAL_H
+            else:
+                limit_h = RE_POKE_MONITOR_H if guards else RE_POKE_OTHER_H
             # A non-critical failure turning critical is news, too.
             escalated = info["critical"] and not prev.get("critical")
             if last is None or escalated or (now - last).total_seconds() > limit_h * 3600:
@@ -139,10 +163,17 @@ def decide(failures: dict, state: dict, now: datetime) -> tuple:
         resolved_at = _ts(prev.get("resolved_at"))
         if resolved_at is None:
             recovered.append(name)
-            prev = dict(prev, resolved_at=now.isoformat(timespec="seconds"))
+            prev = dict(prev, resolved_at=now.isoformat(timespec="seconds"),
+                        flips=prev.get("flips", 0) + 1)
             new_state[name] = prev
         elif (now - resolved_at).total_seconds() <= RESOLVED_MEMORY_H * 3600:
             new_state[name] = prev
+
+    # One poke carries every blind monitor, so they share one clock.
+    if any(name in monitors for name in to_poke):
+        for name in failures:
+            if name in monitors:
+                to_poke.setdefault(name, "still failing")
 
     if to_poke:
         for name in to_poke:
@@ -150,16 +181,32 @@ def decide(failures: dict, state: dict, now: datetime) -> tuple:
     return new_state, to_poke, recovered
 
 
-def compose(failures: dict, to_poke: dict, recovered: list, now: datetime, output: str) -> str:
+def compose(failures: dict, to_poke: dict, recovered: list, now: datetime, output: str,
+            monitors: dict | None = None, state: dict | None = None,
+            new_state: dict | None = None) -> str:
+    monitors, state, new_state = monitors or {}, state or {}, new_state or {}
     crit = [n for n in failures if failures[n]["critical"]]
     lines = [f"Cron health, {now:%H:%M} on {os.uname().nodename}: "
              f"{len(failures)} failing ({len(crit)} critical). "
              "From bin/cron-health-alert.py (plain cron, bin/check-cron-heartbeats.py)."]
     lines.append("")
     for name, why in sorted(to_poke.items(), key=lambda kv: (not failures[kv[0]]["critical"], kv[0])):
+        if name in monitors:
+            continue
         tag = "CRITICAL" if failures[name]["critical"] else "failing"
         label = "new" if why == "new" else "still failing, re-reporting"
         lines.append(f"- {tag}: {name} ({label}): {failures[name]['message']}")
+    blind = sorted(n for n in to_poke if n in monitors)
+    if blind:
+        lines.append("Blind monitors (what they guard is unwatched):")
+    for name in blind:
+        prev = state.get(name, {})
+        since = _ts(new_state.get(name, {}).get("first_seen")) or now
+        flips = prev.get("flips", 0) + (1 if prev.get("resolved_at") else 0)
+        tag = "CRITICAL " if failures[name]["critical"] else ""
+        lines.append(f"- {tag}{name} (guards {monitors[name][0]}): blind "
+                     f"{(now - since).total_seconds() / 3600:.1f} h, {flips} transitions "
+                     f"since the last poke: {failures[name]['message']}")
     already = sorted(set(failures) - set(to_poke))
     if already:
         lines.append(f"- Already reported, still failing: {', '.join(already)}")
@@ -226,11 +273,12 @@ def dry_run() -> int:
     except subprocess.TimeoutExpired:
         rc, output = 124, f"check-cron-heartbeats.py timed out after {CHECKER_TIMEOUT_S}s"
     failures = parse_failures(output) if rc == 1 else {}
-    _, to_poke, recovered = decide(failures, load_state(), now)
+    monitors, state = load_monitors(), load_state()
+    new_state, to_poke, recovered = decide(failures, state, now, monitors)
     print(f"DRY RUN on {os.uname().nodename}: nothing written, nothing sent.")
     if to_poke:
         print("Would poke Amos with:\n")
-        print(compose(failures, to_poke, recovered, now, output))
+        print(compose(failures, to_poke, recovered, now, output, monitors, state, new_state))
     print(f"exit={rc} failing={len(failures)} would_poke={sorted(to_poke)} recovered={sorted(recovered)}")
     return 0
 
@@ -279,10 +327,11 @@ def main(argv=None) -> int:
                     "message": f"checker crashed (exit {rc}); cron-health heartbeat not touched"}}
 
     state = load_state()
-    new_state, to_poke, recovered = decide(failures, state, now)
+    monitors = load_monitors()
+    new_state, to_poke, recovered = decide(failures, state, now, monitors)
 
     if to_poke:
-        if not poke(compose(failures, to_poke, recovered, now, output)):
+        if not poke(compose(failures, to_poke, recovered, now, output, monitors, state, new_state)):
             # Leave last_poked as it was so the next run tries again.
             for name in to_poke:
                 if name in state:

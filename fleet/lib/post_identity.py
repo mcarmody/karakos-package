@@ -18,7 +18,7 @@ import os
 import sys
 from pathlib import Path
 
-_LIB_DIR = str(Path(__file__).resolve().parents[0])
+_LIB_DIR = str(Path(os.path.abspath(__file__)).parents[0])
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 import paths as _paths  # noqa: E402

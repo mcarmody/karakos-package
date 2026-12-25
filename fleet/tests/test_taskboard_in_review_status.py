@@ -13,11 +13,12 @@ byte-for-byte — this pins that.
 Run: python3 tests/test_taskboard_in_review_status.py
 """
 
+import os
 import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[1] / "lib"))
 
 import taskboard
 import taskboard_mcp

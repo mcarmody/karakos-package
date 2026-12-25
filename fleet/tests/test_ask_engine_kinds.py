@@ -2,13 +2,14 @@
 Discord, the wake route, the verify_answer hook and every subprocess are stubbed; nothing runs."""
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.path.abspath(__file__)).parent.parent
 HOOK_SCRIPT = "bin/example-card-hook.py"
 CARD_KIND = {"card": {
     "min_options": 1,
