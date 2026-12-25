@@ -91,7 +91,12 @@ export function permissionsFor(username: string | null | undefined): AccountPerm
  */
 export function canAccessPath(perms: AccountPermissions, pathname: string): boolean {
   if (perms.pages === "*") return true;
-  return [...ALWAYS_ALLOWED_PATHS, ...perms.pages].some((p) => pathname.startsWith(p));
+  return alwaysAllowed(pathname) || perms.pages.some((p) => pathname.startsWith(p));
+}
+
+/** Hygiene paths match by whole segment, so "/login" never admits "/logins". */
+function alwaysAllowed(pathname: string): boolean {
+  return ALWAYS_ALLOWED_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 /**
@@ -102,7 +107,7 @@ export function canAccessPath(perms: AccountPermissions, pathname: string): bool
  */
 export function pageAllowed(pages: PageAllowlist | null | undefined, href: string): boolean {
   if (!pages || pages === "*") return true;
-  return [...ALWAYS_ALLOWED_PATHS, ...pages].some((p) => href.startsWith(p));
+  return alwaysAllowed(href) || pages.some((p) => href.startsWith(p));
 }
 
 /** May this account see / talk to / operate on agent `name`? */

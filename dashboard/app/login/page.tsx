@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import { alpha, ERR, fieldStyle, INPUT_FONT } from "@/app/components/lamplight-ui";
 import { safeNext } from "@/lib/safeNext";
 
@@ -25,6 +26,56 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  // The passkey button is hidden rather than shown-and-broken: it needs a
+  // browser that can do WebAuthn (HTTPS or localhost) and a server that has a
+  // relying party for this address.
+  const [canPasskey, setCanPasskey] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  useEffect(() => {
+    if (!browserSupportsWebAuthn()) return;
+    fetch("/api/auth/passkey/login/options")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => setCanPasskey(body?.available === true))
+      .catch(() => {});
+  }, []);
+
+  const handlePasskey = async () => {
+    setError("");
+    setPasskeyBusy(true);
+    try {
+      const optRes = await fetch("/api/auth/passkey/login/options", {
+        method: "POST",
+      });
+      if (!optRes.ok) throw new Error("Could not start passkey sign-in");
+      const { handle, options } = await optRes.json();
+
+      const assertion = await startAuthentication({ optionsJSON: options });
+
+      const verifyRes = await fetch("/api/auth/passkey/login/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ handle, response: assertion }),
+      });
+      const body = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok) throw new Error(body?.error || "Passkey sign-in failed");
+
+      goHome(
+        safeNext(new URLSearchParams(window.location.search).get("next")) ?? body?.home
+      );
+    } catch (err) {
+      // A cancelled Face ID prompt throws NotAllowedError. That is a person
+      // changing their mind, not a failure worth painting red.
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        setError("");
+      } else {
+        setError(err instanceof Error ? err.message : "Passkey sign-in failed");
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -134,10 +185,67 @@ export default function LoginPage() {
           Sign in to talk to your agents.
         </div>
 
+        {canPasskey && (
+          <>
+            <button
+              type="button"
+              onClick={handlePasskey}
+              disabled={passkeyBusy}
+              className="press w-full"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 10,
+                marginTop: 30,
+                height: 56,
+                borderRadius: 16,
+                fontSize: 16,
+                fontWeight: 600,
+                border: "none",
+                background: "var(--accent)",
+                color: "var(--on-accent)",
+                boxShadow: `0 0 26px ${alpha("var(--accent)", 30)}`,
+                fontFamily: "inherit",
+                touchAction: "manipulation",
+                opacity: passkeyBusy ? 0.75 : 1,
+              }}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              >
+                <path d="M2 6.2V4.6A2.6 2.6 0 0 1 4.6 2h1.6M16 6.2V4.6A2.6 2.6 0 0 0 13.4 2h-1.6M2 11.8v1.6A2.6 2.6 0 0 0 4.6 16h1.6M16 11.8v1.6A2.6 2.6 0 0 1 13.4 16h-1.6M6.6 7.4v1.2M11.4 7.4v1.2M6.6 11.6c1.4 1.1 3.4 1.1 4.8 0" />
+              </svg>
+              {passkeyBusy ? "Waiting for your device…" : "Sign in with Face ID"}
+            </button>
+
+            <div className="flex items-center gap-3" style={{ marginTop: 26 }}>
+              <span style={hairline} />
+              <span
+                style={{
+                  fontSize: 10,
+                  letterSpacing: "0.16em",
+                  textTransform: "uppercase",
+                  opacity: 0.4,
+                }}
+              >
+                or
+              </span>
+              <span style={hairline} />
+            </div>
+          </>
+        )}
+
         <form
           onSubmit={handleSubmit}
           style={{
-            marginTop: 30,
+            marginTop: canPasskey ? 22 : 30,
             display: "flex",
             flexDirection: "column",
             gap: 10,

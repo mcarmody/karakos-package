@@ -40,6 +40,40 @@ describe("middleware", () => {
     expect(get("/fleet", true).status).toBe(200);
   });
 
+  it("gates the login screens: the public /login never opens /logins", () => {
+    for (const p of ["/logins", "/logins/new", "/logins/save/ask-000001", "/passkeys"]) {
+      expect(get(p).status, p).toBe(307);
+      expect(get(p, true).status, p).toBe(200);
+    }
+    expect(get("/api/logins").status).toBe(401);
+    expect(get("/loginx").status).toBe(307);
+  });
+
+  it("keeps the login screens and API to accounts with unrestricted pages", async () => {
+    const api = await import("@/lib/api");
+    process.env.DASHBOARD_PERMISSIONS = JSON.stringify({
+      guest: { pages: ["/chat", "/logins", "/api/logins", "/passkeys"], home: "/chat" },
+    });
+    const as = (path: string) =>
+      middleware(
+        new NextRequest(`http://localhost:3000${path}`, {
+          headers: { cookie: `karakos_session=${api.generateSessionToken("guest")}` },
+        }),
+      );
+    try {
+      for (const p of ["/logins", "/passkeys"]) expect(as(p).status, p).toBe(307);
+      expect(as("/api/logins").status).toBe(403);
+    } finally {
+      delete process.env.DASHBOARD_PERMISSIONS;
+    }
+  });
+
+  it("brings a signed-out login ask link back after sign-in", () => {
+    const next = (path: string) => new URL(get(path).headers.get("location")!).searchParams.get("next");
+    expect(next("/logins/save/ask-0a1b2c")).toBe("/logins/save/ask-0a1b2c");
+    expect(next(`/logins/${"a".repeat(24)}?ask=ask-0a1b2c`)).toBe(`/logins/${"a".repeat(24)}?ask=ask-0a1b2c`);
+  });
+
   it("brings a signed-out secrets link back after sign-in, and no other page", () => {
     const next = (path: string) => new URL(get(path).headers.get("location")!).searchParams.get("next");
     expect(next("/settings/secrets?name=abc")).toBe("/settings/secrets?name=abc");

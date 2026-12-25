@@ -27,12 +27,25 @@ const PUBLIC_PATHS = ["/login", "/api/auth", "/sw.js", "/manifest.webmanifest", 
  */
 
 /**
- * The credential drop box: only an account with unrestricted `pages` may use it,
- * even if an allowlist prefix (say "/settings") would cover it. The API route
- * checks again.
+ * The credential drop box, website logins and passkeys: only an account with
+ * unrestricted `pages` may use them, even if an allowlist prefix (say
+ * "/settings") would cover them. The API routes check again.
  */
-const UNRESTRICTED_ONLY = ["/settings/secrets", "/api/settings/secrets"];
+const UNRESTRICTED_ONLY = [
+  "/settings/secrets",
+  "/api/settings/secrets",
+  "/logins",
+  "/api/logins",
+  "/passkeys",
+];
 const unrestrictedOnly = (path: string) => UNRESTRICTED_ONLY.some((p) => path.startsWith(p));
+
+/**
+ * The two login routes an agent's browser calls without a session. Each checks a
+ * loopback caller, the Host and the release bearer token itself
+ * (lib/logins/release.ts). POST only.
+ */
+const TOKEN_GATED = ["/api/logins/release", "/api/logins/result"];
 
 /** /api/agents/<name>[/op] — the segment middleware can enforce per-agent. */
 const AGENT_OPS_RE = /^\/api\/agents\/([^/]+)/;
@@ -40,8 +53,11 @@ const AGENT_OPS_RE = /^\/api\/agents\/([^/]+)/;
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Let public paths through
-  if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
+  // Let public paths through. Whole segments: "/login" must not open "/logins".
+  if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return NextResponse.next();
+  }
+  if (request.method === "POST" && TOKEN_GATED.includes(pathname)) {
     return NextResponse.next();
   }
 
@@ -73,7 +89,7 @@ export function middleware(request: NextRequest) {
   // Pages: redirect to /login if not authenticated
   if (!isAuthenticated(session)) {
     const dest = publicUrl(request, "/login");
-    // A link to the secrets page survives signing in (lib/safeNext.ts).
+    // A link to the secrets page or a login ask survives signing in (lib/safeNext.ts).
     const want = safeNext(pathname + request.nextUrl.search);
     if (want) dest.searchParams.set("next", want);
     return NextResponse.redirect(dest);
