@@ -39,4 +39,33 @@ describe("middleware", () => {
     expect(res.headers.get("location")).toContain("/login");
     expect(get("/fleet", true).status).toBe(200);
   });
+
+  it("brings a signed-out secrets link back after sign-in, and no other page", () => {
+    const next = (path: string) => new URL(get(path).headers.get("location")!).searchParams.get("next");
+    expect(next("/settings/secrets?name=abc")).toBe("/settings/secrets?name=abc");
+    expect(next("/settings/secrets?name=abc&value=x")).toBeNull();
+    expect(next("/fleet")).toBeNull();
+  });
+
+  it("keeps the secrets page and API to accounts with unrestricted pages", async () => {
+    const api = await import("@/lib/api");
+    process.env.DASHBOARD_PERMISSIONS = JSON.stringify({
+      guest: { pages: ["/settings", "/api/settings"], home: "/settings" },
+    });
+    const as = (path: string) =>
+      middleware(
+        new NextRequest(`http://localhost:3000${path}`, {
+          headers: { cookie: `karakos_session=${api.generateSessionToken("guest")}` },
+        }),
+      );
+    try {
+      expect(as("/settings").status).toBe(200);
+      expect(as("/settings/secrets").status).toBe(307);
+      expect(as("/settings/secrets").headers.get("location")).toBe("http://localhost:3000/settings");
+      expect(as("/api/settings/secrets").status).toBe(403);
+    } finally {
+      delete process.env.DASHBOARD_PERMISSIONS;
+    }
+    expect(get("/settings/secrets", true).status).toBe(200);
+  });
 });

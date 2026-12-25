@@ -73,6 +73,13 @@ def test_default_deny_list_protects_env_files_and_the_claude_login():
         assert re.fullmatch(r"(Read|Edit|Bash)\(.+\)", rule), rule
 
 
+def test_claude_settings_deny_direct_reads_of_the_secrets_folder():
+    deny = json.loads(SETTINGS_PATH.read_text())["permissions"]["deny"]
+    for rule in ("Read(**/config/secrets/**)", "Edit(**/config/secrets/**)",
+                 "Bash(cat *config/secrets/*)", "Bash(head *config/secrets/*)"):
+        assert rule in deny, rule
+
+
 def test_default_deny_list_leaves_the_web_and_ordinary_shell_alone():
     deny = json.loads(SETTINGS_PATH.read_text())["permissions"]["deny"]
     for tool in ("WebFetch", "WebSearch", "Bash", "Bash(curl:*)", "Bash(wget:*)", "Read", "Write"):

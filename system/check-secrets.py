@@ -5,7 +5,8 @@ check-secrets.py — secrets pre-commit check.
 Usage: check-secrets.py --staged
 
 (a) Forbidden paths: .env* (except .env.template), *.pem, *.key, id_*, and any
-    `secrets/` path component. Always enforced.
+    `secrets/` path component other than the drop box's own source folders
+    (SOURCE_DIRS). Always enforced.
 (b) Content of staged changes: `gitleaks protect --staged` when installed,
     otherwise the regex set below. Only lines being added are scanned.
 
@@ -38,6 +39,13 @@ PATTERNS = [
 ]
 COMPILED = [(n, re.compile(p)) for n, p in PATTERNS]
 SAMPLES_DIR = "tests/fixtures/secrets-samples/"
+# The Secrets page (docs/SECRETS.md): code and pictures, not stored values. Exact
+# folders, so any other `secrets/` stays refused. Their content is still scanned.
+SOURCE_DIRS = (
+    "dashboard/app/settings/secrets/",
+    "dashboard/app/api/settings/secrets/",
+    "docs/screenshots/secrets/",
+)
 SKIP_WORDS = ("example", "placeholder", "<token>")
 
 
@@ -50,7 +58,7 @@ def forbidden_path(path: str) -> str | None:
         return "key file"
     if base.startswith("id_"):
         return "ssh identity file"
-    if "secrets" in parts[:-1]:
+    if "secrets" in parts[:-1] and not path.startswith(SOURCE_DIRS):
         return "secrets/ directory"
     return None
 

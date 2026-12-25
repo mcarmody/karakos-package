@@ -6,6 +6,8 @@ node_modules
 __pycache__
 .env
 config/.env
+config/secrets/
+data/dropbox/
 .setup-state.json
 data/
 logs/

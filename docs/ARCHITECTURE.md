@@ -742,6 +742,9 @@ What each process holds, and what it hands on:
 | MCP tool servers | what the subprocess passed | calls back into the agent server with the token |
 | dashboard | `SESSION_SECRET`, its login, `AGENT_SERVER_TOKEN` | proxies authenticated calls |
 
+An `env:` value of `${secret:<name>}` is read from the credential drop box folder
+at spawn ([SECRETS.md](SECRETS.md)).
+
 **`AGENT_SERVER_TOKEN` is still passed to every agent subprocess. This is a
 residual.** The agent's MCP servers call back into the server with it, so any
 tool the agent runs can use it against every authenticated route (`/message`,
@@ -797,6 +800,7 @@ data/                                  # named volume
 │   ├── mcp-tools.json  memory-consolidate.json
 │   ├── claude-cli.json                # known-good CLI version
 │   └── wedge-check-state.json
+├── dropbox/                           # index.json, audit.log: names only, no values
 ├── taskboard.json
 ├── friction-log.jsonl                 # friction sensor events (hourly scan)
 ├── friction/weekly.md                 # 7-day friction summary

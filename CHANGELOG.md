@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Secrets page: a paste-only drop box in the dashboard (Settings, then Secrets) saves a named credential to `config/secrets` and never shows it again; `?name=` links pre-fill the name. An agent's `env:` can use `${secret:<name>}`, and agents are refused direct reads of the folder (`docs/SECRETS.md`).
 - macOS and Windows: `--answers FILE` (`-Answers`) without `--cli` or `--gui` installs without questions again, inside the virtual machine. With one of them, setup now starts from the answers in the file. On Windows `-Lan` also switches on `dashboard_lan` in setup, which the dashboard needs before other devices can reach it (`bin/vm/guest-answers.sh`).
 - Installer documentation: updated `README.md`, `docs/QUICKSTART.md`, `docs/DISCORD_SETUP.md`, `docs/AGENT_GUIDE.md`, `docs/ARCHITECTURE.md`, `AGENTS.md`, and `index.html`; added `docs/VM.md` and generated `docs/SETTINGS.md` (`bin/gen-settings-doc.py`, checked by `tests/test_settings_doc.py`).
 - `fleet/`: a snapshot of the tools behind a running household installation (317 files: libraries, scripts, skills and their tests). Nothing in the package imports it, and the Docker image leaves it out. CI runs its tests (`fleet-tests`).

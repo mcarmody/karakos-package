@@ -7,6 +7,8 @@
       "Read(**/.env.*)",
       "Edit(**/.env)",
       "Edit(**/.env.*)",
+      "Read(**/config/secrets/**)",
+      "Edit(**/config/secrets/**)",
       "Read(~/.claude/.credentials.json)",
       "Read(~/.claude.json)",
       "Bash(cat *.env*)",
@@ -15,6 +17,11 @@
       "Bash(head *.env*)",
       "Bash(tail *.env*)",
       "Bash(cat *credentials.json*)",
+      "Bash(cat *config/secrets/*)",
+      "Bash(less *config/secrets/*)",
+      "Bash(more *config/secrets/*)",
+      "Bash(head *config/secrets/*)",
+      "Bash(tail *config/secrets/*)",
       "Bash(printenv:*)",
       "Bash(env)"
     ]

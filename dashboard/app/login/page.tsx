@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { alpha, ERR, fieldStyle, INPUT_FONT } from "@/app/components/lamplight-ui";
+import { safeNext } from "@/lib/safeNext";
 
 /**
  * Leave the login page by a full document load, not router.push().
@@ -41,7 +42,7 @@ export default function LoginPage() {
         // go straight to their home page instead of bouncing off one they are
         // not allowed to see.
         const body = await res.json().catch(() => ({}));
-        goHome(body?.home);
+        goHome(safeNext(new URLSearchParams(window.location.search).get("next")) ?? body?.home);
       } else {
         const data = await res.json();
         setError(data.error || "Login failed");

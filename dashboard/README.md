@@ -38,6 +38,8 @@ Set in `config/.env` (the container reads it) or `.env.local` for local dev.
 | `KARAKOS_REGISTRY_PATH` | no | Path to `config/agents.yaml` (read only) for the roster. |
 | `KARAKOS_NAME` | no | Operator display name shown in the header. |
 | `WORKSPACE_ROOT` | no (default `~/.karakos/workspace`) | Root for the dashboard's own database (`data/dashboard.db`). |
+| `SECRETS_DIR` | no (default `<workspace>/config/secrets`) | Where the Secrets page writes values ([docs/SECRETS.md](../docs/SECRETS.md)). |
+| `DROPBOX_DIR` | no (default `<workspace>/data/dropbox`) | Names-only index and audit log for the Secrets page. |
 | `KARAKOS_COOKIE_SECURE` | no (default off) | Set `1` only when the dashboard is served over HTTPS. |
 | `SESSION_MAX_AGE_SECONDS` | no (default 30 days) | Session lifetime. |
 | `OWNER_NAME` | no | Author name attached to chat messages sent from the dashboard. |

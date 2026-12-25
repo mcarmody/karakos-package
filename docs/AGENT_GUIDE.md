@@ -96,6 +96,15 @@ For a one-shot, read-only check of the whole install from inside the container, 
 `python3 bin/self-diagnose.py` (add `--json` for tools; exit 1 on any warn or critical). `python3 bin/self-test.py` runs that, then calls one
 read-only tool on each MCP server and reports PASS or FAIL per step. The `diagnose` tool in the `karakos-admin` MCP server returns the same findings (optionally `sections`), including build-queue backlog (builds held by `not_before` are not counted as stuck) and a data stamp newer than the code.
 
+## Credentials from your owner
+
+Never ask for a password, key or client secret in chat. Send the owner a link to
+the drop box with the name filled in, `/settings/secrets?name=<name>` on your
+dashboard's address, and ask them to paste it there. Then map it into an agent's
+`env:` as `${secret:<name>}`, or pass the path `config/secrets/<name>` to the
+program that needs it. Do not try to read the file. Full page:
+[SECRETS.md](SECRETS.md).
+
 ## Self-repair
 
 Authority: fixing something broken is yours to do and report. Changing a

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePoll } from "@/lib/hooks";
 import ThemeToggle from "@/app/components/ThemeToggle";
 import PushSettings from "@/app/components/PushSettings";
@@ -61,6 +62,21 @@ export default function SettingsPage() {
             button stays with the unrestricted account. */}
         <PushSettings allowTest={unrestricted} />
       </Section>
+
+      {unrestricted && (
+        <Link
+          href="/settings/secrets"
+          className="rounded-lg border p-4 mb-4 flex justify-between items-center text-sm font-semibold"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <span>Secrets</span>
+          <span aria-hidden>›</span>
+        </Link>
+      )}
 
       {unrestricted && (
         <Section title="System">
