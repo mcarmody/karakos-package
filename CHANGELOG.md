@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Website logins: the dashboard keeps logins encrypted (`/logins`), releases one only to a caller on the same machine for the matching site, shows a password only after a passkey check, and records every use. Passkeys also sign you in. `bin/login-ask.py` asks for a missing password, and a new hook stops agents reading the store or its key (`docs/SECRETS.md`, "Website logins"). Keep a copy of `config/secrets/logins-key` somewhere else: database backups leave it out.
 - Secrets page: a paste-only drop box in the dashboard (Settings, then Secrets) saves a named credential to `config/secrets` and never shows it again; `?name=` links pre-fill the name. An agent's `env:` can use `${secret:<name>}`, and agents are refused direct reads of the folder (`docs/SECRETS.md`).
 - macOS and Windows: `--answers FILE` (`-Answers`) without `--cli` or `--gui` installs without questions again, inside the virtual machine. With one of them, setup now starts from the answers in the file. On Windows `-Lan` also switches on `dashboard_lan` in setup, which the dashboard needs before other devices can reach it (`bin/vm/guest-answers.sh`).
 - Installer documentation: updated `README.md`, `docs/QUICKSTART.md`, `docs/DISCORD_SETUP.md`, `docs/AGENT_GUIDE.md`, `docs/ARCHITECTURE.md`, `AGENTS.md`, and `index.html`; added `docs/VM.md` and generated `docs/SETTINGS.md` (`bin/gen-settings-doc.py`, checked by `tests/test_settings_doc.py`).
