@@ -135,6 +135,8 @@ RUNTIME_FILES = {
     "config/secrets", "config/secrets/", "config/secrets/client_secret.json",
     # the website login store's key and token (docs/SECRETS.md)
     "config/secrets/logins-key", "config/secrets/logins-release-token",
+    # optional overrides of config/browser-signin.example.json
+    "config/browser-signin.json",
     # illustrations and negative examples in the docs
     "agents/builder/inbox/", "lib/migrate/steps/NN_name.py",
 }

@@ -1,0 +1,11 @@
+<!doctype html><title>Sign in</title><h1>Sign in</h1>
+<form id="f" action="/fill/auth" method="post">
+<input type="email" name="email"><input id="pw" type="password" name="password">
+<button type="submit">Sign in</button></form>
+<script>
+// Same path throughout: on submit the password field goes away after 200 ms and the email field stays.
+document.getElementById("f").addEventListener("submit", function (e) {
+  e.preventDefault();
+  setTimeout(function () { document.getElementById("pw").remove(); }, 200);
+});
+</script>

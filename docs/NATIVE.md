@@ -50,6 +50,13 @@ Units set `KARAKOS_HOME` and `WORKSPACE_ROOT` to the checkout and read
 `config/.env`. A test keeps the program set and stop timeouts in step with
 `config/supervisord.conf`.
 
+## The browser sign-in service
+
+Off by default. `bin/karakos browser install|start|stop|status` adds a fifth
+systemd user unit, `karakos-browser-signin`, and runs the browser in a container,
+so this one part needs Docker. See
+[SECRETS.md](SECRETS.md#letting-an-agent-sign-in).
+
 ## Design notes
 
 - **User units need linger.** They stop at logout unless

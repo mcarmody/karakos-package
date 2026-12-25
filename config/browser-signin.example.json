@@ -1,0 +1,4 @@
+{
+  "adapters": { "amazon-com": "amazon" },
+  "passkey_skip_sites": ["login-microsoftonline-com"]
+}

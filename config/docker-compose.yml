@@ -49,6 +49,26 @@ services:
     stop_grace_period: 45s
     entrypoint: ["/usr/bin/tini", "--", "/workspace/bin/entrypoint.sh"]
 
+  # The house browser an agent signs in with (docs/SECRETS.md, "Letting an agent sign in").
+  # Off unless the `browser` profile is on: add COMPOSE_PROFILES=browser to config/.env.
+  # It has no login of its own: keep the port on loopback.
+  steel:
+    profiles: [browser]
+    image: ghcr.io/steel-dev/steel-browser:latest@sha256:024ff01ae9f92cd953a8d287ce5dee4bbd9bf5e3453f7e472bb581362cee713d
+    container_name: ${STEEL_CONTAINER:-karakos-steel}
+    # Steel records every page it shows. Mask every input before it starts; no mask, no browser.
+    volumes:
+      - ../bin/steel-recorder-mask.sh:/karakos/steel-recorder-mask.sh:ro
+    entrypoint:
+      - /usr/bin/tini
+      - "--"
+      - bash
+      - "-c"
+      - "bash /karakos/steel-recorder-mask.sh --in-container && exec /app/api/entrypoint.sh"
+    ports:
+      - "127.0.0.1:${STEEL_PORT:-3300}:3000"
+    restart: unless-stopped
+
 volumes:
   karakos-data:
   karakos-logs:

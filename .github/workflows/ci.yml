@@ -97,6 +97,32 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The browser sign-in service (browser/): its tests drive a real Chromium against
+  # local fixture pages and a fake dashboard. No secret, no real site.
+  browser-signin:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: browser/package-lock.json
+
+      - run: npm ci
+
+      - run: npx playwright-core install --with-deps chromium
+
+      - name: Tests
+        run: npm test
+
+      - name: Recorder mask self-test
+        run: bash ../bin/steel-recorder-mask.sh --selftest
+
   # Docker build smoke test — catches Dockerfile and build issues. The image
   # builds the dashboard from dashboard/ in this repo, so this job needs no
   # secret and runs for fork PRs too.

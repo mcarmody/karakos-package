@@ -20,3 +20,4 @@ docs/
 fleet/
 dashboard/node_modules
 dashboard/.next
+browser/node_modules
