@@ -36,7 +36,10 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     title: "system",
     tone: "far",
-    items: [{ href: "/settings", label: "Settings" }],
+    items: [
+      { href: "/settings", label: "Settings" },
+      { href: "/logins", label: "Logins" },
+    ],
   },
 ];
 

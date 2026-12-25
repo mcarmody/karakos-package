@@ -7,8 +7,9 @@ container next to the agent-server and talks to it over HTTP
 open the agent-server's sqlite file directly.
 
 Pages: `/` ops board, `/agents`, `/fleet`, `/chat`, `/memory`, `/history`,
-`/costs`, `/settings`, `/login`. Auth is a password login that sets an
-HMAC-signed `karakos_session` cookie.
+`/costs`, `/settings`, `/logins`, `/passkeys`, `/login`. Auth is a password
+login, or a registered passkey, that sets an HMAC-signed `karakos_session`
+cookie.
 
 ## Develop
 
@@ -40,6 +41,14 @@ Set in `config/.env` (the container reads it) or `.env.local` for local dev.
 | `WORKSPACE_ROOT` | no (default `~/.karakos/workspace`) | Root for the dashboard's own database (`data/dashboard.db`). |
 | `SECRETS_DIR` | no (default `<workspace>/config/secrets`) | Where the Secrets page writes values ([docs/SECRETS.md](../docs/SECRETS.md)). |
 | `DROPBOX_DIR` | no (default `<workspace>/data/dropbox`) | Names-only index and audit log for the Secrets page. |
+| `PASSKEY_RP_ID` | no | Host that passkeys belong to. Unset: passkeys work on `localhost` only ([docs/SECRETS.md](../docs/SECRETS.md)). |
+| `PASSKEY_ORIGINS` | no (default `https://<PASSKEY_RP_ID>`) | Comma-separated origins accepted for passkeys. |
+| `PASSKEY_RP_NAME` | no | Name shown in the passkey prompt. |
+| `PASSKEY_STORE_PATH` | no (default `<workspace>/data/dashboard-passkeys.json`) | Registered passkeys. |
+| `LOGINS_DB_PATH` | no (default `<workspace>/data/logins.db`) | Website login store. |
+| `LOGINS_KEY_PATH` | no (default `<secrets>/logins-key`) | Key that opens saved passwords. |
+| `LOGINS_RELEASE_TOKEN_PATH` | no (default `<secrets>/logins-release-token`) | Token for the release route. |
+| `LOGINS_BROWSER_URL` | no (default `http://127.0.0.1:3030`) | Browser service for "Try the saved login". |
 | `KARAKOS_COOKIE_SECURE` | no (default off) | Set `1` only when the dashboard is served over HTTPS. |
 | `SESSION_MAX_AGE_SECONDS` | no (default 30 days) | Session lifetime. |
 | `OWNER_NAME` | no | Author name attached to chat messages sent from the dashboard. |

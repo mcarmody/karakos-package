@@ -21,17 +21,16 @@ import {
   writeFileSync,
   writeSync,
 } from "fs";
-import { homedir } from "os";
 import { join } from "path";
 import { randomBytes } from "crypto";
+import { workspaceRoot } from "@/lib/workspace";
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+/** The login store's key and release token live in the same folder. They are not secrets this page manages. */
+export const RESERVED_NAMES: ReadonlySet<string> = new Set(["logins-key", "logins-release-token"]);
 export const MAX_VALUE_BYTES = 16 * 1024;
 export const MAX_NOTE_CHARS = 200;
 
-// Same order as lib/paths.py, with the fallback lib/db.ts uses.
-const workspaceRoot = () =>
-  process.env.KARAKOS_HOME || process.env.WORKSPACE_ROOT || join(homedir(), ".karakos/workspace");
 export const secretsDir = () => process.env.SECRETS_DIR || join(workspaceRoot(), "config", "secrets");
 export const dropboxDir = () => process.env.DROPBOX_DIR || join(workspaceRoot(), "data", "dropbox");
 
@@ -95,6 +94,7 @@ export function saveSecret(args: {
 }): SaveResult {
   const { name, value, user } = args;
   if (!NAME_RE.test(name)) return { ok: false, status: 400, error: "Invalid name" };
+  if (RESERVED_NAMES.has(name)) return { ok: false, status: 400, error: "That name is reserved" };
   if (!value || Buffer.byteLength(value) > MAX_VALUE_BYTES)
     return { ok: false, status: 400, error: "Value is empty or too large" };
   const exists = secretExists(name);
@@ -125,7 +125,7 @@ export function listSecrets(): SecretRow[] {
   const index = readJson<Record<string, IndexEntry>>(join(dropboxDir(), "index.json"), {});
   let files: string[] = [];
   try {
-    files = readdirSync(secretsDir()).filter((f) => NAME_RE.test(f));
+    files = readdirSync(secretsDir()).filter((f) => NAME_RE.test(f) && !RESERVED_NAMES.has(f));
   } catch { /* none yet */ }
   const rows: SecretRow[] = [];
   for (const name of files) {

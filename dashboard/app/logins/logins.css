@@ -1,0 +1,61 @@
+/*
+ * The tokens the login screens draw with, mapped onto the dashboard's hour
+ * palette. Sheets are portaled to the body and carry .logins-scope themselves.
+ * The status and owner colours have no dashboard token: they are set here, with
+ * a light set for the day hours (data-hour, app/globals.css).
+ */
+.logins-scope {
+  --surface: var(--elevated);
+  --surface-2: color-mix(in srgb, var(--ink) 9%, transparent);
+  --line: var(--border);
+  --ink-2: color-mix(in srgb, var(--ink) 74%, transparent);
+  --ink-3: var(--text-muted);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --font-home-serif: var(--font-sans, ui-sans-serif), system-ui, sans-serif;
+  --good: #4e8f63;
+  --good-text: #6bb07f;
+  --bad-text: #f6aa99;
+  --bad-soft: #3f201a;
+  --info-text: #8db5e2;
+  --owner-a: #6f9fd6;
+  --owner-b: #d9839f;
+  --owner-shared: #d9a045;
+}
+
+:is([data-hour="dawn"], [data-hour="morning"], [data-hour="day"], [data-hour="afternoon"]) .logins-scope {
+  --good-text: #3d7a52;
+  --bad-text: #9e3a31;
+  --bad-soft: #f6dcd6;
+  --info-text: #3f6fa8;
+  --owner-a: #3f6fa8;
+  --owner-b: #b8577a;
+  --owner-shared: #c8862e;
+}
+
+.logins-sheet-full {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  bottom: 0;
+  box-sizing: border-box;
+  margin: 0 auto;
+  outline: none;
+  padding: 0 16px calc(var(--safe-bottom) + 16px);
+  background: var(--bg);
+  color: var(--ink);
+  border-radius: 14px 14px 0 0;
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.25);
+}
+
+@media (min-width: 700px) {
+  .logins-sheet-full {
+    top: 64px;
+    bottom: auto;
+    max-height: calc(100% - 128px);
+    width: min(520px, calc(100% - 32px));
+    border: 1px solid var(--line);
+    border-radius: 16px;
+  }
+}

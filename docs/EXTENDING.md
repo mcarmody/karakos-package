@@ -426,6 +426,8 @@ want to edit:
 | `DASHBOARD_BIND` | Host interface the dashboard is published on, default `127.0.0.1`. `0.0.0.0` opens it to your network over plain HTTP; use an HTTPS proxy and `KARAKOS_COOKIE_SECURE=1`. Read by `config/docker-compose.yml` |
 | `SESSION_SECRET` | HMAC key for the dashboard session cookie |
 | `SECRETS_DIR` / `DROPBOX_DIR` | Where the credential drop box keeps values, and its names-only index and audit log. Default `config/secrets` and `data/dropbox` under the install ([SECRETS.md](SECRETS.md)) |
+| `DASHBOARD_PUBLIC_URL` | The dashboard's `https://` address. `bin/login-ask.py` links its buttons to the Logins pages when it is set |
+| `PASSKEY_RP_ID` / `PASSKEY_ORIGINS` | The host and origins passkeys are scoped to. Unset, passkeys work on `localhost` only ([SECRETS.md](SECRETS.md#passkeys)) |
 | `AGENT_SERVER_PORT` | API port, default 18791, loopback-only on the host |
 | `AGENT_SERVER_BIND` | Interface the API listens on, default `127.0.0.1`. The container sets `0.0.0.0` itself in `config/supervisord.conf`; do not set it in `config/.env` for a Docker install. On a native install set it only to put the API behind a firewalled private network or a TLS proxy: the API speaks plain HTTP and one bearer token guards it |
 | `WORKSPACE_ROOT` | `/workspace` in the container |

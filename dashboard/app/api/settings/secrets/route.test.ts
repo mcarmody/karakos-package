@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, mkdirSync, readdirSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, mkdirSync, readdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { NextRequest } from "next/server";
@@ -112,6 +112,19 @@ describe("credential drop box", () => {
     expect(audit).toContain('"ok":false');
     expect(JSON.stringify(spies.flatMap((s) => s.mock.calls))).not.toContain(VALUE);
     expect(process.argv.join(" ")).not.toContain(VALUE);
+  });
+
+  it("refuses the login store's key and token as names, and does not list them", async () => {
+    mkdirSync(join(root, "secrets"), { recursive: true });
+    for (const name of ["logins-key", "logins-release-token"]) {
+      writeFileSync(join(root, "secrets", name), "original");
+      const res = await POST(req("POST", { name, value: VALUE, confirmOverwrite: true }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toContain(VALUE);
+      expect(readFileSync(join(root, "secrets", name), "utf8")).toBe("original");
+    }
+    const list = await (await GET(req("GET"))).text();
+    expect(list).not.toContain("logins-");
   });
 
   it("defaults to owner-only folders inside the workspace", async () => {

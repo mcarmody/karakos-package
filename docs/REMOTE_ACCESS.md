@@ -47,6 +47,10 @@ server {
 
     client_max_body_size 26m;       # chat attachments
 
+    # For callers on this machine only (docs/SECRETS.md). The dashboard refuses
+    # proxied requests itself; this stops them earlier.
+    location ~ ^/api/logins/(release|result) { return 404; }
+
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
@@ -92,6 +96,9 @@ KARAKOS_COOKIE_SECURE=1
 ```bash
 systemctl --user restart karakos-dashboard.service
 ```
+
+To use passkeys on this address, also set `PASSKEY_RP_ID=dash.example.com`
+([SECRETS.md](SECRETS.md#passkeys)).
 
 ## Checking it
 

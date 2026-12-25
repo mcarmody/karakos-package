@@ -9,6 +9,16 @@ describe("safeNext", () => {
     );
   });
 
+  it("keeps the links a login ask carries", () => {
+    const id = "0".repeat(24);
+    for (const v of ["/logins", "/logins/save/ask-0a1b2c3d4e", `/logins/${id}`, `/logins/${id}?ask=ask-0a1b2c3d4e`]) {
+      expect(safeNext(v)).toBe(v);
+    }
+    for (const v of ["/logins/", "/logins/new?url=x", "/logins/save/../x", `/logins/${id}?ask=x`, "//evil.test/logins"]) {
+      expect(safeNext(v)).toBeNull();
+    }
+  });
+
   it("refuses everything else", () => {
     for (const v of [
       null,

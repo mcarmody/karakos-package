@@ -65,6 +65,36 @@ export default function SettingsPage() {
 
       {unrestricted && (
         <Link
+          href="/logins"
+          className="rounded-lg border p-4 mb-4 flex justify-between items-center text-sm font-semibold"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <span>Website logins</span>
+          <span aria-hidden>›</span>
+        </Link>
+      )}
+
+      {unrestricted && (
+        <Link
+          href="/passkeys"
+          className="rounded-lg border p-4 mb-4 flex justify-between items-center text-sm font-semibold"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <span>Passkeys</span>
+          <span aria-hidden>›</span>
+        </Link>
+      )}
+
+      {unrestricted && (
+        <Link
           href="/settings/secrets"
           className="rounded-lg border p-4 mb-4 flex justify-between items-center text-sm font-semibold"
           style={{
