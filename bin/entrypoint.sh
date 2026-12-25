@@ -61,4 +61,8 @@ bash "$PKG_ROOT/bin/native-bootstrap.sh" --inherit-env
 # In the background and never fatal: startup must not wait on it.
 "$WORKSPACE_ROOT/bin/self-upgrade.sh" report || true &
 
+# The browser sign-in service, only when the `browser` compose profile is on (bin/browser-signin.sh).
+bash "$PKG_ROOT/bin/browser-signin.sh" supervisor-conf /tmp/karakos-supervisor.d \
+    || echo "WARNING: could not set up the browser sign-in service" >&2
+
 exec supervisord -c "$WORKSPACE_ROOT/config/supervisord.conf"

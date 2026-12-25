@@ -4,7 +4,7 @@ import pytest
 from conftest import PACKAGE_ROOT
 from lib import procedure_skills as ps
 
-SHIPPED = ["restart-and-recover", "diag", "estimate", "worktree-setup", "skill-author", "plain-prose"]
+SHIPPED = ["restart-and-recover", "diag", "estimate", "worktree-setup", "skill-author", "plain-prose", "steel-sign-in"]
 SKILLS = PACKAGE_ROOT / "skills"
 
 

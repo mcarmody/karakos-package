@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# karakos: host-side wrapper. Today one subcommand:
+# karakos: host-side wrapper. Two subcommands:
 #
 #   karakos migrate [--auto] [--dry-run] [--force] [--keep-bind]
 #                   [--backup-to DIR] [--report-to FILE] [--parity-queries N]
 #   karakos migrate --restore <backup-dir>
+#   karakos browser install|start|stop|status   (native installs; docs/SECRETS.md)
 #
 # Stops the stack, runs the in-container migrator (bin/karakos-migrate) with the
 # volumes mounted, with the backup written to a host path, and prints the restore
@@ -17,9 +18,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${KARAKOS_COMPOSE_FILE:-$ROOT/config/docker-compose.yml}"
 DOCKER="${KARAKOS_DOCKER:-docker}"
 
-usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 cmd="${1:-}"
+if [ "$cmd" = "browser" ]; then
+  shift
+  exec bash "$ROOT/bin/browser-signin.sh" "$@"
+fi
 [ "$cmd" = "migrate" ] || { usage >&2; exit 2; }
 shift
 

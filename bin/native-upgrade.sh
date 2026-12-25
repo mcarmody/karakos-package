@@ -36,6 +36,10 @@ rm -f .venv/.requirements.sha256   # bin/native-install.sh trusts this stamp; th
 if [ "${KARAKOS_SKIP_DASHBOARD:-0}" != 1 ]; then
     (cd dashboard && npm ci --no-audit --no-fund && npm run build)
 fi
+if [ -f browser/package.json ] && grep -q '^KARAKOS_BROWSER=1' config/.env; then
+    (cd browser && npm ci --omit=dev --no-audit --no-fund)
+    say "Run bin/karakos browser start if the pinned browser image changed."
+fi
 bash bin/native-bootstrap.sh
 .venv/bin/python lib/native_units.py --home "$WORKSPACE_ROOT" --python "$WORKSPACE_ROOT/.venv/bin/python" \
     --out "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" >/dev/null

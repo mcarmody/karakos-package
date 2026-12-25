@@ -23,6 +23,13 @@ RUN npm run build \
 RUN [ -z "$(find .next -name '*.map' -print -quit)" ] \
     && node -e "require('better-sqlite3'); require('sqlite3'); console.log('native ok')"
 
+# The browser sign-in service's one dependency (browser/). Off unless the `browser`
+# profile is on; the browser itself is a separate container.
+FROM node:${NODE_MAJOR}-bookworm-slim AS browser-deps
+WORKDIR /app
+COPY browser/package.json browser/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
 # The package's own files, minus the dashboard source: the runtime image gets
 # the built dashboard from the stage above, not the raw tree.
 FROM node:${NODE_MAJOR}-bookworm-slim AS workspace-src
@@ -102,6 +109,7 @@ COPY --chown=karakos:karakos --from=dashboard-build /app/public dashboard/public
 COPY --chown=karakos:karakos --from=dashboard-build /app/package.json dashboard/package.json
 COPY --chown=karakos:karakos --from=dashboard-build /app/next.config.mjs dashboard/next.config.mjs
 COPY --chown=karakos:karakos --from=workspace-src /src/ ./
+COPY --chown=karakos:karakos --from=browser-deps /app/node_modules browser/node_modules
 
 # Dashboard runtime config (variables documented in dashboard/README.md).
 # The dashboard shares this container and reads agent-server.db from the data volume.

@@ -2,6 +2,8 @@
 
 One template, four programs, mirroring config/supervisord.conf: same
 commands, same restart policy, same stop timeout. A test keeps them in step.
+A fifth, the browser sign-in service, is written only when config/.env says
+KARAKOS_BROWSER=1 (`bin/karakos browser install`).
 
     python3 lib/native_units.py --out ~/.config/systemd/user [--home DIR] [--python PATH]
 """
@@ -25,6 +27,27 @@ PROGRAMS = {
                   " $${{DASHBOARD_BIND:+-H $$DASHBOARD_BIND}}'", "dashboard", 10, _DASH_EXTRA),
     "scheduler": ("{python} {home}/bin/scheduler.py", ".", 5, ""),
 }
+
+# Not in PROGRAMS: it is off by default and not part of karakos.target's Wants, so that
+# `karakos browser stop` (which disables it) holds across a restart of the target.
+# Exit 78 is the service refusing to run under DEBUG=pw: (it would print passwords).
+BROWSER_PROGRAM = "browser-signin"
+BROWSER = ("node {home}/browser/server.mjs", "browser", 10, "RestartPreventExitStatus=78\n")
+
+
+def browser_enabled(home: str) -> bool:
+    """KARAKOS_BROWSER=1 in config/.env. The last assignment wins, as for a shell."""
+    try:
+        text = (Path(home) / "config" / ".env").read_text(errors="replace")
+    except OSError:
+        return False
+    value = ""
+    for line in text.splitlines():
+        key, sep, rest = line.strip().partition("=")
+        if sep and key == "KARAKOS_BROWSER":
+            value = rest.strip().strip("'\"")
+    return value == "1"
+
 
 TEMPLATE = """\
 [Unit]
@@ -100,7 +123,10 @@ def render(home: str, python: str = "python3", path: str | None = None) -> dict[
                f"ExecStartPre=-{python} {home}/lib/env_ids.py --src {ids} --out {filt} --env {env}\n")
     units = {}
     userhome = os.environ.get("HOME") or str(Path.home())
-    for name, (cmd, wd, stop, extra) in PROGRAMS.items():
+    programs = dict(PROGRAMS)
+    if browser_enabled(home):
+        programs[BROWSER_PROGRAM] = BROWSER
+    for name, (cmd, wd, stop, extra) in programs.items():
         units[f"karakos-{name}.service"] = TEMPLATE.format(
             name=name, home=home, path=path, envfile=envfile, stop=stop, extra=extra, userhome=userhome,
             workdir=str(Path(home) / wd) if wd != "." else home,

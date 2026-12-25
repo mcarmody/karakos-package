@@ -14,6 +14,7 @@ Operating, repairing or contributing to an install: read
 |---|---|
 | `bin/` | Entry points. `agent-server.py` (queue, subprocesses, HTTP API, cost guard), `relay.py` (Discord), `scheduler.py` (timers), `entrypoint.sh`, `karakos` (host migrate wrapper), `preflight.sh`, `create-agent.sh`, `buildq`, `self-upgrade.sh` (container side of the Docker self-upgrade), `upgrade-agent.sh` (its host-side cron half; `make install-upgrade-agent`), `setup-server.py` and `setup-cli.py` (browser and terminal setup wizards), `gen-settings-doc.py` (`docs/SETTINGS.md`), `vm/` (Lima, WSL2, and guest bootstrap scripts) |
 | `lib/` | Importable logic: `registry.py` (agents.yaml), `outbox.py` (Discord delivery), `discord_embeds.py` (`embed` blocks in replies), `graph/` (memory), `migrate/` (schema migrator), `stall.py`, `settings_schema.py`, `setup_answers.py`, `setup_env.py`, `setup_server/`, `connectors/` |
+| `browser/` | Browser sign-in service (Node): fills a saved login into the Steel browser. Off by default; `cd browser && npm ci && npm test` |
 | `wizard/` | Browser setup wizard pages (plain HTML/CSS/JS, served by `bin/setup-server.py`) |
 | `vm/` | Lima VM template (`vm/lima/karakos.yaml`) and systemd user unit for the setup server (`vm/karakos-setup.service`) |
 | `desktop/` | Native desktop wrappers: `desktop/macos/` (`Karakos.app`, Swift/AppKit) and `desktop/windows/` (`KarakosSetup.exe`, .NET 4.8 WinForms) |

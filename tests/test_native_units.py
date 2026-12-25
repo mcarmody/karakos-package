@@ -53,6 +53,19 @@ def test_render(tmp_path):
         assert not re.search(r"/workspace", text)
 
 
+def test_render_browser_unit_only_when_on(tmp_path):
+    off = native_units.render(str(tmp_path), "/v/bin/python", path="/usr/bin")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / ".env").write_text("KARAKOS_BROWSER=1\n")
+    on = native_units.render(str(tmp_path), "/v/bin/python", path="/usr/bin")
+    assert set(on) - set(off) == {"karakos-browser-signin.service"}
+    assert {k: v for k, v in on.items() if k in off} == off  # the four others are untouched
+    unit = on["karakos-browser-signin.service"]
+    assert f"node {tmp_path}/browser/server.mjs" in unit
+    assert f"WorkingDirectory={tmp_path}/browser" in unit
+    assert "RestartPreventExitStatus=78" in unit and "PartOf=karakos.target" in unit
+
+
 def test_cli_writes_files(tmp_path, monkeypatch):
     monkeypatch.setattr(native_units.shutil, "which", lambda _n: "/opt/bin/claude")
     assert native_units.main(["--home", str(tmp_path), "--out", str(tmp_path / "u")]) == 0
