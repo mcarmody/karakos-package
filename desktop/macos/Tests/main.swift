@@ -1816,37 +1816,49 @@ do {
     }
     checkEqual(checked("http://127.0.0.1:\(open)", key: nowhere.checkKey), .reaches, "the check over a socket")
     checkEqual(checked("http://127.0.0.1:\(open)", key: Data(repeating: 1, count: 32)), .elsewhere, "another Mac's key")
-    checkEqual(checked("https://127.0.0.1:\(open)", key: nowhere.checkKey), .noHTTPS, "no HTTPS there")
+    /// A program that reads once and answers with `reply`, whatever was sent.
+    func answering(_ reply: @escaping (String) -> String) -> (socket: Int32, port: UInt16) {
+        let listening = socket(AF_INET, SOCK_STREAM, 0)
+        var here = sockaddr_in()
+        here.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        here.sin_family = sa_family_t(AF_INET)
+        here.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &here) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = bind(listening, $0, length)
+                _ = listen(listening, 4)
+                return getsockname(listening, $0, &length)
+            }
+        }
+        Thread.detachNewThread {
+            while true {
+                let client = accept(listening, nil, nil)
+                guard client >= 0 else { return }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let read = recv(client, &buffer, buffer.count, 0)
+                say(client, reply(String(decoding: buffer.prefix(max(0, read)).prefix { $0 != 13 }, as: UTF8.self)))
+                close(client)
+            }
+        }
+        return (listening, UInt16(bigEndian: here.sin_port))
+    }
+
+    // A server without HTTPS answers in clear text.
+    let plain = answering { _ in "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+    checkEqual(checked("https://127.0.0.1:\(plain.port)", key: nowhere.checkKey), .noHTTPS, "no HTTPS there")
+    close(plain.socket)
 
     // A program that sends the check on to this app is not this app.
-    let listening = socket(AF_INET, SOCK_STREAM, 0)
-    var here = sockaddr_in()
-    here.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    here.sin_family = sa_family_t(AF_INET)
-    here.sin_addr.s_addr = inet_addr("127.0.0.1")
-    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-    _ = withUnsafeMutablePointer(to: &here) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            _ = bind(listening, $0, length)
-            _ = listen(listening, 4)
-            return getsockname(listening, $0, &length)
-        }
-    }
-    let redirecting = UInt16(bigEndian: here.sin_port)
     let target = open
-    Thread.detachNewThread {
-        let client = accept(listening, nil, nil)
-        guard client >= 0 else { return }
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let read = recv(client, &buffer, buffer.count, 0)
-        let line = String(decoding: buffer.prefix(max(0, read)).prefix { $0 != 13 }, as: UTF8.self)
+    let redirecting = answering { line in
         let path = line.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-        say(client, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(target)\(path)\r\n"
-            + "Content-Length: 0\r\nConnection: close\r\n\r\n")
-        close(client)
+        return "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(target)\(path)\r\n"
+            + "Content-Length: 0\r\nConnection: close\r\n\r\n"
     }
-    checkEqual(checked("http://127.0.0.1:\(redirecting)", key: nowhere.checkKey), .elsewhere, "no redirect is followed")
-    close(listening)
+    checkEqual(checked("http://127.0.0.1:\(redirecting.port)", key: nowhere.checkKey), .elsewhere,
+               "no redirect is followed")
+    close(redirecting.socket)
     setting.stop()
     checkEqual(checked("http://127.0.0.1:\(open)", key: nowhere.checkKey), .noAnswer, "nothing listens")
 }
