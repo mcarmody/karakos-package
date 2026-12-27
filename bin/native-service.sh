@@ -166,6 +166,14 @@ launchd_domain() {
     fi
 }
 
+# macOS starts a LaunchAgent only for an account that is signed in at the
+# screen. Without this check, launchctl answers "Bootstrap failed: 5:
+# Input/output error" and suggests root, which does not help.
+require_screen_session() {
+    launchctl print "gui/$(id -u)" >/dev/null 2>&1 \
+        || die "the account $(id -un) is not signed in at this Mac's screen, so macOS will not start its services. Sign in to it at the Mac or over screen sharing, then run bin/native-service.sh start"
+}
+
 plist_home() {
     "$PY_RUN" - "$1" <<'PYEOF'
 import os, plistlib, sys
@@ -272,6 +280,7 @@ mac_service() {
             ;;
         start)
             check_program_plist_ownership start
+            require_screen_session
             mkdir -p "$WORKSPACE_ROOT/logs/native"
             while read -r prog timeout; do
                 [ -n "$prog" ] || continue

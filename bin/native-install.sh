@@ -21,13 +21,21 @@ say() { echo "==> $*"; }
 die() { echo "native-install: $*" >&2; exit 1; }
 
 # --- prerequisites ---
+# Without KARAKOS_PYTHON, take python3 when its version fits, else a python3.12 or python3.11 beside it.
 PY="${KARAKOS_PYTHON:-python3}"
+if [ -z "${KARAKOS_PYTHON:-}" ]; then
+    for cand in python3 python3.12 python3.11; do
+        case "$("$cand" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" in
+            3.11|3.12) PY="$cand"; break ;;
+        esac
+    done
+fi
 command -v "$PY" >/dev/null || die "python3 not found (3.11 or 3.12 needed)"
 PYVER=$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) \
     || die "could not run $PY to read its version"
 case "$PYVER" in
     3.11|3.12) ;;
-    *) die "Python $PYVER is not supported; native mode needs Python 3.11 or 3.12 (a pinned dependency, fastembed 0.3.6, does not support 3.13). Install 3.12 and set KARAKOS_PYTHON=/path/to/python3.12" ;;
+    *) die "Python $PYVER is not supported; native mode needs Python 3.11 or 3.12 (a pinned dependency, fastembed 0.3.6, does not support 3.13). Install Python 3.12 (macOS: brew install python@3.12, or the installer from python.org), then run this again. If it is not on PATH, set KARAKOS_PYTHON=/path/to/python3.12" ;;
 esac
 command -v git >/dev/null || die "git not found"
 command -v claude >/dev/null || die "the Claude CLI is not on PATH (npm install -g @anthropic-ai/claude-code)"
@@ -43,6 +51,8 @@ case "$OS" in
         ;;
     Darwin*)
         command -v launchctl >/dev/null || die "launchctl not found; native mode on macOS needs launchd"
+        [ "$PREPARE" = 1 ] || launchctl print "gui/$(id -u)" >/dev/null 2>&1 \
+            || die "the account $(id -un) is not signed in at this Mac's screen, so macOS will not start its services. Sign in to it at the Mac or over screen sharing, leave it signed in, then run this again"
         ;;
     *)
         die "unsupported OS: $OS"
