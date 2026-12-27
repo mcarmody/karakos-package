@@ -561,7 +561,7 @@ public enum Copy {
     public static let stopSharingButton = "Stop sharing"
 
     public static let restartHeading = "Restart the virtual machine?"
-    public static let restartBody = "To change the folders, the virtual machine restarts. Karakos waits until \(assistant) has finished its current work."
+    public static let restartBody = "To change the folders, the virtual machine restarts. It waits until \(assistant) has finished its current work."
     public static let lowerBody = "\(assistant) may still look, but no longer change."
     public static let restartButton = "Restart"
     public static let restartNowButton = "Restart now"
