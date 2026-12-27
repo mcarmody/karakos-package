@@ -596,7 +596,7 @@ that file `memory.db.migrated` after importing it.
 | `observation_mentions` | which entities an observation mentions |
 | `observations_fts`, `entities_fts` | FTS5 indexes for keyword matching |
 
-**Recall signals.** `recall` scores each candidate on four signals and blends
+**Recall signals.** The `memory` tool's `recall` scores each candidate on four signals and blends
 them: `vec` (embedding cosine, `BAAI/bge-small-en-v1.5` via `fastembed`), `kw`
 (FTS5 BM25, with a substring floor), `name` (the query names an entity or
 alias) and `imp` (importance ÷ 10). Default weights are `vec 0.50, kw 0.15,
@@ -609,13 +609,24 @@ and `imp` and says so (`mode: "keyword"` plus a reason).
 `KARAKOS_SEMANTIC_RECALL=0` forces that path. The database is queried before
 the model, so an install with nothing embedded never loads it.
 
+**Per-prompt recall** (`recall_for_prompt`) decides by relevance, not by a
+count. The evidence for a fact is the rarity-weighted share of the message's
+words it contains, plus a weight for naming its subject. It passes when it is
+close enough to the best fact and either strong enough by itself or about an
+entity the message names; every passing fact is returned, best first, up to 40
+facts and 12,000 characters. Age and importance change only the order. The
+cut-off was chosen on an invented graph of 320 facts and 30 questions
+(`tests/graph/test_recall_benchmark.py`). `POST /graph/recall-preview`, behind
+the search box on the dashboard's memory map, calls the same function and writes
+nothing ([graph-browse-api.md](graph-browse-api.md)).
+
 **Two read paths, one per-prompt injection.**
 
 - The `memory` tool runs in the long-lived tool-server process, so the model
   (about 6 s and 230 MB to load) is paid once and recall is hybrid.
 - `system/hooks/inject-recall.py` is the only place a recall block enters a
   prompt. It is a fresh process per prompt, so it runs recall in **fast
-  mode**: no model load, signals `kw`, `name`, `imp` only.
+  mode**: no model load, words and names only.
   `KARAKOS_RECALL_HOOK_MODE=full` tries the model within a 6 s budget and falls
   back to fast. Source order: an operator override
   (`KARAKOS_RECALL_SOURCE` or `config/recall-source`) **replaces** the graph;
@@ -630,8 +641,15 @@ the model, so an install with nothing embedded never loads it.
 **Writing memory:** `memory.remember` and the `graph` tool write observations,
 entities and edges through `GraphStore`. The nightly `memory-consolidate`
 job (`lib/graph/consolidate.py`) builds episodes from the previous day's
-messages, decays and archives them, merges duplicates, tidies entities and
-backfills embeddings.
+messages, lowers the importance of older ones, merges duplicates and backfills
+embeddings.
+
+**Nothing is deleted because of age.** An old note ranks below a new one and is
+still found. The job archives a fact when it joins it into a duplicate, and
+agents archive on request (below). Setting `MEMORY_DELETE_ARCHIVED_DAYS` turns
+age-based archiving and deletion back on. The first run after upgrading brings
+back, once, the notes that earlier versions archived for their age, and logs how
+many; notes that were superseded or forgotten on request stay archived.
 
 **Entity dedup:** `bin/graph-dedup.py` (`lib/graph/entity_dedup.py`) finds live
 entities of one kind whose embeddings have cosine similarity of at least 0.92 and

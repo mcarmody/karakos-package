@@ -461,15 +461,17 @@ want to edit:
 |---|---|
 | `STREAM_LOG_RETENTION_DAYS` / `HANDOFF_TURN_TIMEOUT_S` | Raw stream-log retention (default 7) and the wait for a context-handoff turn |
 | `MEMORY_ENTITY_DEDUP` | `report` or `live` turns on the Sunday entity dedup pass of the nightly job (`bin/graph-dedup.py`); unset is off |
-| `MEMORY_DECAY_RATE` | Episode importance decay per pass (0–1), applied from `base_importance` |
-| `MEMORY_CUTOFF` | Importance below which an episode is eligible to be dropped |
-| `MEMORY_PRUNE_GRACE_DAYS` | Days an episode is protected from pruning regardless of score, measured from `inserted_at`; default 7 |
+| `MEMORY_DECAY_RATE` | Episode importance decay per pass (0–1), applied from `base_importance`. It changes the order in which notes come back, never whether they do |
+| `MEMORY_DELETE_ARCHIVED_DAYS` | Unset by default: nothing is archived or deleted because of its age. Set to a number of days and the nightly job archives old, low-importance conversation notes and deletes them that many days later |
+| `MEMORY_CUTOFF` | Importance below which a note counts as old: it is what the job reports as moved to the back, and with `MEMORY_DELETE_ARCHIVED_DAYS` set it is what gets archived |
+| `MEMORY_PRUNE_GRACE_DAYS` | With `MEMORY_DELETE_ARCHIVED_DAYS` set: days a new note is protected from archiving, measured from `inserted_at`; default 7 |
+| `MEMORY_ENTITY_STALE_DAYS` | Unset by default. Set to archive an entity with no facts and no links that has not been seen for this many days |
 | `MEMORY_MAX_EPISODES` | Episodes kept per day (default 0: no limit) |
 | `MEMORY_SCORE_TIMEOUT` / `MEMORY_SCORE_RETRY_TIMEOUT` | Haiku scoring call timeout, first attempt and retry; default 20s / 60s |
 | `MESSAGE_RETENTION_DAYS` | JSONL log retention |
 | `TOOL_AUDIT_RETENTION_DAYS` | Tool-call audit retention |
 | `KARAKOS_RECALL_SOURCE` / `KARAKOS_RECALL_TIMEOUT_S` | Recall injection override and time bound, below |
-| `KARAKOS_RECALL_LIMIT` / `KARAKOS_RECALL_MAX_CHARS` / `KARAKOS_RECALL_HOOK_MODE` | Graph recall block size (default 6 results / 2400 chars) and hook mode (`fast`, or `full` to try the model) |
+| `KARAKOS_RECALL_LIMIT` / `KARAKOS_RECALL_MAX_CHARS` / `KARAKOS_RECALL_HOOK_MODE` | Ceiling on the graph recall block (unset: 40 facts / 12000 characters; how many come back is decided by relevance) and hook mode (`fast`, or `full` to try the model) |
 | `SCHEDULER_TICK_SECONDS` | Scheduler loop period, default 15 |
 | `ONESHOT_STALE_AFTER_SECONDS` | How late a missed one-off may fire, default 24h |
 
@@ -523,13 +525,16 @@ whatever was true when it started. `inject-recall.py` runs on every
 `hookSpecificOutput.additionalContext`. It is the only per-prompt recall path.
 
 **Default source: the knowledge graph.** With no override, the hook queries
-`data/memory/graph.db` with the prompt text and renders up to
-`KARAKOS_RECALL_LIMIT` (default 6) `- [kind] subject: text` lines under
-`[ACTIVE RECALL]`, capped at `KARAKOS_RECALL_MAX_CHARS` (default 2400). An
+`data/memory/graph.db` with the prompt text and renders every fact that passes a
+relevance cut-off, best first, as `- [kind] subject: text` lines under
+`[ACTIVE RECALL]`. A message with nothing to look up ("thanks") gets no block.
+The safety ceiling is 40 facts and 12,000 characters
+(`KARAKOS_RECALL_LIMIT`, `KARAKOS_RECALL_MAX_CHARS`). An
 uninitialised or unreadable graph, any error, or a timeout
 (`KARAKOS_RECALL_TIMEOUT_S`, default 10s) yields no block and never blocks the
 turn. The hook is a fresh process per prompt, so it runs in **fast mode** (no
-embedding model; keyword, name and importance signals). Set
+embedding model; words and names decide what passes, and importance only
+affects the order). Set
 `KARAKOS_RECALL_HOOK_MODE=full` to try the model within a 6 s budget, falling
 back to fast.
 

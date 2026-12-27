@@ -541,6 +541,9 @@ Back up first (`bin/karakos migrate` does it for you when a migration is due),
 read the release notes for the version you are moving to, and bump
 `KARAKOS_VERSION` if you pinned it.
 
+Memory, on the version that adds the memory map: more facts come back to agents
+than before, and old notes are kept.
+
 ### Self-upgrade
 
 A Docker install can upgrade on request from inside. The container has no
