@@ -2,17 +2,11 @@
 Tests for #91 (tool-call activity half): a four-minute turn is
 indistinguishable from a hung one.
 
-The package already parses its own stream-json output and already sees every
-`tool_use` block — it logged the tool name and then, behind `tool_streaming`,
-posted a bare "🔧 Bash". That flag was dead: no config file, template, doc or
-test in this repo ever set it, so on every install the branch was
-unreachable. The observation point was fully wired at one end and had nothing
-downstream, which is the same shape as #64 and #90.
-
-What the acceptance test asks for is `-# ⚙ Bash — …` lines in the channel
-before the final reply, so these tests are about three things: the line says
-which tool AND on what, it actually fires by default, and a turn making fifty
-tool calls does not post fifty messages.
+A turn says what it is doing on one Discord card (lib/turn_card.py), and the
+dashboard gets one line for each call (`describe_tool_call`). These tests are
+about three things: the dashboard line says which tool AND on what, the card
+fires by default, and a turn making fifty tool calls does not post fifty
+messages.
 """
 
 import asyncio
@@ -71,6 +65,7 @@ class FakeStdout:
         self._lines = list(lines)
 
     async def readline(self):
+        await asyncio.sleep(0)      # like a pipe: the card worker gets a turn
         return self._lines.pop(0) if self._lines else b""
 
 
@@ -100,15 +95,18 @@ def result_event(text="done"):
 
 
 def drive(ags, lines, *, channel_id=CHANNEL, config=None):
-    """Run one turn's stream through read_agent_response, capturing posts."""
+    """Run one turn's stream through read_agent_response, capturing card posts."""
     posted = []
 
-    async def fake_post(agent, cid, content, reply_to=None, dead_letter=False, queue_message_id=None):
-        posted.append({"channel_id": cid, "content": content,
-                       "dead_letter": dead_letter})
-        return f"discord-{len(posted)}"
+    async def fake_post(agent, cid, payload):
+        posted.append({"channel_id": cid, "payload": payload})
+        return f"card-{len(posted)}", 200, None
 
-    ags.post_to_discord = fake_post
+    async def fake_edit(agent, cid, mid, payload):
+        return 200, None
+
+    ags.post_discord_card = fake_post
+    ags.edit_discord_card = fake_edit
     if config is not None:
         ags.agent_config = {"amos": config}
     ags.agent_processes["amos"] = FakeProc(FakeStdout(lines))
@@ -117,61 +115,61 @@ def drive(ags, lines, *, channel_id=CHANNEL, config=None):
 
 
 # --------------------------------------------------------------------------
-# The line itself
+# The dashboard line
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("tool_name,tool_input,expected", [
-    ("Bash", {"command": "npm test"}, "-# ⚙ Bash — npm test"),
-    ("Read", {"file_path": "/srv/app/main.py"}, "-# ⚙ Read — /srv/app/main.py"),
-    ("Grep", {"pattern": "TODO"}, "-# ⚙ Grep — TODO"),
-    ("WebFetch", {"url": "https://example.com"}, "-# ⚙ WebFetch — https://example.com"),
-    ("Task", {"description": "audit the config"}, "-# ⚙ Task — audit the config"),
+    ("Bash", {"command": "npm test"}, "⚙ Bash — npm test"),
+    ("Read", {"file_path": "/srv/app/main.py"}, "⚙ Read — /srv/app/main.py"),
+    ("Grep", {"pattern": "TODO"}, "⚙ Grep — TODO"),
+    ("WebFetch", {"url": "https://example.com"}, "⚙ WebFetch — https://example.com"),
+    ("Task", {"description": "audit the config"}, "⚙ Task — audit the config"),
 ])
 def test_summary_names_the_tool_and_what_it_is_working_on(ags, tool_name, tool_input, expected):
-    assert ags.summarize_tool_call(tool_name, tool_input) == expected
+    assert ags.describe_tool_call(tool_name, tool_input) == expected
 
 
 def test_edit_reports_its_path_not_its_patch_body(ags):
     """Key order is load-bearing: an Edit carries the whole replacement text,
     and the path is the part a human reads."""
-    line = ags.summarize_tool_call("Edit", {
+    line = ags.describe_tool_call("Edit", {
         "file_path": "/srv/app/main.py",
         "old_string": "a" * 500,
         "new_string": "b" * 500,
     })
-    assert line == "-# ⚙ Edit — /srv/app/main.py"
+    assert line == "⚙ Edit — /srv/app/main.py"
 
 
 def test_unknown_tool_degrades_to_the_bare_name(ags):
     """Tool inputs carry file contents, patch bodies and credentials, and
     this line goes to a Discord channel. An unrecognised tool gets its name
     and nothing else — never a dump of its arguments."""
-    line = ags.summarize_tool_call("mcp__vault__read", {
+    line = ags.describe_tool_call("mcp__vault__read", {
         "secret": "hunter2", "token": "ghp_realish", "body": "x" * 200,
     })
-    assert line == "-# ⚙ mcp__vault__read"
+    assert line == "⚙ mcp__vault__read"
     assert "hunter2" not in line and "ghp_realish" not in line
 
 
 def test_long_and_multiline_detail_is_flattened_and_truncated(ags):
-    line = ags.summarize_tool_call("Bash", {"command": "for i in 1 2 3; do\n  echo " + "x" * 200 + "\ndone"})
+    line = ags.describe_tool_call("Bash", {"command": "for i in 1 2 3; do\n  echo " + "x" * 200 + "\ndone"})
     assert "\n" not in line
-    assert line.startswith("-# ⚙ Bash — ")
+    assert line.startswith("⚙ Bash — ")
     assert line.endswith("…")
     assert len(line) < 130
 
 
-def test_backticks_cannot_break_out_of_the_subtext_line(ags):
-    line = ags.summarize_tool_call("Bash", {"command": "echo `whoami`"})
+def test_backticks_cannot_break_out_of_the_line(ags):
+    line = ags.describe_tool_call("Bash", {"command": "echo `whoami`"})
     assert "`" not in line
 
 
 def test_missing_and_malformed_input_do_not_raise(ags):
-    assert ags.summarize_tool_call("Bash", None) == "-# ⚙ Bash"
-    assert ags.summarize_tool_call("Bash", {}) == "-# ⚙ Bash"
-    assert ags.summarize_tool_call("Bash", "not-a-dict") == "-# ⚙ Bash"
-    assert ags.summarize_tool_call("Bash", {"command": "   "}) == "-# ⚙ Bash"
-    assert ags.summarize_tool_call(None, {}) == "-# ⚙ unknown"
+    assert ags.describe_tool_call("Bash", None) == "⚙ Bash"
+    assert ags.describe_tool_call("Bash", {}) == "⚙ Bash"
+    assert ags.describe_tool_call("Bash", "not-a-dict") == "⚙ Bash"
+    assert ags.describe_tool_call("Bash", {"command": "   "}) == "⚙ Bash"
+    assert ags.describe_tool_call(None, {}) == "⚙ unknown"
 
 
 # --------------------------------------------------------------------------
@@ -183,7 +181,8 @@ def test_tool_lines_are_on_by_default(ags):
     this repo set it, so the branch was unreachable on every install."""
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()])
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Running a command" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_tool_lines_can_still_be_turned_off(ags):
@@ -211,7 +210,8 @@ def test_channel_override_true_streams_for_an_agent_that_is_silent(ags):
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()],
                    config={"model": "sonnet", "tool_streaming": False})
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Running a command" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_unset_channel_override_inherits_the_agent_setting(ags):
@@ -231,23 +231,21 @@ def test_silent_mode_posts_nothing(ags):
 
 
 def test_tool_lines_are_not_dead_lettered(ags):
-    """A liveness signal is worthless once the turn has ended; replaying it
-    from the dead-letter queue later would be noise."""
+    """Cards post directly via the Components V2 endpoint, never dead-lettered."""
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()])
-    assert posted and all(p["dead_letter"] is False for p in posted)
+    assert len(posted) == 1
+    assert posted[0]["payload"]["flags"] == (1 << 15)
 
 
 def test_lines_land_before_the_final_reply(ags):
-    """The acceptance test's ordering: the channel sees activity while the
-    turn is running, not batched at the end."""
+    """The card is posted during the turn before the final reply."""
     posted = drive(ags, [
         assistant_event(("Bash", {"command": "npm test"})),
         result_event("all green"),
     ])
-    # read_agent_response returns the reply for the caller to post, so
-    # anything it posted itself necessarily preceded that.
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Running a command" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 # --------------------------------------------------------------------------
@@ -255,70 +253,30 @@ def test_lines_land_before_the_final_reply(ags):
 # --------------------------------------------------------------------------
 
 def test_a_burst_of_tool_calls_does_not_post_one_message_each(ags):
-    """A turn can make dozens of tool calls in seconds. Posting each one
-    would rate-limit the bot and bury the channel it is meant to reassure —
-    the throttle is what makes default-on safe."""
-    burst = assistant_event(*[("Bash", {"command": f"step {i}"}) for i in range(50)])
+    """A burst of tool calls creates ONE card message, not fifty."""
+    burst = assistant_event(*[("Bash", {"command": "true", "description": f"Running step {i}"}) for i in range(50)])
     posted = drive(ags, [burst, result_event()])
 
-    assert len(posted) == 1, [p["content"] for p in posted]
-    # The one that got through is the first, so the channel hears quickly.
-    assert posted[0]["content"] == "-# ⚙ Bash — step 0"
+    assert len(posted) == 1
+    assert "Running step 49" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_the_first_call_is_never_throttled(ags):
     """Liveness is the point: a turn whose first tool call is silent for
     five seconds is exactly the silence #91 is about."""
     ags.TOOL_EVENT_MIN_INTERVAL = 3600
-    posted = drive(ags, [assistant_event(("Bash", {"command": "first"})),
+    posted = drive(ags, [assistant_event(("Bash", {"command": "x", "description": "first"})),
                          result_event()])
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — first"]
+    assert len(posted) == 1
+    assert "first" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
-def test_first_line_is_not_throttled_on_a_freshly_booted_host(ags):
-    """The one this file got wrong first time round.
-
-    The throttle was written with a 0.0 "never posted" sentinel, so the
-    first call's check read `now - 0.0 >= interval`. That is true on any
-    host with more than `interval` seconds of uptime — 26694s on the box
-    this was written on — so a mutation deleting the first-call exemption
-    passed the whole suite. It would have shipped, and then suppressed the
-    opening tool line of the first turn in a container in its first
-    minutes, which is precisely the install the package targets.
-
-    So this asserts against clock values, not against wall time: `now` here
-    is what time.monotonic() actually returns seconds into a fresh boot.
-    """
-    ags.TOOL_EVENT_MIN_INTERVAL = 5
-
-    assert ags.should_post_tool_line(0, None, 0.4) is True
-    assert ags.should_post_tool_line(0, None, 2.0) is True
-
-    # And once a line has gone out, the interval applies normally — the
-    # exemption is about the sentinel, not about small clock values.
-    assert ags.should_post_tool_line(1, 0.4, 2.0) is False
-    assert ags.should_post_tool_line(1, 0.4, 6.0) is True
-
-
-def test_the_cap_beats_the_interval(ags):
-    """Both conditions have to hold, and the ceiling is the one that stops
-    an hour-long turn whose calls are minutes apart."""
-    ags.TOOL_EVENT_MIN_INTERVAL = 5
-    at_cap = ags.TOOL_EVENT_MAX_PER_TURN
-
-    assert ags.should_post_tool_line(at_cap - 1, 0.0, 10_000.0) is True
-    assert ags.should_post_tool_line(at_cap, 0.0, 10_000.0) is False
-    # Not even the sentinel gets past the ceiling.
-    assert ags.should_post_tool_line(at_cap, None, 10_000.0) is False
-
-
-def test_a_long_turn_is_capped_even_when_calls_are_spread_out(ags):
-    """With the interval satisfied every time, only the per-turn ceiling
-    stops an hour-long turn from posting hundreds of lines."""
+def test_a_long_turn_posts_one_card_when_calls_are_spread_out(ags):
+    """Even across 40 tool calls, only one card message is posted per turn."""
     ags.TOOL_EVENT_MIN_INTERVAL = 0
     events = [assistant_event(("Bash", {"command": f"step {i}"})) for i in range(40)]
     posted = drive(ags, events + [result_event()])
-    assert len(posted) == ags.TOOL_EVENT_MAX_PER_TURN
+    assert len(posted) == 1
 
 
 def test_the_throttle_resets_between_turns(ags):
@@ -326,10 +284,10 @@ def test_the_throttle_resets_between_turns(ags):
     is silent, which is the bug again with extra steps."""
     ags.TOOL_EVENT_MIN_INTERVAL = 3600
 
-    first = drive(ags, [assistant_event(("Bash", {"command": "turn one"})),
+    first = drive(ags, [assistant_event(("Bash", {"command": "x", "description": "turn one"})),
                         result_event()])
-    second = drive(ags, [assistant_event(("Bash", {"command": "turn two"})),
+    second = drive(ags, [assistant_event(("Bash", {"command": "x", "description": "turn two"})),
                          result_event()])
 
-    assert [p["content"] for p in first] == ["-# ⚙ Bash — turn one"]
-    assert [p["content"] for p in second] == ["-# ⚙ Bash — turn two"]
+    assert len(first) == 1 and "turn one" in json.dumps(first[0]["payload"])
+    assert len(second) == 1 and "turn two" in json.dumps(second[0]["payload"])

@@ -57,6 +57,7 @@ import session_policy as sp_lib  # noqa: E402
 import shards as shards_lib  # noqa: E402
 import spawn_env as spawn_env_lib  # noqa: E402
 import tengwar  # noqa: E402
+import turn_card  # noqa: E402
 import turn_loop  # noqa: E402
 import usage_gate  # noqa: E402
 import operator_pause  # noqa: E402
@@ -131,13 +132,12 @@ BEACON_MIN_INTERVAL_SEC = 1.0
 QUEUE_DEPTH_LIMIT = 50
 TYPING_INTERVAL = 8  # seconds
 
-# Mid-turn tool activity lines (#91). A turn can make dozens of tool calls
-# in a few seconds; posting one Discord message each would rate-limit the
-# bot and bury the channel. These lines exist to answer "is it still
-# working?", not to be a complete log, so the first call posts immediately
-# (liveness is the whole point) and the rest are throttled and capped.
-TOOL_EVENT_MIN_INTERVAL = 5    # seconds between lines within one turn
-TOOL_EVENT_MAX_PER_TURN = 12   # hard ceiling per turn
+# The turn's Discord checklist card (lib/turn_card.py) is edited at most this
+# often while the turn runs, and each of its requests has its own short limit.
+TOOL_EVENT_MIN_INTERVAL = 5    # seconds between card edits within one turn
+CARD_REQUEST_TIMEOUT_S = 10
+CARD_SHUTDOWN_WAIT_S = 3.0     # for card workers at a normal shutdown
+CARD_KEEP_CLOSED_S = 7 * 24 * 3600
 TOOL_EVENT_DETAIL_CHARS = 90   # truncation for the argument summary
 
 # Live turn events for the dashboard chat: every thinking / interstitial-
@@ -154,6 +154,19 @@ CREATE TABLE IF NOT EXISTS turn_events (
     kind TEXT NOT NULL,
     content TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)
+"""
+
+TURN_CARDS_DDL = """
+CREATE TABLE IF NOT EXISTS turn_cards (
+    turn_id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    message_id TEXT,
+    state_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
 )
 """
 
@@ -224,8 +237,6 @@ channels_config: Dict[str, Any] = {}
 # came from) and the last time a thread-creation failure was warned per channel.
 ux_threads = discord_ux.LruMap(256)
 _ux_parsed: Dict[str, Any] = {"src": None, "cfg": None}
-_ux_warned: Dict[str, float] = {}
-UX_WARN_EVERY_S = 3600
 agent_processes: Dict[str, asyncio.subprocess.Process] = {}
 agent_locks: Dict[str, asyncio.Lock] = {}
 agent_states: Dict[str, str] = {}
@@ -269,6 +280,12 @@ interrupted_agents: set = set()
 typing_tasks: Dict[str, asyncio.Task] = {}
 agent_todo_lists: Dict[str, List[Dict]] = {}
 active_todo_messages: Dict[str, Dict] = {}
+
+# Discord checklist cards of running turns, and every card whose worker may
+# still have something to send.
+active_turn_cards: Dict[str, turn_card.TurnCardController] = {}
+turn_cards_by_id: Dict[str, turn_card.TurnCardController] = {}
+live_turn_cards: set = set()
 
 # Outstanding multiple-choice questions (#101). Keyed by ask id; created by
 # POST /ask on behalf of the MCP `ask_user` tool, resolved by the relay when
@@ -448,6 +465,10 @@ async def init_db():
     await db.execute(TURN_EVENTS_DDL)
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_turn_events_msg ON turn_events(message_id, seq)"
+    )
+    await db.execute(TURN_CARDS_DDL)
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_turn_cards_status ON turn_cards(status)"
     )
 
     # Migrations for databases created before a column existed. CREATE TABLE
@@ -2416,16 +2437,6 @@ def ux_for_channel_id(channel_id) -> "discord_ux.ChannelUx":
     return ux_config().for_channel(name)
 
 
-def ux_thread_cfg(channel_id) -> Optional["discord_ux.ThreadCfg"]:
-    """Thread settings for a turn in `channel_id`, or None. A thread cannot be
-    created inside a thread or a DM, so only a channel listed in channels.json
-    under this very id qualifies."""
-    name = _listed_channel_name(channel_id)
-    if name is None:
-        return None
-    return ux_config().for_channel(name).threads
-
-
 def ux_tool_streaming(channel_id) -> Optional[bool]:
     """A channel's `ux.tool_streaming` override, or None to inherit the agent's
     setting. Never raises: a UX lookup must not cost the turn."""
@@ -2437,43 +2448,6 @@ def ux_tool_streaming(channel_id) -> Optional[bool]:
 
 def _ux_now() -> float:
     return time.time()
-
-
-async def ux_create_thread(agent: str, channel_id: str, message_id: Optional[str],
-                           name: str) -> Optional[str]:
-    """Create a public thread on a message. Returns its id, or None (never
-    raises): the caller then keeps posting in the channel."""
-    if not message_id:
-        return None
-    token = AGENT_TOKENS.get(agent) or next(iter(AGENT_TOKENS.values()), None)
-    if not token:
-        return None
-    url = f"https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}/threads"
-    headers = {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
-    try:
-        async with http_session.post(url, headers=headers, json={
-                "name": name, "auto_archive_duration": 60}) as resp:
-            if resp.status in (200, 201):
-                data = await resp.json()
-                thread_id = str(data.get("id") or "")
-                if thread_id:
-                    ux_threads[thread_id] = str(channel_id)
-                    return thread_id
-                return None
-            if resp.status in (400, 403):
-                now = _ux_now()
-                last = _ux_warned.get(str(channel_id))
-                if last is None or now - last >= UX_WARN_EVERY_S:
-                    _ux_warned[str(channel_id)] = now
-                    log.warning(
-                        f"cannot create thread in channel {channel_id} (HTTP {resp.status}); "
-                        f"needs Create Public Threads and Send Messages in Threads. "
-                        f"Tool lines stay in the channel")
-            else:
-                log.info(f"thread creation in {channel_id} failed: HTTP {resp.status}")
-    except Exception as e:
-        log.info(f"thread creation in {channel_id} failed: {type(e).__name__}: {e}")
-    return None
 
 
 async def add_reaction(agent: str, channel_id: str, message_id: str, emoji_path: str) -> bool:
@@ -2698,29 +2672,222 @@ async def post_discord_payload(agent: str, channel_id: str,
         return None
 
 
-def should_post_tool_line(lines_posted: int, last_at: Optional[float],
-                          now: float) -> bool:
-    """Whether this turn may post another tool activity line right now (#91).
+def _parse_retry_after(resp, body_text: str) -> Optional[float]:
+    """Extract Discord retry_after (seconds) from a 429 response body or header."""
+    try:
+        parsed = json.loads(body_text or "{}")
+        if isinstance(parsed, dict) and parsed.get("retry_after") is not None:
+            return float(parsed["retry_after"])
+    except (ValueError, TypeError):
+        pass
+    hdr = getattr(resp, "headers", None) or {}
+    val = hdr.get("Retry-After") or hdr.get("retry-after")
+    if val is not None:
+        try:
+            return float(val)
+        except (ValueError, TypeError):
+            pass
+    return None
 
-    `last_at is None` means "nothing posted yet this turn", and that case is
-    never delayed: a turn that says nothing for the first interval is exactly
-    the silence the issue is about.
 
-    It is an explicit None and not a 0.0 sentinel, which is a distinction
-    with a real failure behind it. `now - 0.0 >= interval` is true only
-    because time.monotonic() is boot-relative and therefore large on a
-    long-running host — 26694.2 on the box this was written on, against a 5
-    second interval. In a container in its first minutes, the value the
-    package actually ships into, it is small, and the sentinel form
-    swallows the first line of the first turn. A mutation removing the
-    first-call exemption survived the test suite for precisely this reason
-    before the check was pulled out here where its inputs can be named.
-    """
-    if lines_posted >= TOOL_EVENT_MAX_PER_TURN:
-        return False
-    if last_at is None:
-        return True
-    return now - last_at >= TOOL_EVENT_MIN_INTERVAL
+async def post_discord_card(agent: str, channel_id: str,
+                            payload: Dict[str, Any]) -> Tuple[Optional[str], int, Optional[float]]:
+    """POST a Components V2 turn card message. Never raises, never logs body text."""
+    if not channel_id or channel_id == "0":
+        return None, 0, None
+    # Same rule as post_discord_payload: a body with nothing to show is not posted.
+    if not (post_guard.has_visible(payload.get("content")) or payload.get("components")):
+        return None, 0, None
+    token = AGENT_TOKENS.get(agent)
+    if not token:
+        log.warning(f"No Discord token for {agent}; cannot post turn card")
+        return None, 0, None
+    url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
+    headers = {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
+    try:
+        async with http_session.post(
+                url, headers=headers, json=payload,
+                timeout=aiohttp.ClientTimeout(total=CARD_REQUEST_TIMEOUT_S)) as resp:
+            body_text = await resp.text()
+            if resp.status in (200, 201):
+                try:
+                    data = json.loads(body_text or "{}")
+                except ValueError:
+                    data = {}
+                return data.get("id"), resp.status, None
+            if resp.status == 429:
+                return None, 429, _parse_retry_after(resp, body_text)
+            log.warning(f"Discord turn card POST failed status={resp.status} channel={channel_id}")
+            return None, resp.status, None
+    except Exception as e:
+        log.warning(f"Discord turn card POST error channel={channel_id}: {type(e).__name__}")
+        return None, 0, None
+
+
+async def edit_discord_card(agent: str, channel_id: str, message_id: str,
+                            payload: Dict[str, Any]) -> Tuple[int, Optional[float]]:
+    """PATCH an existing Components V2 turn card message. Never raises, never logs body text."""
+    if not channel_id or channel_id == "0" or not message_id:
+        return 0, None
+    token = AGENT_TOKENS.get(agent)
+    if not token:
+        log.warning(f"No Discord token for {agent}; cannot edit turn card")
+        return 0, None
+    url = f"https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}"
+    headers = {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
+    try:
+        async with http_session.patch(
+                url, headers=headers, json=payload,
+                timeout=aiohttp.ClientTimeout(total=CARD_REQUEST_TIMEOUT_S)) as resp:
+            body_text = await resp.text()
+            if 200 <= resp.status < 300:
+                return resp.status, None
+            if resp.status == 429:
+                return 429, _parse_retry_after(resp, body_text)
+            log.warning(
+                f"Discord turn card PATCH failed status={resp.status} "
+                f"channel={channel_id} msg={message_id}"
+            )
+            return resp.status, None
+    except Exception as e:
+        log.warning(
+            f"Discord turn card PATCH error channel={channel_id} "
+            f"msg={message_id}: {type(e).__name__}"
+        )
+        return 0, None
+
+
+async def persist_turn_card(card_state: "turn_card.TurnCardState",
+                            db_status: str = "open") -> None:
+    """Upsert a turn card row in SQLite for restart recovery."""
+    if db is None:
+        return
+    now_ts = time.time()
+    state_json = json.dumps(redact.redact_value(card_state.to_dict()), ensure_ascii=False)
+    await msgqueue.write_commit(
+        db,
+        """
+        INSERT INTO turn_cards
+            (turn_id, agent, channel_id, message_id, state_json, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(turn_id) DO UPDATE SET
+            channel_id = excluded.channel_id,
+            message_id = excluded.message_id,
+            state_json = excluded.state_json,
+            status = excluded.status,
+            updated_at = excluded.updated_at
+        """,
+        (
+            card_state.turn_id,
+            card_state.agent,
+            card_state.channel_id,
+            card_state.message_id,
+            state_json,
+            db_status,
+            card_state.started_at or now_ts,
+            now_ts,
+        ),
+    )
+
+
+def _turn_card_io(shard: str) -> Dict[str, Any]:
+    """How a shard's card reaches Discord and the database."""
+    return {
+        "post_fn": lambda cid, payload: post_discord_card(shard, cid, payload),
+        "edit_fn": lambda cid, mid, payload: edit_discord_card(shard, cid, mid, payload),
+        "persist_fn": persist_turn_card,
+        "log": log,
+        "min_interval": float(TOOL_EVENT_MIN_INTERVAL),
+    }
+
+
+def _track_turn_card(card: "turn_card.TurnCardController") -> None:
+    """Keep a card (and so its worker task) until it has nothing left to send."""
+    live_turn_cards.difference_update(
+        [c for c in live_turn_cards
+         if c.finalized and (c.worker is None or c.worker.done())])
+    live_turn_cards.add(card)
+
+
+def make_turn_card(shard: str, channel_id: str,
+                   turn_id: str) -> "turn_card.TurnCardController":
+    """Create and register the card of one running turn. Posts nothing."""
+    existing = turn_cards_by_id.get(turn_id)
+    if existing is not None:
+        return existing
+    card = turn_card.TurnCardController(
+        turn_id, shard, str(channel_id), **_turn_card_io(shard))
+    active_turn_cards[shard] = card
+    turn_cards_by_id[turn_id] = card
+    _track_turn_card(card)
+    return card
+
+
+def clear_turn_card(shard: str, turn_id: str) -> None:
+    """Unregister a finalized turn card. Its worker carries on."""
+    cur = active_turn_cards.get(shard)
+    if cur is not None and cur.turn_id == turn_id:
+        active_turn_cards.pop(shard, None)
+    turn_cards_by_id.pop(turn_id, None)
+
+
+async def shutdown_turn_cards() -> None:
+    """Close the cards of turns still running, then give the workers a moment.
+    What does not get out stays `open` and is sent after the restart."""
+    for card in list(active_turn_cards.values()):
+        await card.finalize(turn_card.STOP_RESTART, wait=0)
+    workers = [c.worker for c in live_turn_cards
+               if c.worker is not None and not c.worker.done()]
+    if workers:
+        await asyncio.wait(workers, timeout=CARD_SHUTDOWN_WAIT_S)
+
+
+async def recover_open_turn_cards() -> int:
+    """At startup: send the final state of every card still `open`. A stored
+    final state is kept; a turn that was still running was stopped by the
+    restart. The edits run in the background; no card is ever posted."""
+    if db is None:
+        return 0
+    now_ts = time.time()
+    try:
+        await msgqueue.write_commit(
+            db, "DELETE FROM turn_cards WHERE status = 'closed' AND updated_at < ?",
+            (now_ts - CARD_KEEP_CLOSED_S,))
+        async with db.execute(
+            "SELECT turn_id, agent, channel_id, message_id, state_json "
+            "FROM turn_cards WHERE status = 'open'"
+        ) as cur:
+            rows = await cur.fetchall()
+    except Exception as e:
+        log.warning(f"turn card recovery query failed: {type(e).__name__}")
+        return 0
+
+    recovered = 0
+    for row in rows:
+        tid = row["turn_id"]
+        try:
+            if not row["message_id"]:
+                await msgqueue.write_commit(
+                    db, "UPDATE turn_cards SET status = 'closed', updated_at = ? WHERE turn_id = ?",
+                    (now_ts, tid))
+                continue
+            st = turn_card.TurnCardState.from_dict(json.loads(row["state_json"] or "{}"))
+            st.turn_id, st.agent = tid, row["agent"]
+            st.channel_id, st.message_id = row["channel_id"], row["message_id"]
+            if st.status not in turn_card.FINAL_STATUSES:
+                st.status = "stopped"
+                st.stop_reason = "" if st.stopped_by else turn_card.STOP_RESTART
+                st.question = ""
+                st.ended_at = now_ts
+            await persist_turn_card(st, "open")
+            _track_turn_card(turn_card.TurnCardController.restore(
+                st, **_turn_card_io(row["agent"])))
+            recovered += 1
+        except Exception as e:
+            log.warning(f"turn card recovery failed turn={tid}: {type(e).__name__}")
+    if recovered:
+        log.info(f"Recovering {recovered} open turn card(s)")
+    return recovered
 
 
 def describe_tool_call(tool_name: str, tool_input: Optional[Dict]) -> str:
@@ -2761,16 +2928,6 @@ def describe_tool_call(tool_name: str, tool_input: Optional[Dict]) -> str:
         return f"⚙ {name} — {detail}"
 
     return f"⚙ {name}"
-
-
-def summarize_tool_call(tool_name: str, tool_input: Optional[Dict]) -> str:
-    """describe_tool_call() as a Discord subtext line (#91).
-
-    The `-# ` prefix is Discord markup and belongs to that surface only —
-    the dashboard's turn-events pill renders describe_tool_call() directly
-    and would otherwise show a literal "-#".
-    """
-    return f"-# {describe_tool_call(tool_name, tool_input)}"
 
 
 async def write_turn_event(message_ids: List[str], seq: int, kind: str, content: str) -> None:
@@ -5395,6 +5552,9 @@ async def handle_ask_create(request):
     # nothing. Park the beacon somewhere wedge-check.py does not treat as an
     # active turn, or every ask pages as a hang.
     write_agent_beacon(agent, ask_handler.AWAITING_USER_STATE, force=True)
+    card = active_turn_cards.get(agent)
+    if card is not None and not card.finalized:
+        await card.set_waiting(ask.question)
     log.info(f"{agent} asked a question in {channel_id} (ask {ask.ask_id}, msg {message_id})")
 
     return web.json_response(ask.status(), status=201)
@@ -5464,6 +5624,9 @@ async def handle_ask_answer(request):
     if outcome == "answered" and ask is not None:
         # The turn is moving again; restore the beacon the ask parked.
         write_agent_beacon(ask.agent, "PROCESSING", force=True)
+        card = active_turn_cards.get(ask.agent)
+        if card is not None and not card.finalized:
+            await card.resume_working()
         log.info(
             f"{ask.agent} question {ask.ask_id} answered "
             f"'{ask.answer_label}' by {ask.answered_by}"
@@ -5474,6 +5637,95 @@ async def handle_ask_answer(request):
         "note": ask_handler.resolution_note(outcome, ask),
         "answer": ask.answer_label if ask is not None else None,
     })
+
+
+async def handle_agent_turn(request):
+    """GET /agents/{name}/turn - Current running turn id for a shard."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    name = request.match_info.get("name", "")
+    shard = shards_lib.first_shard(effective_specs(), name) or name
+    batch = STATE.active_turns.get(shard)
+    if batch is None:
+        return web.json_response({"running": False, "turn_id": None})
+    return web.json_response({"running": True, "turn_id": batch.turn_id})
+
+
+async def handle_checklist_update(request):
+    """POST /checklist - Update the running turn's Discord checklist card."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "Invalid JSON object"}, status=400)
+
+    raw_agent = data.get("agent") or ""
+    shard = shards_lib.first_shard(effective_specs(), raw_agent) or raw_agent
+    if not shard:
+        return web.json_response({"error": "Missing agent"}, status=400)
+
+    batch = STATE.active_turns.get(shard)
+    req_turn_id = str(data.get("turn_id") or "")
+    if batch is None:
+        return web.json_response({"error": "No turn is currently running"}, status=409)
+    if req_turn_id and batch.turn_id != req_turn_id:
+        return web.json_response({"error": "Turn is not running"}, status=409)
+
+    err = turn_card.validate_checklist_update(data)
+    if err:
+        return web.json_response({"error": err}, status=400)
+
+    card = active_turn_cards.get(shard)
+    if card is None or card.turn_id != batch.turn_id or card.finalized:
+        return web.json_response({"status": "ignored", "turn_id": batch.turn_id})
+
+    apply_err = await card.apply_checklist(data)
+    if apply_err:
+        return web.json_response({"error": apply_err}, status=400)
+    return web.json_response({
+        "status": "ok",
+        "turn_id": batch.turn_id,
+        "title": card.state.title,
+        "items": len(card.state.items),
+    })
+
+
+async def handle_turn_card_stop(request):
+    """POST /turn-card/stop - Stop the turn that owns a card's Stop button."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    turn_id = str((data or {}).get("turn_id") or "").strip()
+    if not turn_id:
+        return web.json_response({"outcome": "ended", "stopped": False})
+
+    user_name = str((data or {}).get("user_name") or "").strip()
+    card = turn_cards_by_id.get(turn_id)
+    if card is None or card.finalized:
+        return web.json_response({"outcome": "ended", "stopped": False})
+
+    # Refuse to stop a newer turn if this card belongs to an older one.
+    active = STATE.active_turns.get(card.agent)
+    if active is None or active.turn_id != turn_id:
+        return web.json_response({"outcome": "not_current", "stopped": False})
+
+    card.mark_stopped(user_name)
+    interrupted = False
+    try:
+        interrupted = await interrupt_agent(card.agent)
+    finally:
+        if not interrupted:
+            card.unmark_stopped()   # or a turn that ends well would read as stopped
+    if interrupted:
+        return web.json_response({"outcome": "stopped", "stopped": True})
+    return web.json_response({"outcome": "ended", "stopped": False})
 
 
 async def graceful_shutdown(sig):
@@ -5495,6 +5747,7 @@ async def graceful_shutdown(sig):
     # No summarizer and no handoff turn here: the stop timeout cannot hold a
     # model turn. Sessions persist and the next boot resumes them.
     await turn_loop.cancel_background(STATE)
+    await shutdown_turn_cards()
     for t in list(getattr(getattr(STATE, "operator_pause", None), "timers", {}).values()):
         t.cancel()
     # Kill subprocesses
@@ -5611,6 +5864,7 @@ async def startup(app):
 
     # Crash recovery
     stuck = await crash_recovery()
+    await recover_open_turn_cards()
     try:
         import workspace_dirty
         msg = workspace_dirty.describe(workspace_dirty.dirty_files(WORKSPACE_ROOT), bool(stuck))
@@ -5649,6 +5903,7 @@ async def shutdown(app):
     # Background drain/steal/steer tasks first: none may touch the db or a
     # process after they are closed.
     await turn_loop.cancel_background(STATE)
+    await shutdown_turn_cards()
 
     # Kill all subprocesses
     for agent in list(agent_processes.keys()):
@@ -5697,8 +5952,11 @@ def create_app(with_lifecycle: bool = True) -> web.Application:
     app.router.add_post("/agents/{name}/kill", handle_agent_kill)
     app.router.add_post("/agents/{name}/flush", handle_agent_flush)
     app.router.add_get("/agents/{name}/queue", handle_agent_queue)
+    app.router.add_get("/agents/{name}/turn", handle_agent_turn)
     app.router.add_get("/agents/{name}/audience", handle_agent_audience)
     app.router.add_delete("/agents/{name}/queue/{queue_id}", handle_agent_queue_delete)
+    app.router.add_post("/checklist", handle_checklist_update)
+    app.router.add_post("/turn-card/stop", handle_turn_card_stop)
     app.router.add_post("/cost", handle_cost)
     app.router.add_get("/cost", handle_cost_get_all)
     # Registered before the /cost/{agent} pattern below so "conversations"

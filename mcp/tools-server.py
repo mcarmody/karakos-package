@@ -531,6 +531,62 @@ CORE_TOOLS = [
         }
     },
     {
+        "name": "checklist",
+        "description": (
+            "Show and update the checklist card in Discord for a job with two or more steps. "
+            "Set title (3 to 60 characters) and steps (2 to 12 lines), then update with "
+            "start, done, failed (numbers from 1), or add."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 60,
+                    "path_mode": "none",
+                    "description": "Short job title (3 to 60 characters)"
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 2,
+                    "maxItems": 12,
+                    "description": "2 to 12 checklist lines"
+                },
+                "start": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Step number now in progress (from 1)"
+                },
+                "done": {
+                    "anyOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+                    ],
+                    "description": "Step number (or numbers) just finished"
+                },
+                "failed": {
+                    "anyOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+                    ],
+                    "description": "Step number (or numbers) that failed"
+                },
+                "note": {
+                    "type": "string",
+                    "path_mode": "none",
+                    "description": "Optional short note for the step"
+                },
+                "add": {
+                    "type": "string",
+                    "path_mode": "none",
+                    "description": "Append a new step line"
+                }
+            }
+        }
+    },
+    {
         "name": "buzz",
         "description": (
             "Leave a message for another shard (an agent id or a shard id) and "
@@ -787,6 +843,35 @@ def agent_server_request(method: str, path: str, payload: dict = None,
         return 0, {"error": str(e)}
 
 
+def checklist(args: dict) -> dict:
+    """Create or update the running turn's Discord checklist card."""
+    agent = args.get("agent") or KARAKOS_SHARD or KARAKOS_AGENT
+    if not agent:
+        return {"status": "error", "error": "No agent identity (KARAKOS_AGENT unset)"}
+
+    # The turn comes from the server, never from the call.
+    t_status, t_body = agent_server_request(
+        "GET", f"/agents/{urllib.parse.quote(agent, safe='')}/turn")
+    if t_status != 200 or not t_body.get("turn_id"):
+        return {
+            "status": "error",
+            "error": t_body.get("error") or "No running turn for this checklist update",
+        }
+
+    payload = {"agent": agent, "turn_id": str(t_body["turn_id"])}
+    for key in ("title", "steps", "start", "done", "failed", "add", "note"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+
+    status, body = agent_server_request("POST", "/checklist", payload)
+    if status == 200:
+        return body
+    return {
+        "status": "error",
+        "error": body.get("error") or f"agent server returned {status}",
+    }
+
+
 def ask_user(args: dict, sleep=time.sleep, monotonic=time.monotonic) -> dict:
     """Put a question to the user and block until they answer it.
 
@@ -1036,6 +1121,9 @@ def handle_core_tool(tool_name: str, args: dict) -> dict:
 
     if tool_name == "ask":
         return ask(args)
+
+    if tool_name == "checklist":
+        return checklist(args)
 
     if tool_name == "buzz":
         return buzz(args)
