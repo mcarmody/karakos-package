@@ -427,7 +427,7 @@ def _window_range(items: List[ChecklistItem]) -> Tuple[int, int]:
 
 
 def _format_item_line(item: ChecklistItem, text_limit: Optional[int],
-                      detail_limit: Optional[int]) -> str:
+                      detail_limit: Optional[int], ended: bool = False) -> str:
     label = safe_text(item.text, text_limit)
     if item.status == "done":
         dur = ""
@@ -436,7 +436,7 @@ def _format_item_line(item: ChecklistItem, text_limit: Optional[int],
         if dur:
             return f"☑ {label} · *{dur}*"
         return f"☑ {label}"
-    if item.status == "active":
+    if item.status == "active" and not ended:   # nothing is in progress on an ended card
         line = f"▸ **{label}**"
         if item.detail:
             det = safe_text(item.detail, detail_limit)
@@ -453,7 +453,7 @@ def _format_item_line(item: ChecklistItem, text_limit: Optional[int],
 
 
 def _build_list_text(items: List[ChecklistItem], text_limit: Optional[int],
-                     detail_limit: Optional[int]) -> str:
+                     detail_limit: Optional[int], ended: bool = False) -> str:
     start, end = _window_range(items)
     lines: List[str] = []
     if start > 0:
@@ -463,7 +463,7 @@ def _build_list_text(items: List[ChecklistItem], text_limit: Optional[int],
         else:
             lines.append(f"-# {start} earlier before these")
     for item in items[start:end]:
-        lines.append(_format_item_line(item, text_limit, detail_limit))
+        lines.append(_format_item_line(item, text_limit, detail_limit, ended))
     remaining = len(items) - end
     if remaining > 0:
         lines.append(f"-# {remaining} more after these")
@@ -561,7 +561,8 @@ def _build_container(state: TurnCardState, now: float,
         children.append({"type": COMP_SEPARATOR, "divider": True, "spacing": 1})
         children.append({
             "type": COMP_TEXT_DISPLAY,
-            "content": _build_list_text(items, text_limit, detail_limit),
+            "content": _build_list_text(items, text_limit, detail_limit,
+                                        ended=eff not in ("working", "waiting")),
         })
     elif eff == "working" and state.last_step:
         step_body = safe_text(state.last_step, body_limit)

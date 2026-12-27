@@ -302,6 +302,25 @@ def test_render_stopped():
     }
 
 
+@pytest.mark.parametrize("status,in_progress", [
+    ("working", True), ("waiting", True),
+    ("stopped", False), ("asked", False), ("partial", False)])
+def test_no_step_reads_as_in_progress_on_an_ended_card(status, in_progress):
+    st = turn_card.TurnCardState(
+        turn_id="t-ended", status=status, title="Plan the week's dinners",
+        started_at=1000.0, question="Friday or Sunday?",
+        items=[
+            turn_card.ChecklistItem("Read the recipes folder", "done"),
+            turn_card.ChecklistItem("Pick dinners without nuts", "active",
+                                    detail="Reading lemon-chicken.md"),
+        ],
+    )
+    text = json.dumps(turn_card.render(st, now=1100.0), ensure_ascii=False)
+    assert ("▸" in text) is in_progress
+    assert ("Reading lemon-chicken.md" in text) is in_progress
+    assert ("☐ Pick dinners without nuts" in text) is not in_progress
+
+
 def test_render_18_items_window():
     items = [turn_card.ChecklistItem(f"Step {i + 1}", "done") for i in range(9)]
     items.append(turn_card.ChecklistItem("Step 10", "active", detail="Opening file.txt"))
