@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, unauthorizedResponse } from "@/lib/api";
-import { AGENT_SERVER_DB } from "@/lib/db";
+import { AGENT_SERVER_DB, costTimeColumn } from "@/lib/db";
 import { existsSync } from "fs";
 
 // Root cause: the agent server has no GET /cost endpoint.
@@ -28,6 +28,7 @@ export async function GET(request: NextRequest) {
   try {
     db = new Database(AGENT_SERVER_DB, { readonly: true, timeout: 5000 });
 
+    const at = costTimeColumn(db);
     const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
     const monthStart = today.slice(0, 7); // YYYY-MM
 
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
       .prepare(
         `SELECT agent, SUM(cost_delta) as total
          FROM cost_events
-         WHERE created_at >= ?
+         WHERE ${at} >= ?
          GROUP BY agent
          ORDER BY total DESC`
       )
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
       .prepare(
         `SELECT agent, SUM(cost_delta) as total
          FROM cost_events
-         WHERE created_at >= ?
+         WHERE ${at} >= ?
          GROUP BY agent
          ORDER BY total DESC`
       )

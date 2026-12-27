@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, unauthorizedResponse, AGENT_NAME_RE } from "@/lib/api";
-import { AGENT_SERVER_DB } from "@/lib/db";
+import { AGENT_SERVER_DB, costTimeColumn } from "@/lib/db";
 import { existsSync } from "fs";
 
 // Read-only rollup of cost_events grouped by (agent, session_id) — one
@@ -54,7 +54,8 @@ export async function GET(request: NextRequest) {
   try {
     db = new Database(AGENT_SERVER_DB, { readonly: true, timeout: 5000 });
 
-    // created_at is written via SQLite's datetime('now') (UTC, "YYYY-MM-DD
+    const at = costTimeColumn(db);
+    // The time is written via SQLite's datetime('now') (UTC, "YYYY-MM-DD
     // HH:MM:SS") — build the cutoff in the same format so the lexicographic
     // comparison lines up regardless of the server's local timezone.
     const cutoff = new Date(Date.now() - days * 86400000)
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
       .slice(0, 19)
       .replace("T", " ");
 
-    let where = "session_id IS NOT NULL AND created_at >= ?";
+    let where = `session_id IS NOT NULL AND ${at} >= ?`;
     const params: Array<string | number> = [cutoff];
     if (agent) {
       where += " AND agent = ?";
@@ -77,8 +78,8 @@ export async function GET(request: NextRequest) {
                 COALESCE(SUM(input_tokens), 0) as input_tokens,
                 COALESCE(SUM(output_tokens), 0) as output_tokens,
                 COALESCE(SUM(cost_delta), 0) as cost,
-                MIN(created_at) as started_at,
-                MAX(created_at) as last_at
+                MIN(${at}) as started_at,
+                MAX(${at}) as last_at
          FROM cost_events
          WHERE ${where}
          GROUP BY agent, session_id

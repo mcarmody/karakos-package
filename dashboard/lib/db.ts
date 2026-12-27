@@ -15,6 +15,12 @@ export const AGENT_SERVER_DB =
 // push_subscriptions (lib/push-subscriptions.ts).
 export const DASHBOARD_DB = join(WORKSPACE_ROOT, "data/dashboard.db");
 
+/** The time column of cost_events: bin/agent-server.py creates `timestamp`; an older database has `created_at`. */
+export function costTimeColumn(db: { pragma(source: string): unknown }): "timestamp" | "created_at" {
+  const columns = db.pragma("table_info(cost_events)") as Array<{ name: string }>;
+  return columns.some((c) => c.name === "timestamp") ? "timestamp" : "created_at";
+}
+
 /**
  * Open a sqlite database for reading.
  * Lazy-loads the sqlite/sqlite3 modules to keep cold-start overhead low.

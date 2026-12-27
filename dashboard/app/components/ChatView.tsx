@@ -520,7 +520,7 @@ export default function ChatView() {
         ? `${name} is paused`
         : working
           ? `${name} is working`
-          : overview
+          : agentName
             ? `${name} is here`
             : "";
   const activity = pending.map((i) => live[i.queueId!]?.activity).find(Boolean);
@@ -605,7 +605,7 @@ export default function ChatView() {
                 <b>{c.direct ? c.name : `#${c.name}`}</b>
                 <small>
                   {c.description ||
-                    (c.direct ? "Only here, not in Discord" : `You and ${label(c.default_agent)}`)}
+                    (c.direct ? "Only here, not in Discord" : (c.default_agent ? `You and ${label(c.default_agent)}` : "Only to read"))}
                 </small>
               </button>
             ))}
@@ -687,6 +687,11 @@ export default function ChatView() {
             {channel?.direct ? `Say something to ${name}.` : `This is the start of ${title}.`}
           </p>
         )}
+        {!overview && unreachable && (
+          <p className="chat-empty" role="status">
+            The agent server does not answer. This page tries again by itself.
+          </p>
+        )}
         <ChatRows items={items} ctx={context} />
         {pending.some((i) => i.processed === 1) && liveCard?.status !== "working" && (
           <p className="chat-typing">
@@ -751,6 +756,9 @@ export default function ChatView() {
         </div>
       )}
 
+      {channel && !agentName ? (
+        <p className="chat-empty">No agent answers in {title}, so you can only read it here.</p>
+      ) : (
       <ChatComposer
         label={channel?.direct ? `Message ${name}` : `Message ${title}`.trim()}
         draft={draft}
@@ -764,6 +772,7 @@ export default function ChatView() {
         sending={sending}
         inputRef={inputRef}
       />
+      )}
     </div>
   );
 }

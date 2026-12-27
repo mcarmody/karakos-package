@@ -568,6 +568,18 @@ def test_without_the_permission_the_bot_posts_and_the_line_goes_away_later(tmp_p
     run(tmp_path, monkeypatch, scenario)
 
 
+def test_a_channel_belongs_to_the_agent_whose_shard_lists_it(tmp_path, monkeypatch):
+    """setup.sh writes channels.json without default_agent; agents.yaml says who answers."""
+    async def scenario(rig):
+        rig.ags.channels_config = {"channels": {
+            "signals": {"id": "777"}, "general": {"id": GENERAL}, "old": {"id": "778", "default_agent": "main"}}}
+        rig.ags.shard_specs[:] = [rig.ags.shards_lib.ShardSpec("main", "main", ("general",), True)]
+        _, body = await rig.call("GET", "/chat/channels")
+        assert {c["name"]: c["default_agent"] for c in body["channels"]} == {
+            "general": "main", "signals": "", "old": "main"}
+    run(tmp_path, monkeypatch, scenario)
+
+
 def test_only_a_webhook_of_our_application_is_taken_over(tmp_path, monkeypatch):
     async def scenario(rig):
         rig.discord.hooks[GENERAL] = [{"id": "123", "token": "other", "application_id": "999",
