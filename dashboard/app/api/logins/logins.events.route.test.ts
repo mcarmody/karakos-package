@@ -73,9 +73,12 @@ describe("events of one login", () => {
   it("returns events newest first and caps them at 50", async () => {
     const login = await make("alex");
     const d = db();
+    // One transaction: 60 commits, each written to the disk, can pass the time limit on a busy machine.
+    d.exec("BEGIN");
     for (let i = 0; i < 60; i++) {
       store.addEvent(d, { login_id: login.id, kind: "try", principal_or_agent: "agent", state: `s${i}` });
     }
+    d.exec("COMMIT");
     d.close();
     const res = await eventsRoute.GET(req(`/api/logins/${login.id}/events`, "alex"), ctx(login.id));
     expect(res.status).toBe(200);

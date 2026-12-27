@@ -145,7 +145,14 @@ check_prerequisites() {
     fi
 
     if [ "$NATIVE" = 1 ] && [ "$(uname -s)" = "Darwin" ]; then
-        local py="${KARAKOS_PYTHON:-python3}" pyver
+        local py="${KARAKOS_PYTHON:-python3}" pyver cand
+        if [ -z "${KARAKOS_PYTHON:-}" ]; then
+            for cand in python3 python3.12 python3.11; do
+                case "$("$cand" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" in
+                    3.11|3.12) py="$cand"; break ;;
+                esac
+            done
+        fi
         if ! command -v "$py" &> /dev/null; then
             error "python3 not found (Python 3.11 or 3.12 is required for native mode on macOS)."
             exit 1
@@ -153,7 +160,7 @@ check_prerequisites() {
         pyver=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "")
         case "$pyver" in
             3.11|3.12) ;;
-            *) error "Python ${pyver:-unknown} is not supported; native mode needs Python 3.11 or 3.12. Install 3.12 and set KARAKOS_PYTHON=/path/to/python3.12."
+            *) error "Python ${pyver:-unknown} is not supported; native mode needs Python 3.11 or 3.12. Install Python 3.12 (brew install python@3.12, or the installer from python.org), then run this again. If it is not on PATH, set KARAKOS_PYTHON=/path/to/python3.12."
                exit 1 ;;
         esac
         if ! command -v git &> /dev/null; then

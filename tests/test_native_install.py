@@ -93,6 +93,45 @@ def test_supported_python_passes_the_version_check(tmp_path, version):
     assert not (ws / ".venv").exists()
 
 
+def _run_with_path(ws, stub):
+    return subprocess.run(["/bin/bash", str(ws / "bin" / "native-install.sh"), "--skip-dashboard"],
+                          capture_output=True, text=True,
+                          env={"PATH": f"{stub}:/usr/bin:/bin", "KARAKOS_HOME": str(ws), "HOME": str(ws)})
+
+
+def _stub(directory, name, text):
+    directory.mkdir(exist_ok=True)
+    (directory / name).write_text(text)
+    (directory / name).chmod(0o755)
+
+
+def test_a_fitting_python_beside_an_unsupported_python3_is_used(tmp_path):
+    ws, stub = _ws(tmp_path), tmp_path / "stub"
+    for name in ("python3", "python3.12", "python3.11"):
+        _stub(stub, name, "#!/bin/sh\necho 3.13\n")
+    r = _run_with_path(ws, stub)
+    assert "Python 3.13 is not supported" in r.stderr and "brew install python@3.12" in r.stderr
+
+    _stub(stub, "python3.11", "#!/bin/sh\necho 3.11\n")
+    r = _run_with_path(ws, stub)
+    assert "is not supported" not in r.stderr
+    assert r.returncode != 0 and not (ws / ".venv").exists()
+
+
+def test_macos_account_without_a_screen_session_stops_before_the_install(tmp_path):
+    ws, stub = _ws(tmp_path), tmp_path / "stub"
+    (ws / "config").mkdir(exist_ok=True)
+    (ws / "config" / ".env").write_text("X=1\n")
+    _stub(stub, "python3", "#!/bin/sh\necho 3.12\n")
+    _stub(stub, "claude", "#!/bin/sh\nexit 0\n")
+    _stub(stub, "uname", "#!/bin/sh\necho Darwin\n")
+    _stub(stub, "launchctl", "#!/bin/sh\nexit 125\n")
+    r = _run_with_path(ws, stub)
+    assert r.returncode == 1
+    assert "not signed in at this Mac's screen" in r.stderr
+    assert not (ws / ".venv").exists()
+
+
 def test_upgrade_refuses_outside_a_git_checkout(tmp_path):
     ws = _ws(tmp_path)
     r = subprocess.run(["bash", str(ws / "bin" / "native-upgrade.sh")], capture_output=True, text=True,

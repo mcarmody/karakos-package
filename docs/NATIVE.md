@@ -17,7 +17,7 @@ entrypoint also runs, through the same script: schema stamp, data and inbox dire
 writes the units, enables linger and starts `karakos.target`. Re-running is safe.
 `--skip-dashboard` and `--no-start` are available on `bin/native-install.sh`.
 
-A host whose default `python3` is 3.13 (for example Debian 13) needs a separate 3.12 interpreter: install one with pyenv, uv or your distribution, then run `KARAKOS_PYTHON=/path/to/python3.12 bin/native-install.sh`. The installer stops before creating `.venv` when the interpreter is outside 3.11 to 3.12.
+A host whose default `python3` is 3.13 (for example Debian 13) needs a separate 3.12 interpreter: install one with pyenv, uv or your distribution, then run `bin/native-install.sh`. It takes `python3.12` or `python3.11` from `PATH` when `python3` is another version; for one that is not on `PATH`, set `KARAKOS_PYTHON=/path/to/python3.12`. The installer stops before creating `.venv` when the interpreter is outside 3.11 to 3.12.
 
 ## Upgrade
 
@@ -153,7 +153,7 @@ Logs go to `logs/native/<program>.log`. `lib/native_launchd.py` writes one plist
 
 - **Account reach.** The agent runs as your macOS account and can reach whatever that account can reach (files, apps, credentials).
 - **Sleep.** A Mac that sleeps stops answering until it wakes.
-- **Sign-in required.** The services start when this account signs in. After a restart, nothing runs until this account signs in.
+- **Sign-in required.** The services start when this account signs in at the screen, at the Mac or over screen sharing. A sign-in over SSH is not enough: the installer and `native-service.sh start` stop and say so. After a restart, nothing runs until this account signs in.
 
 ### Installing under another account
 

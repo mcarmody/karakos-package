@@ -140,7 +140,7 @@ def main() -> int:
     if args.list:
         status, body = _request("GET", url, token)
         if status != 200:
-            print(f"HTTP {status}: {body}", file=sys.stderr)
+            print(f"Discord refused: HTTP {status}: {body}", file=sys.stderr)
             return 1
         for c in body:
             subs = ", ".join(o["name"] for o in c.get("options", []) if o.get("type") == 1)
@@ -154,7 +154,7 @@ def main() -> int:
         # scope -- that needs a human with Manage Server to re-authorise it
         # through the OAuth2 URL generator. No amount of token or bot-
         # permission fixing helps (see docs/DISCORD_SETUP.md).
-        print(f"HTTP {status}: {body}", file=sys.stderr)
+        print(f"Discord refused: HTTP {status}: {body}", file=sys.stderr)
         if status == 403:
             print(
                 "This usually means the bot was invited without the "
