@@ -192,6 +192,22 @@ class PtySession:
     def sendline(self, line: str = "") -> None:
         self.send(line + "\n")
 
+    def interrupt(self, timeout: float = 8.0) -> None:
+        """Press Ctrl-C, and again each second while the program still runs."""
+        deadline = time.monotonic() + timeout
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            try:
+                self.send("\x03")
+            except OSError:
+                return
+            again = time.monotonic() + 1.0
+            while self.proc.poll() is None and time.monotonic() < again:
+                if select.select([self.master_fd], [], [], 0.05)[0]:
+                    try:
+                        self.buf += os.read(self.master_fd, 4096).decode("utf-8", errors="replace")
+                    except OSError:
+                        return
+
     def finish(self, timeout: float = 8.0) -> tuple[int, str]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -232,15 +248,28 @@ def _wait_secret(s: PtySession, label: str, start: int = 0) -> None:
 def _walk_required_happy(s: PtySession) -> None:
     s.wait_for("Press Enter to begin...")
     s.sendline("")
-    # basics
-    s.wait_for("Name for your assistant[\\s\\S]*?> ")
-    s.sendline("Hearth")
-    s.wait_for("Your name[\\s\\S]*?> ")
+    # about
+    s.wait_for(r"Your name[\s\S]*?> ")
     s.sendline("Alex")
-    s.wait_for("Time zone[\\s\\S]*?> ")
-    s.sendline("UTC")
-    s.wait_for("City and region[\\s\\S]*?> ")
+    s.wait_for(r"Where you live[\s\S]*?> ")
     s.sendline("Portland, OR")
+    s.wait_for(r"Time zone[\s\S]*?> ")
+    s.sendline("UTC")
+    s.wait_for(r"Who else is at home\?[\s\S]*?Line 1")
+    s.sendline("")
+    s.wait_for(r"What should it help with\?[\s\S]*?Numbers separated by commas")
+    s.sendline("")
+    s.wait_for(r"Anything else\?[\s\S]*?Line 1")
+    s.sendline("")
+    # assistant
+    s.wait_for(r"Name \(required\)[\s\S]*?> ")
+    s.sendline("Hearth")
+    s.wait_for(r"How should it talk\?[\s\S]*?Choose 1-4: ")
+    s.sendline("")
+    s.wait_for(r"In your own words[\s\S]*?Line 1")
+    s.sendline("")
+    s.wait_for(r"Before it changes something for you[\s\S]*?Choose 1-2: ")
+    s.sendline("")
     # claude
     s.wait_for(r"\[p\]aste token, Enter keeps current, \[b\] back: ")
     pos = len(s.buf)
@@ -269,22 +298,6 @@ def _walk_required_happy(s: PtySession) -> None:
     s.wait_for(r"Server owner is Alex\. Is this you\? \[Y/n\]: ")
     s.sendline("y")
     s.wait_for("Connected. The bot is HearthBot.")
-    # agents
-    s.wait_for(r"Name of the main agent[\s\S]*?> ")
-    s.sendline("")
-    s.wait_for(r"Name of the monitor[\s\S]*?> ")
-    s.sendline("")
-    s.wait_for(r"Builder[\s\S]*?Choice \[y/N\]: ")
-    s.sendline("")
-    s.wait_for(r"Reviewer[\s\S]*?Choice \[y/N\]: ")
-    s.sendline("")
-    # limits
-    s.wait_for(r"Daily limit[\s\S]*?> ")
-    s.sendline("")
-    s.wait_for(r"Monthly limit[\s\S]*?> ")
-    s.sendline("")
-    s.wait_for(r"Configure advanced spending limits settings\? \[y/N\]: ")
-    s.sendline("n")
 
 
 def test_full_run_answers_only(tmp_path: Path):
@@ -292,10 +305,10 @@ def test_full_run_answers_only(tmp_path: Path):
     s = PtySession(tmp_path, ["--answers-only", str(out_file)], extra_env={"NO_COLOR": "1"})
     try:
         _walk_required_happy(s)
-        # optional menu -> configure mail
+        # optional menu -> configure mail (2)
         s.wait_for(r"Section number, 'd' for review, or 'b' to go back: ")
         pos = len(s.buf)
-        s.sendline("1")
+        s.sendline("2")
         s.wait_for_new(r"Mail provider[\s\S]*?Choose 1-6: ", pos)
         pos = len(s.buf)
         s.sendline("2")  # gmail
@@ -310,7 +323,7 @@ def test_full_run_answers_only(tmp_path: Path):
         s.sendline("")
         s.wait_for_new("Connected. Mail is ready.", pos)
         # back at optional menu -> verify Mail shows connected
-        s.wait_for_new(r"1\) Mail: connected[\s\S]*?Section number, 'd' for review, or 'b' to go back: ", pos)
+        s.wait_for_new(r"2\) Mail: connected[\s\S]*?Section number, 'd' for review, or 'b' to go back: ", pos)
         pos = len(s.buf)
         s.sendline("d")
         # review page: secrets must be shown as "set", never raw value
@@ -342,23 +355,23 @@ def test_back_navigation(tmp_path: Path):
     try:
         s.wait_for("Press Enter to begin...")
         s.sendline("")
-        s.wait_for(r"Name for your assistant[\s\S]*?> ")
+        s.wait_for(r"Your name[\s\S]*?> ")
         pos = len(s.buf)
         s.sendline("OldName")
-        s.wait_for_new(r"Your name[\s\S]*?> ", pos)
+        s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
         pos = len(s.buf)
-        s.sendline("b")  # back to system_name
-        s.wait_for_new(r"Name for your assistant[\s\S]*?> ", pos)
-        pos = len(s.buf)
-        s.sendline("Hearth")
+        s.sendline("b")  # back to owner_name
         s.wait_for_new(r"Your name[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("Alex")
+        s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
+        pos = len(s.buf)
+        s.sendline("Portland, OR")
         s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("UTC")
-        s.wait_for_new(r"City and region[\s\S]*?> ", pos)
-        s.send("\x03")
+        s.wait_for_new(r"Who else is at home\?[\s\S]*?Line 1", pos)
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -367,8 +380,8 @@ def test_back_navigation(tmp_path: Path):
     assert rc == 130
     state = tmp_path / "home" / ".config" / "karakos-setup" / "answers.json"
     saved = json.loads(state.read_text(encoding="utf-8"))
-    assert saved["system_name"] == "Hearth"
     assert saved["owner_name"] == "Alex"
+    assert saved["location"] == "Portland, OR"
 
 
 def test_skip_optional_section(tmp_path: Path):
@@ -378,11 +391,11 @@ def test_skip_optional_section(tmp_path: Path):
         _walk_required_happy(s)
         s.wait_for(r"Section number, 'd' for review, or 'b' to go back: ")
         pos = len(s.buf)
-        s.sendline("1")  # Mail
+        s.sendline("2")  # Mail
         s.wait_for_new(r"Mail provider[\s\S]*?Choose 1-6: ", pos)
         pos = len(s.buf)
         s.sendline("s")  # skip
-        s.wait_for_new(r"1\) Mail: skipped[\s\S]*?Section number, 'd' for review, or 'b' to go back: ", pos)
+        s.wait_for_new(r"2\) Mail: skipped[\s\S]*?Section number, 'd' for review, or 'b' to go back: ", pos)
         pos = len(s.buf)
         s.sendline("")
         s.wait_for_new(r"Review settings[\s\S]*?Enter to write", pos)
@@ -412,14 +425,11 @@ def test_resume_saved_progress(tmp_path: Path):
         s.wait_for_new("Press Enter to begin...", pos)
         pos = len(s.buf)
         s.sendline("")
-        s.wait_for_new(r"Now: Hearth[\s\S]*?> ", pos)
-        pos = len(s.buf)
-        s.sendline("")  # keep Hearth
         s.wait_for_new(r"Now: Alex[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("")  # keep Alex
-        s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
-        s.send("\x03")
+        s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -438,17 +448,36 @@ def test_wrong_discord_token_then_fix(tmp_path: Path):
         s.wait_for("Press Enter to begin...")
         pos = len(s.buf)
         s.sendline("")
-        # basics
-        s.wait_for_new(r"Name for your assistant[\s\S]*?> ", pos)
-        pos = len(s.buf)
-        s.sendline("Hearth")
+        # about
         s.wait_for_new(r"Your name[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("Alex")
+        s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
+        pos = len(s.buf)
+        s.sendline("")
         s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("UTC")
-        s.wait_for_new(r"City and region[\s\S]*?> ", pos)
+        s.wait_for_new(r"Who else is at home\?[\s\S]*?Line 1", pos)
+        pos = len(s.buf)
+        s.sendline("")
+        s.wait_for_new(r"What should it help with\?[\s\S]*?Numbers separated by commas", pos)
+        pos = len(s.buf)
+        s.sendline("")
+        s.wait_for_new(r"Anything else\?[\s\S]*?Line 1", pos)
+        pos = len(s.buf)
+        s.sendline("")
+        # assistant
+        s.wait_for_new(r"Name \(required\)[\s\S]*?> ", pos)
+        pos = len(s.buf)
+        s.sendline("Hearth")
+        s.wait_for_new(r"How should it talk\?[\s\S]*?Choose 1-4: ", pos)
+        pos = len(s.buf)
+        s.sendline("")
+        s.wait_for_new(r"In your own words[\s\S]*?Line 1", pos)
+        pos = len(s.buf)
+        s.sendline("")
+        s.wait_for_new(r"Before it changes something for you[\s\S]*?Choose 1-2: ", pos)
         pos = len(s.buf)
         s.sendline("")
         # claude
@@ -477,7 +506,7 @@ def test_wrong_discord_token_then_fix(tmp_path: Path):
         s.sendline("fake-good-discord-token")
         s.wait_for_new("Bot found: HearthBot", pos)
         s.wait_for_new(r"Press Enter after adding the bot.*: ", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -496,14 +525,14 @@ def test_ctrl_c_keeps_progress(tmp_path: Path):
         s.wait_for("Press Enter to begin...")
         pos = len(s.buf)
         s.sendline("")
-        s.wait_for_new(r"Name for your assistant[\s\S]*?> ", pos)
-        pos = len(s.buf)
-        s.sendline("Hearth")
         s.wait_for_new(r"Your name[\s\S]*?> ", pos)
         pos = len(s.buf)
         s.sendline("Alex")
+        s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
+        pos = len(s.buf)
+        s.sendline("Portland")
         s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, output = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -515,8 +544,8 @@ def test_ctrl_c_keeps_progress(tmp_path: Path):
     assert state.is_file()
     assert _answers_mode(state) == 0o600
     saved = json.loads(state.read_text(encoding="utf-8"))
-    assert saved["system_name"] == "Hearth"
     assert saved["owner_name"] == "Alex"
+    assert saved["location"] == "Portland"
 
 
 def test_google_oauth_helpers():
@@ -587,7 +616,7 @@ def test_problems_are_found_before_the_install_and_name_no_keys():
     cli = _module()
     assert cli._problems(GOOD) == []
     found = cli._problems({**GOOD, "owner_name": "", "discord_bot_token": ""})
-    assert [title for title, _ in found] == ["Names and place", "Discord"]
+    assert [title for title, _ in found] == ["About you", "Discord"]
     assert found[1][1] == "Bot token is missing."
     found = cli._problems({**GOOD, "mail_provider": "gmail"})
     assert all("_" not in text for _, text in found) and len(found) == 2

@@ -1375,9 +1375,13 @@ async def finish_turn(state: ServerState, shard: str, result: TurnResult):
         # `REACT: <emoji>` is a reaction on the triggering message, not a post.
         await react_to_trigger(state, agent, channel_id, all_ids, react_emoji)
     elif response_text and channel_id != "0" and not result.suppress_post:
+        qid = all_ids[0] if all_ids else None
+        greeting_prefix = getattr(state, "FIRST_GREETING_PREFIX", "first-greeting-")
+        if qid and qid.startswith(greeting_prefix) and final_status != state.STATUS_COMPLETE:
+            qid = None
         discord_msg_id = await state.post_to_discord(agent, channel_id, response_text,
                                                      dead_letter=True,
-                                                     queue_message_id=(all_ids[0] if all_ids else None))
+                                                     queue_message_id=qid)
 
     # Mark complete
     if all_ids:

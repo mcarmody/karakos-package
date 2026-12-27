@@ -728,13 +728,197 @@ def load_persona_files(agent: str) -> str:
     return "\n\n".join(persona_parts)
 
 
-def load_onboarding_prompt(agent: str) -> str:
-    """Return the onboarding prompt iff persona is empty.
+FIRST_MESSAGE_MARKER = ".first-message-pending"
+FIRST_GREETING_PREFIX = "first-greeting-"
+_FIRST_GREETING_REQUEUED: set[str] = set()
+FIRST_GREETING_PROMPT = (
+    "This is your first boot after setup. Introduce yourself to the owner in "
+    "#general using what you know from setup, offer one concrete first job, "
+    "and ask only for what is missing."
+)
 
-    Gated on persona content (not session-resume state) so wiping the DB
-    doesn't retrigger onboarding once the user has given the agent its
-    identity. Substitutes a small set of placeholders so the file can be
-    shared across agent renames.
+
+def _is_recordable_greeting(text: str) -> bool:
+    """True when text is a genuine assistant greeting (never an error or filtered reply)."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped == GENERIC_TURN_ERROR:
+        return False
+    if "crashed while processing message from" in stripped:
+        return False
+    ok, _ = post_guard.post_decision(stripped)
+    return ok
+
+
+def first_message_marker_path(agent: str) -> Path:
+    return WORKSPACE_ROOT / "agents" / agent / "persona" / FIRST_MESSAGE_MARKER
+
+
+def first_greeting_path() -> Path:
+    return WORKSPACE_ROOT / "data" / "first-greeting.json"
+
+
+def read_first_greeting() -> dict:
+    p = first_greeting_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def record_first_greeting(agent: str, text: str, delivered: bool = False) -> None:
+    """Persist the first greeting text and clear the marker only after delivery."""
+    p = first_greeting_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "agent": agent,
+        "text": text,
+        "delivered": bool(delivered),
+    }
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, p)
+    if delivered:
+        marker = first_message_marker_path(agent)
+        if marker.exists():
+            marker.unlink(missing_ok=True)
+
+
+def _general_channel_id() -> str:
+    try:
+        if CHANNELS_CONFIG_PATH.exists():
+            data = json.loads(CHANNELS_CONFIG_PATH.read_text(encoding="utf-8"))
+            cid = str(data.get("channels", {}).get("general", {}).get("id", "")).strip()
+            if cid:
+                return cid
+    except Exception:
+        pass
+    return os.environ.get("DISCORD_CHANNEL_GENERAL", "").strip()
+
+
+async def maybe_send_first_greeting() -> bool:
+    """Run one first-boot greeting turn for a primary agent with the marker.
+
+    - Without ``agents/<main>/persona/.first-message-pending``: does nothing
+      (existing installs never get a new greeting).
+    - If a greeting was already delivered: clears the marker and runs no turn.
+    - If a greeting text was saved before a crash/outage: retries delivery to
+      #general without running a second turn.
+    - If Discord is not configured/reachable: leaves the marker so the next
+      start retries.
+    """
+    specs = effective_specs()
+    primary = next((s for s in specs if getattr(s, "role", "") == "primary"), None)
+    if primary is None:
+        return False
+    agent = primary.agent
+    shard = shards_lib.first_shard(specs, agent) or agent
+    marker = first_message_marker_path(agent)
+    if not marker.exists():
+        return False
+
+    saved = read_first_greeting()
+    if saved.get("agent") == agent and saved.get("delivered"):
+        marker.unlink(missing_ok=True)
+        return False
+
+    channel_id = _general_channel_id()
+    if not channel_id:
+        log.info("first greeting deferred: #general channel id not configured")
+        return False
+    token = get_agent_token(shard) if "get_agent_token" in globals() else os.environ.get("DISCORD_BOT_TOKEN_PRIMARY", "")
+    if not token:
+        log.info("first greeting deferred: Discord bot token not configured")
+        return False
+
+    msg_id = f"{FIRST_GREETING_PREFIX}{agent}"
+    if saved.get("agent") == agent and saved.get("text") and not saved.get("delivered"):
+        conn = _outbox_store() if "_outbox_store" in globals() else None
+        if conn is not None:
+            try:
+                existing = outbox_lib.find_by_queue_id(conn, msg_id)
+            except Exception as e:
+                log.warning(f"first greeting outbox lookup failed: {e}")
+                existing = None
+            if existing is not None:
+                status = existing.get("status")
+                if status == "delivered":
+                    record_first_greeting(agent, saved["text"], delivered=True)
+                    return False
+                if status in ("pending", "sending"):
+                    log.info(f"first greeting waiting in outbox (status={status})")
+                    return False
+        try:
+            discord_id = await post_to_discord(shard, channel_id, saved["text"],
+                                               dead_letter=True, queue_message_id=msg_id)
+            if discord_id:
+                record_first_greeting(agent, saved["text"], delivered=True)
+                return True
+        except Exception as e:
+            log.warning(f"first greeting retry failed: {e}")
+        return False
+
+    if db is None:
+        return False
+    try:
+        await db.execute(
+            """
+            INSERT INTO message_queue
+            (agent, channel, channel_id, server, author, author_id, is_bot, content, message_id, mentions_agent)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (shard, "general", channel_id, "local", "system", "0", 1,
+             FIRST_GREETING_PROMPT, msg_id, 1),
+        )
+        await db.commit()
+        msgqueue.notify(shard)
+        log.info(f"Queued first-boot greeting turn for {agent} ({msg_id})")
+        return True
+    except aiosqlite.IntegrityError:
+        if agent in _FIRST_GREETING_REQUEUED or (saved.get("agent") == agent and saved.get("text")):
+            return False
+        try:
+            async with db.execute(
+                "SELECT processed FROM message_queue WHERE message_id = ?",
+                (msg_id,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and row[0] not in (STATUS_QUEUED, STATUS_IN_PROGRESS):
+                await db.execute(
+                    """
+                    UPDATE message_queue
+                    SET processed = ?, response = NULL, processed_at = NULL,
+                        claimed_by = NULL, discord_response_id = NULL
+                    WHERE message_id = ?
+                    """,
+                    (STATUS_QUEUED, msg_id),
+                )
+                await db.commit()
+                _FIRST_GREETING_REQUEUED.add(agent)
+                msgqueue.notify(shard)
+                log.info(f"Re-queued failed first-boot greeting turn for {agent} ({msg_id})")
+                return True
+        except Exception as e:
+            log.warning(f"first greeting requeue failed: {e}")
+        return False
+    except Exception as e:
+        log.warning(f"first greeting enqueue failed: {e}")
+        return False
+
+
+def load_onboarding_prompt(agent: str) -> str:
+    """Return the onboarding prompt when the marker exists or persona is empty.
+
+    When ``agents/<agent>/persona/.first-message-pending`` exists (written by
+    setup), onboarding runs even if setup pre-populated persona files. Without
+    the marker, the legacy gate applies (any non-empty ``*.md`` in persona
+    stops onboarding), so existing installations never see a new greeting.
     """
     display_name = agent
     try:
@@ -743,13 +927,15 @@ def load_onboarding_prompt(agent: str) -> str:
         if a.role != "primary":
             return ""
     except Exception:
-        pass  # registry unavailable: gate on persona content only
+        pass  # registry unavailable: gate on marker / persona content only
 
-    persona_dir = WORKSPACE_ROOT / "agents" / agent / "persona"
-    if persona_dir.exists() and any(
-        f.read_text().strip() for f in persona_dir.glob("*.md") if f.is_file()
-    ):
-        return ""
+    marker = first_message_marker_path(agent)
+    if not marker.exists():
+        persona_dir = WORKSPACE_ROOT / "agents" / agent / "persona"
+        if persona_dir.exists() and any(
+            f.read_text().strip() for f in persona_dir.glob("*.md") if f.is_file()
+        ):
+            return ""
 
     onboarding_path = WORKSPACE_ROOT / "agents" / agent / "onboarding.md"
     if not onboarding_path.exists():
@@ -2408,6 +2594,15 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
     # Suppress-embeds (6.2): text posts only; post_discord_payload never sets it.
     flags = discord_ux.SUPPRESS_EMBEDS if ux.suppress_embeds else 0
 
+    is_greeting = bool(
+        queue_message_id
+        and queue_message_id.startswith(FIRST_GREETING_PREFIX)
+        and ok
+        and _is_recordable_greeting(rendered)
+    )
+    if is_greeting:
+        record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=False)
+
     if dead_letter:
         conn = _outbox_store()
         if conn is not None:
@@ -2430,12 +2625,18 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
                 # re-sends it at boot with the same nonces.
                 try:
                     row = outbox_lib.get(conn, rid)
-                    return await outbox_send_row(row) if row else None
+                    res = await outbox_send_row(row) if row else None
+                    if res and is_greeting:
+                        record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=True)
+                    return res
                 except Exception as e:
                     _outbox_broken("inline send", e)
                     return None
 
-    return await _post_direct(agent, token, channel_id, rendered, reply_to, flags, embeds)
+    res = await _post_direct(agent, token, channel_id, rendered, reply_to, flags, embeds)
+    if res and is_greeting:
+        record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=True)
+    return res
 
 
 def gateway_agent() -> Optional[str]:
@@ -5430,6 +5631,9 @@ async def startup(app):
             schedule_hold_wake(sid, held_until)
 
     await drain_all_shards_at_startup()
+
+    # First-boot greeting (once, only when setup wrote the marker).
+    await maybe_send_first_greeting()
 
     # Register signal handlers in event loop context
     loop = asyncio.get_running_loop()

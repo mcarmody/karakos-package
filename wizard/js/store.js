@@ -115,6 +115,11 @@ export function stateOf(sec) {
 export const STATE_TEXT = { off: "Not set", fix: "Needs a look", todo: "To do", untested: "Not tested", done: "Ready" };
 export const optionalState = (sec) => {
   const st = stateOf(sec);
+  if (sec.id === "limits") {
+    const day = Number(valueOf("cost_daily_limit") || 25);
+    const month = Number(valueOf("cost_monthly_limit") || 500);
+    if (day > 0 && month > 0) return `$${day % 1 ? day.toFixed(2) : day} a day, $${month % 1 ? month.toFixed(2) : month} a month`;
+  }
   if (sec.check) return { done: "Connected", off: "Not connected" }[st] || STATE_TEXT[st];
   return { done: "Changed", off: "Standard" }[st] || STATE_TEXT[st];
 };
