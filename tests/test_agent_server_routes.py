@@ -581,13 +581,14 @@ def test_agent_fetch_is_the_only_door():
     """The scan assumes every agent-server call goes through agentFetch().
 
     A dashboard file that built the upstream URL itself would be invisible to
-    it, so AGENT_SERVER_URL is allowed to appear in exactly one file.
+    it, so AGENT_SERVER_URL is allowed to appear in exactly one file, and in
+    the test of that file.
     """
     if not DASHBOARD_DIR.exists():
         pytest.skip("no dashboard/ in this checkout")
     offenders = []
     for path in sorted(DASHBOARD_DIR.rglob("*.ts")):
-        if path == API_HELPER or "node_modules" in path.parts:
+        if path in (API_HELPER, API_HELPER.with_suffix(".test.ts")) or "node_modules" in path.parts:
             continue
         if "AGENT_SERVER_URL" in _strip_ts_comments(path.read_text()):
             offenders.append(str(path.relative_to(PACKAGE_ROOT)))
