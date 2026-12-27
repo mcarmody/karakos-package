@@ -2,6 +2,7 @@
 in setup.sh / install.sh / install.ps1. No Docker, no network."""
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -329,3 +330,32 @@ def test_install_sh_rejects_missing_answers_file():
     r = subprocess.run(["bash", str(ROOT / "install.sh"), "--answers", "/nonexistent.json"],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "answers file not found" in r.stderr
+
+
+@pytest.mark.parametrize("sudo_works", [True, False])
+def test_answers_mode_gets_pyyaml_before_it_reads_the_answers(tmp_path, sudo_works):
+    """A host without PyYAML: reading the answers file needs it, so it is installed first. An account
+    without sudo gets a message that says what to install, not a traceback."""
+    shutil.copy(ROOT / "setup.sh", tmp_path / "setup.sh")
+    shutil.copytree(ROOT / "lib", tmp_path / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    installed, stubs = tmp_path / "yaml-installed", tmp_path / "stubs"
+    stubs.mkdir()
+
+    def stub(name, body):
+        (stubs / name).write_text("#!/bin/sh\n" + body)
+        (stubs / name).chmod(0o755)
+    stub("python3", f"""[ -e '{installed}' ] && exec '{sys.executable}' "$@"
+case "$*" in *"import yaml"*|*setup_answers.py*) echo "ModuleNotFoundError: No module named 'yaml'" >&2; exit 1;; esac
+exec '{sys.executable}' "$@"
+""")
+    stub("sudo", f"touch '{installed}'\n" if sudo_works else "echo 'sudo: a password is required' >&2; exit 1\n")
+    stub("apt-get", "exit 0\n")
+    stub("docker", "exit 1\n")  # setup stops here, right after the answers are read
+    r = subprocess.run(["bash", str(tmp_path / "setup.sh"), "--answers", str(write(tmp_path, GOOD))],
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                       env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "TERM": "dumb"})
+    out = r.stdout + r.stderr
+    assert r.returncode == 1
+    assert "ModuleNotFoundError" not in out
+    assert ("Loaded answers from" in out) is sudo_works, out
+    assert ("python3-yaml" in out and "administrator" in out) is not sudo_works, out
