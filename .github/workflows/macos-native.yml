@@ -89,18 +89,23 @@ jobs:
             DOMAIN="user/$(id -u)"
           fi
 
+          TOKEN="$(sed -n 's/^AGENT_SERVER_TOKEN=//p' config/.env | tail -n 1)"
+          test -n "$TOKEN"
+          AUTH_HDR="Authorization: Bearer $TOKEN"
+
           # Relay without a real Discord token may exit; assert only that it is loaded.
           launchctl print "$DOMAIN/org.karakos.relay" >/dev/null
 
           # Wait for agent-server and dashboard to answer on loopback.
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:18791/health >/dev/null 2>&1 && \
+            if curl -fsS -H "$AUTH_HDR" http://127.0.0.1:18791/health >/dev/null 2>&1 && \
                curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ | grep -qE '^(200|301|302|307|308)$'; then
               break
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:18791/health
+          curl -fsS -H "$AUTH_HDR" http://127.0.0.1:18791/health
+          echo
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/)
           echo "dashboard HTTP $code"
           echo "$code" | grep -qE '^(200|301|302|307|308)$'
@@ -124,12 +129,13 @@ jobs:
           # Restart and verify agent-server responds again.
           bash bin/native-service.sh restart
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:18791/health >/dev/null 2>&1; then
+            if curl -fsS -H "$AUTH_HDR" http://127.0.0.1:18791/health >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:18791/health
+          curl -fsS -H "$AUTH_HDR" http://127.0.0.1:18791/health
+          echo
 
           # Uninstall and verify no org.karakos job and no plist remain.
           bash bin/native-service.sh uninstall
