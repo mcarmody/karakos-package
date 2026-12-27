@@ -32,10 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fetchAgain: [(FolderRequests?) -> Void] = []
     /// An answer is being given: by a button here, or from another device.
     private let gate = AnswerGate()
+    /// Answering from another device: its windows, its server, its devices.
+    private var approval: ApprovalSetupController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let wc = MainWindowController()
         windowController = wc
+        approval = ApprovalSetupController(host: self, window: wc) { [weak self] in self?.present() }
         wireCallbacks(wc)
         setupMenuBar()
 
@@ -126,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         setupPollTimer?.invalidate()
         menuPollTimer?.invalidate()
+        approval?.quit()
         runner.cancel()
     }
 
@@ -159,6 +163,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         wc.onRefuseRequest = { [weak self] in
             self?.refuseRequest()
+        }
+        wc.onApproval = { [weak self] action in
+            self?.approval?.act(action)
+        }
+        wc.onLeaveApproval = { [weak self] state in
+            self?.approval?.left(state)
         }
         wc.onSomewhereElse = {
             if let page = Bundle.main.url(forResource: "somewhere-else", withExtension: "html") {
@@ -235,6 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.kind = chosen
                 wc.kind = chosen
                 self.lastStatus = parsed
+                // The server of the page starts with the app.
+                self.approval?.installation(chosen, parsed)
                 if quiet {
                     // Opened by the login: the machine starts by itself, and the icon shows it.
                     self.updateMenuBarState(from: parsed, dashboardReachable: true)
@@ -352,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wc.showState(.removing, animate: true)
         setLoginItem(false)
         dropRequests()
+        approval?.uninstalling()
         runner.run(
             kind: kind,
             arguments: KarakosLogic.buildUninstallArguments(),
@@ -366,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.statusItem?.isVisible = false
                     wc.showState(.gone, animate: true)
                 } else {
+                    self.approval?.uninstallFailed()
                     self.fail(Copy.uninstallFailed) { [weak self] in self?.startUninstall() }
                 }
             }
@@ -385,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if st.setupDone {
                         self.setupPollTimer?.invalidate()
                         self.setupPollTimer = nil
+                        self.approval?.installation(kind, st)
                         self.windowController?.showState(.done, animate: true)
                         self.present()
                         self.setLoginItem(true)
@@ -402,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 if res.code == 0 || res.code == 7 {
+                    self.approval?.machineStarts()
                     done()
                     if res.code == 7 {
                         self.present()
@@ -494,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             DispatchQueue.main.async {
                 self.lastStatus = st
+                self.approval?.installation(kind, st)
                 if st.state == "running" && st.setupDone {
                     if reachable {
                         self.dashboardUnreachableSince = nil
@@ -745,6 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onExit: { [weak self] code in
                 guard let self = self else { return }
                 self.restart = nil
+                self.approval?.machineStarts()
                 self.applyMenuBar(state: self.currentMenuState)
                 then?(code)
                 self.pollMenuStatus()
@@ -1192,6 +1210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .answer: selector = #selector(menuAnswerClicked)
                 case .dashboard: selector = #selector(menuDashboardClicked)
                 case .sharedFolders: selector = #selector(menuFoldersClicked)
+                case .answerElsewhere: selector = #selector(menuElsewhereClicked)
                 case .start: selector = #selector(menuStartClicked)
                 case .stop: selector = #selector(menuStopClicked)
                 case .uninstall: selector = #selector(menuUninstallClicked)
@@ -1219,6 +1238,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             present()
         } else {
             showManage()
+        }
+    }
+
+    @objc private func menuElsewhereClicked() {
+        let now = windowController?.currentState
+        if restart != nil {
+            windowController?.showState(.restarting, animate: false)
+            present()
+        } else if now == .progress || now == .removing {
+            present()
+        } else {
+            approval?.open()
         }
     }
 

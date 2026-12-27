@@ -131,6 +131,61 @@ TREE = {
 }
 
 
+# --- the address the machine is told -----------------------------------------
+
+
+def told(mac) -> list:
+    log = mac.box / "folders.log"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+BAD_ADDRESSES = [
+    "", "-h", "--help", "-https://approve.example", "approve.example", "http://approve.example",
+    "https://", "https://approve.example/", "https://approve.example/path",
+    "https://user@approve.example", "https://approve.example?n=1", "https://approve .example",
+    "https://approve.example ", 'https://approve.example"', "https://'approve'.example",
+    'https://a.example"; touch MARK; "', "https://$(touch MARK).example",
+    "https://`touch MARK`.example", "https://a.example;touch MARK", "javascript:alert(1)",
+    "https://192.0.2.5", "https://-a.example", "https://a-.example", "https://a..example",
+    "https://approve.example:", "https://approve.example:0", "https://approve.example:65536",
+    "https://approve.example:1:2", "https://" + "a." * 124 + "example",
+    "https://" + "a" * 64 + ".example",
+]
+
+
+@pytest.mark.skipif(shared.pytestmark.args[0], reason=shared.pytestmark.kwargs["reason"])
+def test_a_bad_address_runs_nothing(mac):
+    mac.set("state", "Running")
+    marker = mac.base / "marker"
+    for value in BAD_ADDRESSES:
+        result = mac.run("folders", "approve-address", value.replace("MARK", str(marker)))
+        assert result.returncode == 2, (value, result.returncode, result.stderr)
+    for args in ((), ("none", "extra"), ("https://approve.example", "none")):
+        assert mac.run("folders", "approve-address", *args).returncode == 2, args
+    assert mac.calls() == [], "refused before anything reaches the machine"
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(shared.pytestmark.args[0], reason=shared.pytestmark.kwargs["reason"])
+def test_a_good_address_reaches_the_machine(mac):
+    mac.set("state", "Running")
+    values = ["https://approve.example", "https://studio.tailnet.example:8443",
+              "https://" + "a." * 122 + "example.a", "none"]
+    for value in values:
+        mac.ok("folders", "approve-address", value)
+    assert told(mac) == [["address", value] for value in values]
+
+
+@pytest.mark.skipif(shared.pytestmark.args[0], reason=shared.pytestmark.kwargs["reason"])
+def test_the_address_needs_a_running_machine_that_takes_it(mac):
+    mac.set("state", "Stopped")
+    assert mac.run("folders", "approve-address", "none").returncode == 1
+    assert told(mac) == []
+    mac.set("state", "Running")
+    mac.set("no_script")
+    assert mac.run("folders", "approve-address", "none").returncode == 1
+
+
 def unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 

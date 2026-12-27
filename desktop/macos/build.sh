@@ -23,6 +23,7 @@ CORE_SOURCES=(
     "${SCRIPT_DIR}/Sources/Core/Passkey.swift"
     "${SCRIPT_DIR}/Sources/Core/ApprovalStore.swift"
     "${SCRIPT_DIR}/Sources/Core/ApprovalService.swift"
+    "${SCRIPT_DIR}/Sources/Core/ApprovalSetup.swift"
 )
 
 APP_SOURCES=(
@@ -33,6 +34,10 @@ APP_SOURCES=(
     "${SCRIPT_DIR}/Sources/App/Views.swift"
     "${SCRIPT_DIR}/Sources/App/FolderListView.swift"
     "${SCRIPT_DIR}/Sources/App/ApprovalServer.swift"
+    "${SCRIPT_DIR}/Sources/App/AddressChecker.swift"
+    "${SCRIPT_DIR}/Sources/App/QRCode.swift"
+    "${SCRIPT_DIR}/Sources/App/ApprovalViews.swift"
+    "${SCRIPT_DIR}/Sources/App/ApprovalSetupController.swift"
     "${SCRIPT_DIR}/Sources/App/MainWindowController.swift"
     "${SCRIPT_DIR}/Sources/App/AppDelegate.swift"
     "${SCRIPT_DIR}/Sources/App/main.swift"
@@ -45,9 +50,12 @@ run_tests() {
         -O \
         -framework Foundation \
         -framework Network \
+        -framework CoreImage \
         "${CORE_SOURCES[@]}" \
         "${SCRIPT_DIR}/Sources/App/ScriptRunner.swift" \
         "${SCRIPT_DIR}/Sources/App/ApprovalServer.swift" \
+        "${SCRIPT_DIR}/Sources/App/AddressChecker.swift" \
+        "${SCRIPT_DIR}/Sources/App/QRCode.swift" \
         "${SCRIPT_DIR}/Tests/main.swift" \
         -o "${test_bin}"
     "${test_bin}"
@@ -83,6 +91,7 @@ build_app() {
         -framework Foundation \
         -framework AppKit \
         -framework Network \
+        -framework CoreImage \
         "${APP_SOURCES[@]}" \
         -o "${bin_arm64}"
 
@@ -92,6 +101,7 @@ build_app() {
         -framework Foundation \
         -framework AppKit \
         -framework Network \
+        -framework CoreImage \
         "${APP_SOURCES[@]}" \
         -o "${bin_x86_64}"
 
@@ -163,11 +173,26 @@ render_all() {
         restarting
         restarting-waiting
         folders-local
+        phone
+        phone-ok
+        phone-no-answer
+        phone-no-https
+        phone-elsewhere
+        phone-refused
+        phone-no-port
+        phone-change
+        qr
+        qr-ended
+        devices
+        devices-long
+        devices-none
+        devices-no-port
         progress
         progress-local
         cancel
         browser
         done
+        done-local
         failed
         failed-local
         unsupported

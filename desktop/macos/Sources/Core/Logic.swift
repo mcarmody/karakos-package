@@ -303,7 +303,7 @@ public enum KarakosLogic {
     // MARK: The menu
 
     public enum MenuAction: Equatable {
-        case primary, answer, dashboard, sharedFolders, start, stop, uninstall, quit
+        case primary, answer, dashboard, sharedFolders, answerElsewhere, start, stop, uninstall, quit
     }
 
     public enum MenuEntry: Equatable {
@@ -340,6 +340,10 @@ public enum KarakosLogic {
         if kind == .vm {
             if shown == .restarting { entries.append(.separator) }
             entries.append(.item(title: Copy.menuSharedFolders, action: .sharedFolders, enabled: true))
+            // As in the design: not while the machine restarts.
+            if shown != .restarting {
+                entries.append(.item(title: Copy.menuAnswerElsewhere, action: .answerElsewhere, enabled: true))
+            }
         }
         entries.append(.separator)
         if shown == .stopped {

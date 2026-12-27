@@ -7,7 +7,7 @@ final class FlippedView: NSView {
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private let rootView = FlippedView()
     private let bandView = BandView()
-    private let bodyContainer = FlippedView()
+    let bodyContainer = FlippedView()
     private let detailsScroll = NSScrollView()
     private let detailsTextView = NSTextView()
 
@@ -34,6 +34,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private(set) var askRows: [AskRow] = []
     /// The window of one request.
     private(set) var requestForm: RequestForm?
+    /// The windows of approval from another device (ApprovalViews).
+    var approval = ApprovalForm()
+    var phoneControls: PhoneControls?
 
     private var steps: [StepLine] = []
     private var progressPercent: Int? = nil
@@ -69,6 +72,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     var onChooseForRequest: (() -> Void)?
     var onAllowRequest: (() -> Void)?
     var onRefuseRequest: (() -> Void)?
+    var onApproval: ((ApprovalAction) -> Void)?
+    /// The window leaves "phone" or "qr", or is closed there.
+    var onLeaveApproval: ((AppState) -> Void)?
     var onSomewhereElse: (() -> Void)?
     var onCancelInstall: (() -> Void)?
     var onOpenSetupAgain: (() -> Void)?
@@ -159,6 +165,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     func showState(_ state: AppState, animate: Bool = true) {
         endSizeSheet()
+        if state != currentState && (currentState == .phone || currentState == .qr) {
+            onLeaveApproval?(currentState)
+        }
         currentState = state
         if state != .progress {
             detailsExpanded = false
@@ -228,6 +237,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     func clearRequest() {
         requestForm = nil
+    }
+
+    // MARK: - Approval from another device
+
+    func showApproval(_ form: ApprovalForm, state: AppState) {
+        approval = form
+        showState(state, animate: true)
+    }
+
+    /// Changes what the window holds, and draws it again if it shows it.
+    func updateApproval(_ change: (inout ApprovalForm) -> Void) {
+        var form = approval
+        change(&form)
+        guard form != approval else { return }
+        approval = form
+        if Self.approvalStates.contains(currentState) {
+            rebuildBody()
+        }
     }
 
     func handleRestartEvent(_ event: ProgressEvent) {
@@ -355,6 +382,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         detailsToggleButton = nil
         confirmField = nil
         uninstallButton = nil
+        phoneControls = nil
 
         let left = CGFloat(Layout.contentLeft)
         let right = CGFloat(Layout.contentRight)
@@ -365,6 +393,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if currentState == .request {
             buildRequest()
             window?.recalculateKeyViewLoop()
+            return
+        }
+        if Self.approvalStates.contains(currentState) {
+            buildApproval()
+            window?.recalculateKeyViewLoop()
+            if let field = phoneControls?.field {
+                window?.makeFirstResponder(field)
+                // The cursor at the end, not the whole text selected.
+                field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+            }
             return
         }
 
@@ -406,6 +444,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .request:
             break   // above: buildRequest()
+
+        case .phone, .qr, .devices:
+            break   // above: buildApproval()
 
         case .folders:
             buildFolderList(left: left, top: body.frame.maxY + 12, width: contentW)
@@ -488,6 +529,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             )
 
         case .done:
+            if kind == .vm {
+                addPhoneRow(left: left, top: body.frame.maxY + 12, width: contentW)
+            }
             addButtons(
                 to: bodyContainer,
                 rightEdge: rightEdge,
@@ -744,7 +788,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     /// The heading and the sentence under it. Returns the sentence.
-    private func addHeading(to container: NSView, state: AppState, override: String? = nil, title: String? = nil) -> NSTextField {
+    func addHeading(to container: NSView, state: AppState, override: String? = nil, title: String? = nil) -> NSTextField {
         let left = CGFloat(Layout.contentLeft)
         let width = CGFloat(Layout.windowWidth) - left - CGFloat(Layout.contentRight)
         let heading = makeLabel(
@@ -1051,7 +1095,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     @discardableResult
-    private func addButtons(
+    func addButtons(
         to container: NSView,
         rightEdge: CGFloat,
         y: CGFloat,
@@ -1082,7 +1126,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return mainBtn
     }
 
-    private func makeButton(title: String, action: Selector) -> NSButton {
+    func makeButton(title: String, action: Selector) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
         b.bezelStyle = .rounded
         b.font = .systemFont(ofSize: 13, weight: .regular)
@@ -1090,7 +1134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return b
     }
 
-    private func makeLink(_ title: String, action: Selector, size: CGFloat = 13) -> NSButton {
+    func makeLink(_ title: String, action: Selector, size: CGFloat = 13) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
         b.bezelStyle = .inline
         b.isBordered = false
@@ -1101,7 +1145,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return b
     }
 
-    private func makeLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
+    func makeLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
         let f = NSTextField(labelWithString: text)
         f.font = font
         f.textColor = color
@@ -1111,7 +1155,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return f
     }
 
-    private func makeWrappingLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
+    func makeWrappingLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
         let f = NSTextField(wrappingLabelWithString: text)
         f.font = font
         f.textColor = color
@@ -1286,13 +1330,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // MARK: - NSTextFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
-        guard let field = obj.object as? NSTextField, field === confirmField else { return }
+        guard let field = obj.object as? NSTextField else { return }
+        if field === phoneControls?.field {
+            addressEdited(field.stringValue)
+            return
+        }
+        guard field === confirmField else { return }
         uninstallButton?.isEnabled = KarakosLogic.uninstallWordMatches(field.stringValue)
     }
 
     // MARK: - Window Close Guard
 
     func windowWillClose(_ notification: Notification) {
+        if currentState == .phone || currentState == .qr {
+            onLeaveApproval?(currentState)
+        }
         onCloseWindow?()
     }
 
@@ -1354,6 +1406,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if name == "remove" {
             return renderAlert(Copy.removeHeading(recipes.name), text: Copy.removeBody,
                                left: Copy.keepButton, right: Copy.stopSharingButton, destructive: true, to: path)
+        }
+        if name == "phone-change" {
+            return renderAlert(Copy.changeAddressHeading, text: Copy.changeAddressBody(2),
+                               left: Copy.cancelButton, right: Copy.changeAndRemoveButton, destructive: true, to: path)
+        }
+        if let example = Self.exampleApproval(name) {
+            kind = place
+            approval = example.form
+            showState(example.state, animate: false)
+            guard let content = window?.contentView else { return false }
+            return writeSnapshot(of: content, to: path)
         }
         if name == "folders-restart" {
             return renderAlert(Copy.restartHeading, text: Copy.restartBody,
@@ -1513,7 +1576,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         rightButton.frame = NSRect(x: 30 + half, y: buttonsY, width: half, height: 28)
         card.addSubview(rightButton)
 
-        card.frame.size.height = buttonsY + 44
+        // As NSAlert does: a title that does not fit puts the buttons under each other.
+        var bottom = buttonsY
+        if max(leftButton.intrinsicContentSize.width, rightButton.intrinsicContentSize.width) > half {
+            rightButton.frame = NSRect(x: 20, y: buttonsY, width: width - 40, height: 28)
+            leftButton.frame = NSRect(x: 20, y: buttonsY + 34, width: width - 40, height: 28)
+            bottom += 34
+        }
+
+        card.frame.size.height = bottom + 44
         return writeSnapshot(of: card, to: path)
     }
 

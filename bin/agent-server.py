@@ -6881,6 +6881,23 @@ async def handle_folder_stop_done(request):
     return web.json_response({"status": "ok"})
 
 
+async def handle_folder_address(request):
+    """POST /folders/address - Where the owner can answer from another device,
+    from the app outside the machine; null for nowhere. It changes the link on
+    the cards that wait and nothing else."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    data = await _folder_body(request)
+    if data is None or "address" not in data:
+        return web.json_response({"error": "address is needed: a string or null"}, status=400)
+    try:
+        await _folders_db(folder_requests.set_address, data["address"])
+    except folder_requests.BadRequest as e:
+        return web.json_response({"error": str(e)}, status=400)
+    await folder_sync()
+    return web.json_response({"status": "ok"})
+
+
 async def graceful_shutdown(sig):
     """Handle SIGTERM gracefully"""
     global shutting_down
@@ -7136,6 +7153,7 @@ def create_app(with_lifecycle: bool = True) -> web.Application:
     app.router.add_post("/folders/requests/{id}/settle", handle_folder_request_settle)
     app.router.add_post("/folders/stops", handle_folder_stop_create)
     app.router.add_post("/folders/stops/{id}/done", handle_folder_stop_done)
+    app.router.add_post("/folders/address", handle_folder_address)
     app.router.add_post("/cost", handle_cost)
     app.router.add_get("/cost", handle_cost_get_all)
     # Registered before the /cost/{agent} pattern below so "conversations"

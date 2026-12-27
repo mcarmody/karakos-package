@@ -87,7 +87,8 @@ levels inside `~/Library/CloudStorage`.
 
 The list is kept on the Mac. Nothing that the virtual machine says can add a
 folder or raise a level. An agent can [ask for a folder](SHARED_FOLDERS.md); the
-request gives no access.
+request gives no access. You answer it at the Mac, or from
+[another device](APPROVE_ELSEWHERE.md) that you added with a passkey.
 
 ### The two levels
 
@@ -145,6 +146,7 @@ bash "$vm" folders apply --when-idle
 | `folders remove ID` | Removes from the list |
 | `folders apply [--when-idle] [--progress-json]` | Makes the machine match the list, with a restart if something differs |
 | `folders requests --json` | The [folder requests](SHARED_FOLDERS.md) of the machine, after it sends the answers that are kept. Two lines: the machine's JSON, unchanged, and the ids of the answers that are still kept. The JSON is empty, with a warning, when the machine gives no usable answer in 15 seconds |
+| `folders approve-address ADDRESS\|none` | Tells the machine the address of [answering from another device](APPROVE_ELSEWHERE.md), for the link on the card. Only `https://` with a host name is accepted |
 | `folders settle REQUEST_ID allowed FOLDER_ID [--later]` | Answers a request with a folder of the list. `--later` only writes the answer down; `folders requests` sends it when the machine runs with the folder |
 | `folders settle REQUEST_ID refused` or `failed` | Answers a request |
 | `folders stops [--progress-json]` | Carries out **Stop sharing** from the dashboard: removes those folders and restarts once, without a wait |

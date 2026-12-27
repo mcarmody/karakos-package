@@ -394,7 +394,7 @@ public final class ApprovalService {
     public func handle(_ request: HTTPRequest) -> HTTPResponse {
         // The one route for any "Host": it proves that an address leads to this
         // app, and tells nothing else.
-        if request.method == "GET" && request.path == "/api/check" { return check(request) }
+        if request.method == "GET" && request.path == KarakosLogic.checkPath { return check(request) }
         guard let address = store.address,
               let host = request.headers["host"],
               ApprovalStore.normalizedAddress("https://" + host)
@@ -452,7 +452,9 @@ public final class ApprovalService {
         return json(200, ["proof": Base64URL.encode(Self.checkProof(key: store.checkKey, nonce: nonce))])
     }
 
-    /// What the app expects back when it asks the address whether it arrives here.
+    /// What the app expects back when it asks the address whether it arrives here:
+    /// HMAC-SHA256 with the check key over a fixed label and the nonce. The label
+    /// keeps a stranger from asking for anything else that is made with this key.
     public static func checkProof(key: Data, nonce: Data) -> Data {
         var message = Data("karakos-approve-check\0".utf8)
         message.append(nonce)

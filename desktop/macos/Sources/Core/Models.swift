@@ -88,6 +88,9 @@ public enum AppState: String, CaseIterable {
     case manage
     case restarting
     case request
+    case phone
+    case qr
+    case devices
     case foldersLocal = "folders-local"
     case progress
     case browser
@@ -104,7 +107,7 @@ public enum AppState: String, CaseIterable {
         case .progress, .failed: return 2
         case .browser: return 3
         case .restarting: return 5
-        case .done, .uninstall, .manage, .request: return 6
+        case .done, .uninstall, .manage, .request, .phone, .qr, .devices: return 6
         case .unsupported, .removing, .gone: return 0
         }
     }
@@ -119,7 +122,8 @@ public enum AppState: String, CaseIterable {
     public var windowHeight: Double {
         switch self {
         case .whereToLive: return Layout.whereWindowHeight
-        case .welcome, .size, .folders, .manage, .request, .foldersLocal: return Layout.tallWindowHeight
+        case .welcome, .size, .folders, .manage, .request, .foldersLocal, .phone, .qr, .devices:
+            return Layout.tallWindowHeight
         default: return Layout.standardWindowHeight
         }
     }
@@ -352,6 +356,8 @@ public enum Layout {
     public static let alertWidth: Double = 300
     public static let confirmFieldWidth: Double = 220
     public static let welcomeColumnWidth: Double = 118
+    public static let qrSide: Double = 148
+    public static let deviceRowHeight: Double = 42
     public static let cardTextLeft: Double = 38
     public static let menuBarIconHeight: Double = 18
     public static let menuBarBadgeSize: Double = 11
@@ -390,6 +396,8 @@ public enum Copy {
         case .manage: return "Shared folders"
         case .restarting: return "Restarting the virtual machine"
         case .request: return asksHeading(assistant)
+        case .phone, .devices: return approveHeading
+        case .qr: return addDeviceHeading
         case .foldersLocal: return "Your files, with Local Install"
         case .progress: return "Installing Karakos"
         case .browser: return "Go on in your browser"
@@ -423,6 +431,12 @@ public enum Copy {
             return restartingBody(assistant)
         case .request:
             return cannotSeeNames(assistant)
+        case .phone:
+            return "A passkey proves it is you. For that, this Mac needs a web address with HTTPS."
+        case .qr:
+            return "The code works once, for 10 minutes. It shows only here, so the virtual machine cannot use it."
+        case .devices:
+            return "These devices may answer for you, at this address."
         case .foldersLocal:
             return "Karakos runs as you, so there is no list of folders to keep. macOS guards these three itself and asks you once for each. Let it ask now, while you are here."
         case .progress:
@@ -546,6 +560,52 @@ public enum Copy {
 
     public static let menuSharedFolders = "Shared folders…"
     public static let folderFailed = "The folder could not be added. Karakos runs without it."
+
+    // MARK: Approval from another device
+
+    public static let menuAnswerElsewhere = "Answer from another device…"
+    public static let approveHeading = "Answer from another device"
+    public static let phoneRowTitle = "Answer from your phone"
+    public static let phoneRowText = "Approve a folder with a passkey when you are not at this Mac."
+    public static let setUpButton = "Set up…"
+    public static let addressLabel = "Address"
+    public static let addressPlaceholder = "https://approve.example"
+    public static let checkButton = "Check"
+    public static let checkingAddress = "Checking the address…"
+    public static let noAddressYet = "No address yet? The guide shows how to make one. Until then, answer in this app, also over screen sharing."
+    public static func listenLine(_ port: Int) -> String {
+        "The address must pass requests to http://127.0.0.1:\(port) on this Mac."
+    }
+    public static let openGuideLink = "Open the guide"
+    public static let changeAddressHeading = "Change the address?"
+    public static func changeAddressBody(_ count: Int) -> String {
+        "A passkey works only for its own address. Changing it removes \(count) \(count == 1 ? "device" : "devices")."
+    }
+    public static let changeAndRemoveButton = "Change and remove"
+    public static let addDeviceHeading = "Add a device"
+    public static let addDeviceSteps = [
+        "Point the camera of your phone at the code.",
+        "Open the page, then save the passkey.",
+        "On a computer, copy the link instead.",
+    ]
+    public static let qrLabel = "Code that adds a device"
+    public static let copyLinkButton = "Copy the link"
+    public static let linkCopiedButton = "Link copied"
+    public static let codeEnded = "This code has ended."
+    public static let newCodeButton = "New code"
+    public static let removeButton = "Remove"
+    public static func removeDeviceLabel(_ name: String) -> String {
+        "Remove \(name)"
+    }
+    public static let addDeviceButton = "Add a device"
+    public static let noDevices = "No devices yet."
+    public static let devicesFull = "10 devices at most. Remove one to add another."
+    public static let noPort = "Nothing from another device works now: every port that Karakos may use on this Mac is taken."
+    public static let devicesDamagedHeading = "Karakos cannot read its list of devices"
+    public static func devicesDamagedText(_ path: String) -> String {
+        "Answering from another device is off. The file is \(path). Move it away to set this up again."
+    }
+    public static let deviceNotSaved = "Karakos could not save the change. Try again."
 
     // MARK: Shared folders
 

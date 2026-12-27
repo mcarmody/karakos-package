@@ -224,6 +224,7 @@ All endpoints require the bearer token.
 | `/folders/requests/{id}/settle` | POST | Record the owner's answer |
 | `/folders/stops` | POST | "Stop sharing" one folder |
 | `/folders/stops/{id}/done` | POST | The app took the stop over |
+| `/folders/address` | POST | Where the owner can answer from another device, for the link on the card |
 
 There is **no `/status` and no `/message/{id}/status`**. `GET /health` carries
 uptime and total queue depth; `GET /agents` carries the per-agent detail. A

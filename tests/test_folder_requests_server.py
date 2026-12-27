@@ -79,7 +79,13 @@ def wakes(h, agent="main"):
 
 
 def card_words(payload):
-    return "\n".join(c["content"] for c in payload["components"][0]["components"])
+    return "\n".join(c["content"] for c in payload["components"][0]["components"]
+                     if c["type"] == 10)
+
+
+def card_links(payload):
+    return [b["url"] for c in payload["components"][0]["components"] if c["type"] == 1
+            for b in c["components"]]
 
 
 async def settle(h, request_id, state, **extra):
@@ -342,12 +348,48 @@ def test_stop_sharing_stays_until_the_folder_is_gone(workspace, tmp_path):
     run(workspace, body)
 
 
+def test_the_address_edits_the_waiting_card_and_goes_again(workspace, tmp_path):
+    app = tmp_path / "guest-app"
+    address = "https://approve.example"
+
+    async def body(h):
+        def edits():    # card_edits holds the turn cards' edits too
+            return [e for e in h.card_edits
+                    if "asks for a folder" in json.dumps(e["payload"])]
+
+        await turn(h, "main", [ASK])
+        await h.wait_for(lambda: folder_posts(h), timeout=10)
+        assert card_links(folder_posts(h)[0]["payload"]) == []
+
+        came = await guest(h, app, "address", address)
+        assert came.returncode == 0, came.stderr
+        await h.wait_for(lambda: len(edits()) >= 1, timeout=10)
+        assert card_links(edits()[-1]["payload"]) == [address + "/"]
+
+        for bad in ("http://approve.example", address + "/path", "https://user@approve.example",
+                    "javascript:alert(1)"):
+            result = await guest(h, app, "address", bad)
+            assert result.returncode == 1, (bad, result.stderr)
+        for body_sent in ({}, {"address": ""}, {"address": 7}, []):
+            resp = await h.client.post("/folders/address", headers=h._headers(), json=body_sent)
+            assert resp.status == 400, body_sent
+        assert len(edits()) == 1
+
+        went = await guest(h, app, "address", "none")
+        assert went.returncode == 0, went.stderr
+        await h.wait_for(lambda: len(edits()) >= 2, timeout=10)
+        assert card_links(edits()[-1]["payload"]) == []
+        assert len(folder_posts(h)) == 1
+
+    run(workspace, body)
+
+
 def test_the_routes_need_the_token_and_the_file(workspace):
     async def body(h):
         for method, path in (("get", "/folders"), ("get", "/folders/requests"),
                              ("post", "/folders/requests"), ("post", "/folders/stops"),
                              ("post", "/folders/requests/x/settle"),
-                             ("post", "/folders/stops/x/done")):
+                             ("post", "/folders/stops/x/done"), ("post", "/folders/address")):
             resp = await getattr(h.client, method)(path)
             assert resp.status == 401, path
         (workspace / "data" / "shared-folders.json").unlink()
