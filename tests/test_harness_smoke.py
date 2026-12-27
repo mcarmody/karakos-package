@@ -195,5 +195,5 @@ def test_real_template_primary_onboards_once(real_template_workspace):
 
     (sysp, app), (_, app2) = run(scenario())
     assert "## Shards and the hive" in sysp and "`jarvis`" in sysp and "Jarvis" in sysp
-    assert "First-Boot Onboarding" in app
-    assert "First-Boot Onboarding" not in app2
+    assert "First-Boot Greeting" in app
+    assert "First-Boot Greeting" not in app2
