@@ -10,13 +10,22 @@
 # returns 124 on timeout, and passes through CMD's exit code otherwise.
 
 _TIMEOUT_PY='
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 
 def _kill_group(pid, sig):
     try:
         os.killpg(pid, sig)
     except OSError:
         pass
+
+def _group_alive(pid):
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 def main():
     secs = float(sys.argv[1])
@@ -35,11 +44,13 @@ def main():
         rc = p.wait(timeout=secs)
     except subprocess.TimeoutExpired:
         _kill_group(p.pid, signal.SIGTERM)
-        try:
-            p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            _kill_group(p.pid, signal.SIGKILL)
-            p.wait()
+        # The command itself may be gone while a child that ignores TERM runs on.
+        end = time.monotonic() + 5
+        while _group_alive(p.pid) and time.monotonic() < end:
+            p.poll()
+            time.sleep(0.05)
+        _kill_group(p.pid, signal.SIGKILL)
+        p.wait()
         return 124
     if got_sig[0] is not None and rc < 0:
         return 128 + (-rc)

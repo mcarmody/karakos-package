@@ -651,6 +651,31 @@ def test_timeout_sh_fallback_without_timeout_binary(tmp_path):
         os.kill(gc_pid, 0)
 
 
+def test_timeout_sh_fallback_kills_a_grandchild_that_ignores_term(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("python3", "sh", "sleep"):
+        (bindir / name).symlink_to(shutil.which(name))
+    pidfile = tmp_path / "gc.pid"
+    # The shell ends on TERM; its child ignores TERM.
+    child = "trap '' TERM; echo $$ > '%s'; while :; do sleep 1; done" % pidfile
+    r = subprocess.run(
+        [shutil.which("bash"), str(ROOT / "bin/lib/timeout.sh"), "1", "sh", "-c",
+         'sh -c "$1" & wait', "_", child],
+        env={"PATH": str(bindir)}, timeout=20)
+    assert r.returncode == 124
+    gc_pid = int(pidfile.read_text().strip())
+    import time as _time
+    for _ in range(40):
+        try:
+            os.kill(gc_pid, 0)
+        except ProcessLookupError:
+            return
+        _time.sleep(0.05)
+    os.kill(gc_pid, 9)
+    pytest.fail("the grandchild that ignored TERM is still running")
+
+
 # ---- self-reload on fake Darwin --------------------------------------------
 
 def test_self_reload_darwin_uses_detached_python_without_token_in_argv(tmp_path):
