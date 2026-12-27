@@ -1,0 +1,131 @@
+/* copied from dashboard/app/globals.css (develop) */
+:root { --sh-sign: 1; }
+:root { --app-height: 100dvh; }
+:root,
+[data-hour="dusk"] {
+  --bg: #241c17; --ink: #f2e3d1; --accent: #e0a35c; --on-accent: #2a1c10; --hand: #f6dfc0;
+  --slip-near: linear-gradient(158deg, #463629, #382b21);
+  --slip-far: linear-gradient(158deg, #3a2d23, #2f251d);
+  --shelf: linear-gradient(to bottom, #1e1712, #171109);
+  --lamp: radial-gradient(circle, rgba(255, 206, 143, 0.52), rgba(255, 188, 118, 0.14) 55%, transparent 72%);
+  --cone: linear-gradient(202deg, rgba(255, 208, 150, 0.2), rgba(255, 190, 120, 0.05) 46%, transparent 70%);
+  --floor: linear-gradient(to bottom, transparent, rgba(9, 5, 3, 0.6));
+  --sh-near: calc(-6px * var(--sh-sign)) 10px 20px rgba(0, 0, 0, 0.24);
+  --sh-far: calc(-4px * var(--sh-sign)) 7px 14px rgba(0, 0, 0, 0.18);
+  --surface: #2f251d; --elevated: #463629;
+  --lit: rgba(255, 236, 205, 0.18);
+}
+[data-hour="dawn"] {
+  --bg: #f0e6dd; --ink: #3a2e26; --accent: #c2724a; --on-accent: #fff7f1; --hand: #6b503a;
+  --slip-near: linear-gradient(158deg, #fffaf4, #f2e7db);
+  --slip-far: linear-gradient(158deg, #f2e7db, #e8dbcd);
+  --shelf: linear-gradient(to bottom, #fdf8f3, #f1e6da);
+  --lamp: radial-gradient(circle, rgba(255, 206, 168, 0.5), rgba(240, 180, 140, 0.14) 55%, transparent 72%);
+  --cone: linear-gradient(202deg, rgba(255, 214, 180, 0.34), rgba(240, 190, 150, 0.08) 46%, transparent 70%);
+  --floor: linear-gradient(to bottom, transparent, rgba(120, 90, 70, 0.12));
+  --sh-near: calc(-5px * var(--sh-sign)) 9px 18px rgba(90, 64, 44, 0.16);
+  --sh-far: 0 4px 10px rgba(90, 64, 44, 0.1);
+  --surface: #e8dbcd; --elevated: #fffaf4;
+  --lit: rgba(255, 255, 255, 0.6);
+}
+[data-hour="morning"] {
+  --bg: #fbf7f0; --ink: #2b241c; --accent: #bf7433; --on-accent: #fff9f2; --hand: #7a5a34;
+  --slip-near: linear-gradient(158deg, #fffefb, #f5efe5);
+  --slip-far: linear-gradient(158deg, #f5efe5, #ece4d7);
+  --shelf: linear-gradient(to bottom, #fffefc, #f7f1e7);
+  --lamp: radial-gradient(circle, rgba(255, 244, 214, 0.72), rgba(255, 232, 186, 0.2) 55%, transparent 74%);
+  --cone: linear-gradient(202deg, rgba(255, 246, 222, 0.5), rgba(255, 236, 196, 0.12) 48%, transparent 72%);
+  --floor: linear-gradient(to bottom, transparent, rgba(120, 95, 60, 0.08));
+  --sh-near: 0 5px 14px rgba(124, 98, 62, 0.11);
+  --sh-far: 0 3px 9px rgba(124, 98, 62, 0.07);
+  --surface: #ece4d7; --elevated: #fffefb;
+  --lit: rgba(255, 255, 255, 0.65);
+}
+[data-hour="day"] {
+  --bg: #f8f2e8; --ink: #2b231b; --accent: #c07636; --on-accent: #fff8f0; --hand: #7a5a34;
+  --slip-near: linear-gradient(158deg, #fffdf8, #f4ece0);
+  --slip-far: linear-gradient(158deg, #f4ece0, #ebe1d3);
+  --shelf: linear-gradient(to bottom, #fffdf9, #f6efe4);
+  --lamp: radial-gradient(circle, rgba(255, 235, 190, 0.66), rgba(255, 225, 170, 0.18) 55%, transparent 74%);
+  --cone: linear-gradient(202deg, rgba(255, 238, 200, 0.44), rgba(255, 230, 180, 0.1) 48%, transparent 72%);
+  --floor: linear-gradient(to bottom, transparent, rgba(120, 95, 60, 0.09));
+  --sh-near: 0 5px 14px rgba(124, 98, 62, 0.12);
+  --sh-far: 0 3px 9px rgba(124, 98, 62, 0.08);
+  --surface: #ebe1d3; --elevated: #fffdf8;
+  --lit: rgba(255, 255, 255, 0.65);
+}
+[data-hour="afternoon"] {
+  --bg: #f7ece0; --ink: #31261d; --accent: #c26f2f; --on-accent: #fff7ee; --hand: #75512c;
+  --slip-near: linear-gradient(158deg, #fffaf2, #f2e6d7);
+  --slip-far: linear-gradient(158deg, #f2e6d7, #e9dbc9);
+  --shelf: linear-gradient(to bottom, #fdf7ee, #f3e8da);
+  --lamp: radial-gradient(circle, rgba(255, 220, 160, 0.6), rgba(250, 200, 140, 0.16) 55%, transparent 73%);
+  --cone: linear-gradient(202deg, rgba(255, 224, 172, 0.4), rgba(250, 205, 150, 0.1) 48%, transparent 71%);
+  --floor: linear-gradient(to bottom, transparent, rgba(110, 80, 50, 0.12));
+  --sh-near: calc(-3px * var(--sh-sign)) 7px 16px rgba(110, 80, 50, 0.14);
+  --sh-far: 0 4px 10px rgba(110, 80, 50, 0.09);
+  --surface: #e9dbc9; --elevated: #fffaf2;
+  --lit: rgba(255, 255, 255, 0.6);
+}
+[data-hour="golden"] {
+  --bg: #4a352a; --ink: #fbe9d4; --accent: #e59a4e; --on-accent: #33210f; --hand: #f8dcb8;
+  --slip-near: linear-gradient(158deg, #6a4c39, #57402f);
+  --slip-far: linear-gradient(158deg, #5a4232, #4a3628);
+  --shelf: linear-gradient(to bottom, #3d2b21, #2f2018);
+  --lamp: radial-gradient(circle, rgba(255, 196, 120, 0.6), rgba(255, 178, 100, 0.18) 55%, transparent 72%);
+  --cone: linear-gradient(202deg, rgba(255, 204, 140, 0.28), rgba(255, 184, 110, 0.07) 46%, transparent 70%);
+  --floor: linear-gradient(to bottom, transparent, rgba(30, 16, 8, 0.4));
+  --sh-near: calc(-7px * var(--sh-sign)) 11px 20px rgba(40, 22, 10, 0.24);
+  --sh-far: calc(-5px * var(--sh-sign)) 8px 14px rgba(40, 22, 10, 0.16);
+  --surface: #4a3628; --elevated: #6a4c39;
+  --lit: rgba(255, 236, 205, 0.2);
+}
+[data-hour="night"] {
+  --bg: #16110d; --ink: #e8d5be; --accent: #e0a35c; --on-accent: #1d1410; --hand: #f0dabb;
+  --slip-near: linear-gradient(158deg, #302419, #261c14);
+  --slip-far: linear-gradient(158deg, #251b14, #1e150f);
+  --shelf: linear-gradient(to bottom, #120d09, #0c0806);
+  --lamp: radial-gradient(circle, rgba(255, 196, 128, 0.42), rgba(240, 175, 105, 0.1) 55%, transparent 72%);
+  --cone: linear-gradient(202deg, rgba(255, 198, 136, 0.15), rgba(240, 175, 105, 0.04) 46%, transparent 70%);
+  --floor: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.72));
+  --sh-near: calc(-5px * var(--sh-sign)) 9px 18px rgba(0, 0, 0, 0.28);
+  --sh-far: calc(-4px * var(--sh-sign)) 7px 13px rgba(0, 0, 0, 0.2);
+  --surface: #1e150f; --elevated: #302419;
+  --lit: rgba(255, 236, 205, 0.16);
+}
+[data-hour="late"] {
+  --bg: #0f0d0c; --ink: #cdbca9; --accent: #c98f4e; --on-accent: #17100b; --hand: #dcc5a6;
+  --slip-near: linear-gradient(158deg, #241a12, #1c140e);
+  --slip-far: linear-gradient(158deg, #1a130e, #150f0b);
+  --shelf: linear-gradient(to bottom, #0c0908, #070505);
+  --lamp: radial-gradient(circle, rgba(226, 170, 105, 0.3), rgba(200, 145, 85, 0.07) 55%, transparent 72%);
+  --cone: linear-gradient(202deg, rgba(226, 170, 105, 0.1), transparent 62%);
+  --floor: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.8));
+  --sh-near: calc(-4px * var(--sh-sign)) 8px 15px rgba(0, 0, 0, 0.3);
+  --sh-far: calc(-3px * var(--sh-sign)) 6px 11px rgba(0, 0, 0, 0.22);
+  --surface: #150f0b; --elevated: #241a12;
+  --lit: rgba(255, 236, 205, 0.14);
+}
+[data-hour="dusk"], [data-hour="golden"], [data-hour="night"], [data-hour="late"] {
+  color-scheme: dark;
+}
+[data-hour="dawn"], [data-hour="morning"], [data-hour="day"], [data-hour="afternoon"] {
+  color-scheme: light;
+}
+:root {
+  --ok: #86a85f;      /* was #22c55e — ok / done / bought */
+  --warn: #dfa14e;    /* was #f59e0b — low / stale / ahead */
+  --err: #cf6b52;     /* was #ef4444 — over / blocked / failed */
+  --review: #a98bc4;  /* was #a855f7 — in-review / proposed */
+  --info: #7fa3c4;    /* was #3b82f6 — ready / recipe / info */
+}
+:root {
+  --bg-base: var(--bg);
+  --bg-surface: var(--surface);
+  --bg-elevated: var(--elevated);
+  --border: color-mix(in srgb, var(--ink) 14%, transparent);
+  --border-subtle: color-mix(in srgb, var(--ink) 24%, transparent);
+  --text-primary: var(--ink);
+  --text-secondary: color-mix(in srgb, var(--ink) 62%, transparent);
+  --text-muted: color-mix(in srgb, var(--ink) 45%, transparent);
+}
