@@ -7,6 +7,8 @@ export interface NavItem {
   href: string;
   label: string;
   detail?: string;
+  /** Shown only when /api/whoami says so. */
+  needs?: "sharedFolders";
 }
 
 export interface NavGroup {
@@ -38,10 +40,16 @@ export const NAV_GROUPS: NavGroup[] = [
     tone: "far",
     items: [
       { href: "/settings", label: "Settings" },
+      { href: "/folders", label: "Shared folders", needs: "sharedFolders" },
       { href: "/logins", label: "Logins" },
     ],
   },
 ];
+
+/** The entries to draw: those the account may open and this installation has. */
+export function itemShown(item: NavItem, has: { sharedFolders: boolean }): boolean {
+  return !item.needs || has[item.needs];
+}
 
 /** The icon rail (1024-1279) can't fit the full grouped list: the daily
  * items plus Fleet, with a "More" catch-all mirroring the phone shelf. */

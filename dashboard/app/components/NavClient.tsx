@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { usePoll } from "@/lib/hooks";
 import { pageAllowed, type PageAllowlist } from "@/lib/permissions";
-import { DAILY_ITEMS, ICON_RAIL_ITEMS, NAV_GROUPS } from "./navGroups";
+import { DAILY_ITEMS, ICON_RAIL_ITEMS, NAV_GROUPS, itemShown } from "./navGroups";
+import { useWaitingFolders } from "./useFolderNav";
 import { navSubtitle } from "@/lib/branding";
 
 /**
@@ -47,11 +48,16 @@ export default function NavClient() {
   // isn't a list of links that all bounce back to where you already are.
   // `pages` is "*" for unrestricted accounts, an allowlist otherwise
   const [pages, setPages] = useState<PageAllowlist | null>(null);
+  const [sharedFolders, setSharedFolders] = useState(false);
   useEffect(() => {
     let live = true;
     fetch("/api/whoami")
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (live && d) setPages(d.pages ?? "*"); })
+      .then((d) => {
+        if (!live || !d) return;
+        setPages(d.pages ?? "*");
+        setSharedFolders(d.sharedFolders === true);
+      })
       .catch(() => {});
     return () => { live = false; };
   }, []);
@@ -71,8 +77,9 @@ export default function NavClient() {
   const dailyItems = DAILY_ITEMS.filter((item) => pageAllowed(pages, item.href));
   const navGroups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => pageAllowed(pages, item.href)),
+    items: group.items.filter((item) => pageAllowed(pages, item.href) && itemShown(item, { sharedFolders })),
   })).filter((group) => group.items.length > 0);
+  const waiting = useWaitingFolders(sharedFolders);
   const railItems = ICON_RAIL_ITEMS.filter((item) => pageAllowed(pages, item.href));
 
   return (
@@ -105,7 +112,8 @@ export default function NavClient() {
             <div key={group.title}>
               <GroupLabel>{group.title}</GroupLabel>
               {group.items.map((item) => (
-                <ShelfRow key={item.href} href={item.href} label={item.label} active={isActive(item.href)} />
+                <ShelfRow key={item.href} href={item.href} label={item.label} active={isActive(item.href)}
+                  count={item.needs === "sharedFolders" ? waiting : 0} />
               ))}
             </div>
           ))}
@@ -192,7 +200,7 @@ function GroupLabel({ children, first }: { children: React.ReactNode; first?: bo
   );
 }
 
-function ShelfRow({ href, label, active }: { href: string; label: string; active: boolean }) {
+function ShelfRow({ href, label, active, count = 0 }: { href: string; label: string; active: boolean; count?: number }) {
   return (
     <Link
       href={href}
@@ -215,7 +223,21 @@ function ShelfRow({ href, label, active }: { href: string; label: string; active
       }}
     >
       {label}
+      {count > 0 && <CountBadge count={count} />}
     </Link>
+  );
+}
+
+function CountBadge({ count }: { count: number }) {
+  return (
+    <span
+      aria-label={`${count} waiting`}
+      style={{ minWidth: 20, height: 20, padding: "0 6px", borderRadius: 10, fontSize: 12, fontWeight: 700,
+        display: "inline-flex", alignItems: "center", justifyContent: "center",
+        background: "var(--accent)", color: "var(--on-accent)" }}
+    >
+      {count}
+    </span>
   );
 }
 

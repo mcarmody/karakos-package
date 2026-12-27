@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root, for lib.graph
 from _handshake import initialize_result  # noqa: E402
 import session_policy  # noqa: E402  (lib/, stdlib only)
+import folder_requests  # noqa: E402  (lib/, stdlib only)
 
 WORKSPACE = Path(workspace_root())
 SKILLS_DIR = WORKSPACE / "skills"
@@ -587,6 +588,43 @@ CORE_TOOLS = [
         }
     },
     {
+        "name": "shared_folders",
+        "description": (
+            "The folders of the owner's computer that this virtual machine can open, with "
+            "their path and level, and the folder requests that wait for an answer."
+        ),
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "request_folder",
+        "description": (
+            "Ask the owner for a folder of their computer, when a job needs files that "
+            "shared_folders does not list. Returns at once: the answer comes later as a "
+            "message, so do not wait for it. This asks only; it gives no access."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "path_mode": "none",
+                    "description": "Why you need it, in the words the owner reads (1 to 300 characters)"
+                },
+                "level": {
+                    "type": "string",
+                    "enum": ["look", "change"],
+                    "description": "look (read only, the default) or change (also edit and delete)"
+                },
+                "folder": {
+                    "type": "string",
+                    "path_mode": "none",
+                    "description": "The folder's name, if you know it (1 to 80 characters, not a path)"
+                }
+            },
+            "required": ["reason"]
+        }
+    },
+    {
         "name": "buzz",
         "description": (
             "Leave a message for another shard (an agent id or a shard id) and "
@@ -872,6 +910,59 @@ def checklist(args: dict) -> dict:
     }
 
 
+def shared_folders(args: dict) -> dict:
+    """The shared folders, read fresh from the app's file, and the pending requests."""
+    shared = folder_requests.read_shared(WORKSPACE)
+    if shared is None:
+        return {"status": "unavailable", "message": folder_requests.NOT_SHARING}
+    out = {
+        "status": "ok",
+        "computer": shared["computer"],
+        "folders": [{"name": f["name"], "mount": f["mount"], "level": f["level"],
+                     "path": folder_requests.mount_path(f["mount"])}
+                    for f in shared["folders"]],
+    }
+    status, body = agent_server_request("GET", "/folders")
+    if status == 200:
+        out["pending"] = [{k: r.get(k) for k in ("id", "agent", "folder", "level", "asked_at")}
+                          for r in body.get("requests", [])]
+    else:
+        out["pending_error"] = body.get("error") or f"agent server returned {status}"
+    return out
+
+
+def request_folder(args: dict) -> dict:
+    """Ask for a folder and return at once. The agent server takes the channel
+    and the "did the owner start this" rule from the running turn."""
+    shared = folder_requests.read_shared(WORKSPACE)
+    if shared is None:
+        return {"status": "unavailable", "message": folder_requests.NOT_SHARING}
+    level = args.get("level") or "look"
+    folder = args.get("folder")
+    if isinstance(folder, str) and level in folder_requests.LEVELS:
+        entry = folder_requests.shared_already(shared, folder, level)
+        if entry:
+            return {"status": "shared", "mount": entry["mount"], "level": entry["level"],
+                    "path": folder_requests.mount_path(entry["mount"]),
+                    "message": "The folder is shared already. Nothing was asked."}
+
+    agent = KARAKOS_SHARD or KARAKOS_AGENT
+    if not agent:
+        return {"status": "error", "error": "No agent identity (KARAKOS_AGENT unset)"}
+    t_status, t_body = agent_server_request(
+        "GET", f"/agents/{urllib.parse.quote(agent, safe='')}/turn")
+    if t_status != 200 or not t_body.get("turn_id"):
+        return {"status": "error",
+                "error": t_body.get("error") or "No running turn to ask from"}
+    status, body = agent_server_request("POST", "/folders/requests", {
+        "agent": agent, "turn_id": str(t_body["turn_id"]), "reason": args.get("reason"),
+        "level": level, "folder": folder})
+    if status in (200, 201):
+        return {"status": "asked", "id": body.get("id"), "message": folder_requests.ASKED}
+    return {"status": body.get("status") or "error",
+            "error": body.get("error") or f"agent server returned {status}"}
+
+
 def ask_user(args: dict, sleep=time.sleep, monotonic=time.monotonic) -> dict:
     """Put a question to the user and block until they answer it.
 
@@ -1124,6 +1215,12 @@ def handle_core_tool(tool_name: str, args: dict) -> dict:
 
     if tool_name == "checklist":
         return checklist(args)
+
+    if tool_name == "shared_folders":
+        return shared_folders(args)
+
+    if tool_name == "request_folder":
+        return request_folder(args)
 
     if tool_name == "buzz":
         return buzz(args)
