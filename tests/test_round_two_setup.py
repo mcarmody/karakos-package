@@ -294,7 +294,7 @@ def test_create_custom_agent_script(tmp_path):
     assert res.returncode == 0, res.stderr
     prompt = (tmp_path / "agents" / "ledger" / "SYSTEM_PROMPT.md").read_text()
     assert "Keep the books." in prompt
-    assert "Voice: dry" in prompt
+    assert "Voice: Dry: some wit, no fuss." in prompt
     agents_yaml = (tmp_path / "config" / "agents.yaml").read_text()
     assert "name: Ledger" in agents_yaml
     assert "role: custom" in agents_yaml

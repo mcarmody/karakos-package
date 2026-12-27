@@ -730,11 +730,27 @@ def load_persona_files(agent: str) -> str:
 
 FIRST_MESSAGE_MARKER = ".first-message-pending"
 FIRST_GREETING_PREFIX = "first-greeting-"
+_FIRST_GREETING_REQUEUED: set[str] = set()
 FIRST_GREETING_PROMPT = (
     "This is your first boot after setup. Introduce yourself to the owner in "
     "#general using what you know from setup, offer one concrete first job, "
     "and ask only for what is missing."
 )
+
+
+def _is_recordable_greeting(text: str) -> bool:
+    """True when text is a genuine assistant greeting (never an error or filtered reply)."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped == GENERIC_TURN_ERROR:
+        return False
+    if "crashed while processing message from" in stripped:
+        return False
+    ok, _ = post_guard.post_decision(stripped)
+    return ok
 
 
 def first_message_marker_path(agent: str) -> Path:
@@ -823,6 +839,21 @@ async def maybe_send_first_greeting() -> bool:
 
     msg_id = f"{FIRST_GREETING_PREFIX}{agent}"
     if saved.get("agent") == agent and saved.get("text") and not saved.get("delivered"):
+        conn = _outbox_store() if "_outbox_store" in globals() else None
+        if conn is not None:
+            try:
+                existing = outbox_lib.find_by_queue_id(conn, msg_id)
+            except Exception as e:
+                log.warning(f"first greeting outbox lookup failed: {e}")
+                existing = None
+            if existing is not None:
+                status = existing.get("status")
+                if status == "delivered":
+                    record_first_greeting(agent, saved["text"], delivered=True)
+                    return False
+                if status in ("pending", "sending"):
+                    log.info(f"first greeting waiting in outbox (status={status})")
+                    return False
         try:
             discord_id = await post_to_discord(shard, channel_id, saved["text"],
                                                dead_letter=True, queue_message_id=msg_id)
@@ -850,6 +881,31 @@ async def maybe_send_first_greeting() -> bool:
         log.info(f"Queued first-boot greeting turn for {agent} ({msg_id})")
         return True
     except aiosqlite.IntegrityError:
+        if agent in _FIRST_GREETING_REQUEUED or (saved.get("agent") == agent and saved.get("text")):
+            return False
+        try:
+            async with db.execute(
+                "SELECT processed FROM message_queue WHERE message_id = ?",
+                (msg_id,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and row[0] not in (STATUS_QUEUED, STATUS_IN_PROGRESS):
+                await db.execute(
+                    """
+                    UPDATE message_queue
+                    SET processed = ?, response = NULL, processed_at = NULL,
+                        claimed_by = NULL, discord_response_id = NULL
+                    WHERE message_id = ?
+                    """,
+                    (STATUS_QUEUED, msg_id),
+                )
+                await db.commit()
+                _FIRST_GREETING_REQUEUED.add(agent)
+                msgqueue.notify(shard)
+                log.info(f"Re-queued failed first-boot greeting turn for {agent} ({msg_id})")
+                return True
+        except Exception as e:
+            log.warning(f"first greeting requeue failed: {e}")
         return False
     except Exception as e:
         log.warning(f"first greeting enqueue failed: {e}")
@@ -2538,7 +2594,13 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
     # Suppress-embeds (6.2): text posts only; post_discord_payload never sets it.
     flags = discord_ux.SUPPRESS_EMBEDS if ux.suppress_embeds else 0
 
-    if queue_message_id and queue_message_id.startswith(FIRST_GREETING_PREFIX):
+    is_greeting = bool(
+        queue_message_id
+        and queue_message_id.startswith(FIRST_GREETING_PREFIX)
+        and ok
+        and _is_recordable_greeting(rendered)
+    )
+    if is_greeting:
         record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=False)
 
     if dead_letter:
@@ -2564,7 +2626,7 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
                 try:
                     row = outbox_lib.get(conn, rid)
                     res = await outbox_send_row(row) if row else None
-                    if res and queue_message_id and queue_message_id.startswith(FIRST_GREETING_PREFIX):
+                    if res and is_greeting:
                         record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=True)
                     return res
                 except Exception as e:
@@ -2572,7 +2634,7 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
                     return None
 
     res = await _post_direct(agent, token, channel_id, rendered, reply_to, flags, embeds)
-    if res and queue_message_id and queue_message_id.startswith(FIRST_GREETING_PREFIX):
+    if res and is_greeting:
         record_first_greeting(queue_message_id[len(FIRST_GREETING_PREFIX):], rendered, delivered=True)
     return res
 

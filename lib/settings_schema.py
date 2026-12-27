@@ -56,6 +56,13 @@ VOICE_SUBLABELS = (
     ("formal", "Polite and complete"),
 )
 
+VOICE_DESCRIPTIONS = {
+    "plain": "Plain: short, no small talk.",
+    "warm": "Warm: friendly, still brief.",
+    "dry": "Dry: some wit, no fuss.",
+    "formal": "Formal: polite and complete.",
+}
+
 CHANGE_RULE_CHOICES = (
     ("ask", "Ask me first"),
     ("go", "Go ahead, then tell me"),

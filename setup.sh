@@ -319,6 +319,11 @@ main() {
     echo "================================"
     echo
 
+    FIRST_INSTALL=0
+    if [ ! -f "$AGENTS_CONFIG" ]; then
+        FIRST_INSTALL=1
+    fi
+
     if [ -n "$ANSWERS_FILE" ]; then
         load_answers
     fi
@@ -640,8 +645,12 @@ for item in items:
         try:
             made = discord_conn.create_channel(token, guild_id, ch_name)
             ch_id = str(made.get("id", ""))
-        except Exception as exc:
-            failures.append(f"{display}: could not create channel #{ch_name} ({type(exc).__name__})")
+        except Exception:
+            failures.append(
+                f"{display} was not made, because its Discord channel could not be created. "
+                "Ask your assistant to add it later."
+            )
+            continue
     if ch_id:
         channels_data.setdefault("channels", {})[ch_name] = {"id": ch_id}
         channels_path.write_text(json.dumps(channels_data, indent=2) + "\n", encoding="utf-8")
@@ -695,8 +704,12 @@ PY
             # First-boot onboarding: the primary only.
             cp "agents/templates/onboarding.md" "agents/${agent}/onboarding.md"
             if [ -n "$ANSWERS_FILE" ]; then
+                MARK_FLAG=()
+                if [ "$FIRST_INSTALL" = 1 ]; then
+                    MARK_FLAG=(--mark-first-message)
+                fi
                 python3 "${SCRIPT_DIR}/lib/persona_files.py" "$ANSWERS_FILE" \
-                    --workspace "${SCRIPT_DIR}" --agent "${agent}" --mark-first-message \
+                    --workspace "${SCRIPT_DIR}" --agent "${agent}" "${MARK_FLAG[@]}" \
                     || warn "could not write initial persona files"
             fi
         else

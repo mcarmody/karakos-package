@@ -22,13 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings_schema as schema  # noqa: E402
+import setup_answers as sa  # noqa: E402
 
-VOICE_DESCRIPTIONS = {
-    "plain": "Plain: short, no small talk.",
-    "warm": "Warm: friendly, still brief.",
-    "dry": "Dry: some wit, no fuss.",
-    "formal": "Formal: polite and complete.",
-}
+VOICE_DESCRIPTIONS = schema.VOICE_DESCRIPTIONS
 
 CHANGE_RULE_TEXT = {
     "ask": (
@@ -174,9 +170,10 @@ def main(argv=None) -> int:
                     help="Create .first-message-pending marker in the persona directory")
     args = ap.parse_args(argv)
 
-    answers = json.loads(Path(args.answers).read_text(encoding="utf-8"))
-    if not isinstance(answers, dict):
-        print("answers file must be a JSON object", file=sys.stderr)
+    answers, errors = sa.load(args.answers)
+    if errors:
+        for err in errors:
+            print(err, file=sys.stderr)
         return 2
     write_persona_files(Path(args.workspace), args.agent, answers,
                         mark_first_message=args.mark_first_message)

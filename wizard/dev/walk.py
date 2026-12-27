@@ -128,8 +128,15 @@ def main():
             srv.terminate(); srv.wait(); pg.wait_for_timeout(200); go("limits"); fill("cost_monthly_limit", "400"); pg.wait_for_selector(".banner:visible"); snap("offline", False); need(pg.locator('main [name="cost_monthly_limit"]').input_value() == "400", "an unsaved value was lost"); ctx.close()
             srv = serve("--filled", "--fail"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); snap("welcome-back", False)
             go("review"); click("Install Karakos"); pg.wait_for_timeout(700); snap("installing", False); pg.wait_for_selector("text=The installation stopped"); pg.locator("main summary").click(); snap("install-failed"); ctx.close(); srv.terminate(); srv.wait()
-            srv = serve("--filled"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); go("review"); click("Install Karakos"); pg.wait_for_timeout(500); pg.reload(); pg.wait_for_selector("#pw", timeout=15000); snap("done", False)
-            need("password" in pg.locator("#pw").inner_text(), "no password on the last page"); pg.on("dialog", lambda d: d.accept()); pg.reload(); pg.wait_for_selector("text=shown once already"); snap("done-again", False)
+            srv = serve("--filled"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); go("review"); click("Install Karakos"); pg.wait_for_timeout(500); pg.reload(); pg.wait_for_selector("#pw", timeout=15000); pg.wait_for_timeout(400); snap("done", False)
+            need("password" in pg.locator("#pw").inner_text(), "no password on the last page")
+            if o.server == "mock":
+                need("Good evening, Maya" in pg.locator("main").inner_text(), "no greeting quote on the last page")
+            pg.on("dialog", lambda d: d.accept()); pg.reload(); pg.wait_for_selector("text=shown once already"); snap("done-again", False); ctx.close(); srv.terminate(); srv.wait()
+            if o.server == "mock":
+                srv = serve("--filled", "--port-taken"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); go("review"); pg.wait_for_selector("text=is already in use", timeout=8000); snap("review-port-taken"); need("Choose a different port" in pg.locator("main").inner_text(), "port question missing on review"); ctx.close(); srv.terminate(); srv.wait()
+                srv = serve("--filled", "--no-greeting"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); go("review"); click("Install Karakos"); pg.wait_for_timeout(500); pg.reload(); pg.wait_for_selector("#pw", timeout=15000); pg.wait_for_timeout(400); snap("done-no-greeting", False); need("Good evening, Maya" not in pg.locator("main").inner_text(), "greeting appeared with --no-greeting"); ctx.close(); srv.terminate(); srv.wait()
+                srv = serve("--filled", "--extra-agent-failed"); ctx, pg = fresh(); pg.goto(f"{base}/dev/reset"); pg.wait_for_selector("h1"); go("review"); click("Install Karakos"); pg.wait_for_timeout(500); pg.reload(); pg.wait_for_selector("#pw", timeout=15000); pg.wait_for_selector("text=Some extra agents were not finished", timeout=8000); pg.wait_for_timeout(400); snap("done-extra-agent-failed", False); need("Ledger was not made" in pg.locator("main").inner_text(), "failed extra agent missing on last page"); ctx.close(); srv.terminate(); srv.wait()
         finally:
             srv.terminate(); br.close()
     for x in dict.fromkeys(found): print(" -", x)

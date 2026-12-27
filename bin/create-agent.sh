@@ -105,6 +105,10 @@ echo "Creating agent: $AGENT_NAME (template=$TEMPLATE, model=$MODEL)"
 
 # Create directory structure
 AGENT_DIR="$WORKSPACE_ROOT/agents/$AGENT_NAME"
+CREATED_AGENT_DIR=false
+CREATED_INBOX_DIR=false
+[[ ! -d "$AGENT_DIR" ]] && CREATED_AGENT_DIR=true
+[[ ! -d "$WORKSPACE_ROOT/inbox/$AGENT_NAME" ]] && CREATED_INBOX_DIR=true
 mkdir -p "$AGENT_DIR/persona" "$AGENT_DIR/inbox" "$AGENT_DIR/journal"
 
 # Load system config
@@ -157,18 +161,25 @@ cp "$TEMPLATE_PATH" "$AGENT_DIR/SYSTEM_PROMPT.md"
 # For custom agents, substitute job and voice safely using Python (no shell expansion).
 if [[ "$TEMPLATE" == "custom" ]]; then
     PROMPT_PATH="$AGENT_DIR/SYSTEM_PROMPT.md" \
+    REGISTRY_LIB="$REGISTRY_LIB" \
     CUSTOM_JOB="$CUSTOM_JOB" \
     CUSTOM_VOICE="$CUSTOM_VOICE" \
     python3 - <<'PY'
 import os
+import sys
 from pathlib import Path
+
+sys.path.insert(0, os.environ["REGISTRY_LIB"])
+import settings_schema as schema
 
 p = Path(os.environ["PROMPT_PATH"])
 text = p.read_text(encoding="utf-8")
 job = os.environ.get("CUSTOM_JOB", "").strip() or "Help with tasks in your assigned channel."
+job_block = f"<!-- begin:literal -->\n{job}\n<!-- end:literal -->"
 voice = os.environ.get("CUSTOM_VOICE", "").strip()
-voice_text = f"Voice: {voice}" if voice else "Talk like the main assistant."
-text = text.replace("{{CUSTOM_JOB}}", job).replace("{{CUSTOM_VOICE}}", voice_text)
+voice_desc = schema.VOICE_DESCRIPTIONS.get(voice, voice)
+voice_text = f"Voice: {voice_desc}" if voice else "Talk like the main assistant."
+text = text.replace("{{CUSTOM_JOB}}", job_block).replace("{{CUSTOM_VOICE}}", voice_text)
 p.write_text(text, encoding="utf-8")
 PY
 fi
@@ -201,7 +212,7 @@ echo "  System prompt generated from $TEMPLATE template"
 # Register in agents.yaml (unless ephemeral). write_agent appends/edits via
 # lib/registry.py, validates the result, and preserves existing comments.
 if [[ "$EPHEMERAL" == "false" ]]; then
-    REGISTRY_LIB="$REGISTRY_LIB" \
+    if ! REGISTRY_LIB="$REGISTRY_LIB" \
     WORKSPACE_ROOT="$WORKSPACE_ROOT" \
     AGENT_NAME="$AGENT_NAME" \
     DISPLAY_NAME="$DISPLAY_NAME" \
@@ -244,6 +255,15 @@ except registry.RegistryError as e:
     print(e, file=sys.stderr)
     sys.exit(1)
 PY
+    then
+        if [[ "$CREATED_AGENT_DIR" == "true" ]]; then
+            rm -rf "$AGENT_DIR"
+        fi
+        if [[ "$CREATED_INBOX_DIR" == "true" ]]; then
+            rm -rf "$WORKSPACE_ROOT/inbox/$AGENT_NAME"
+        fi
+        exit 1
+    fi
     echo "  Registered in agents.yaml"
 fi
 
