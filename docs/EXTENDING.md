@@ -323,13 +323,14 @@ The system can modify itself through the builder agent:
 4. Owner merges the PR
 5. `config/protected-paths.json` decides what the builder may touch
 
-That file has three lists, not one. **Tier 1** is a hard block — `system/`,
-`config/`, `.karakos/`, `Dockerfile`, and the four `bin/` scripts that own
-process lifecycle. **Tier 2** requires review: the rest of `bin/`,
-`agents/templates/`, `mcp/tools-server.py`. **Overrides** are always writable
+That file has three lists, not one. **Tier 1** is a hard block: the secrets
+and the rules that guard them (`system/`, `.karakos/`, `config/.env`,
+`config/secrets/` and the files that wire the hooks). **Tier 2** is allowed and
+logged: the rest of `bin/` and `config/`, `Dockerfile`, `agents/templates/`,
+`mcp/tools-server.py`. **Overrides** are always writable
 even though they sit under a protected prefix: `agents/*/persona/`,
 `agents/*/journal/`, `agents/*/inbox/` — which is what lets an agent maintain
-its own persona and journal without being handed its own process lifecycle.
+its own persona and journal without a log entry for each edit.
 
 ### What Requires Restart
 

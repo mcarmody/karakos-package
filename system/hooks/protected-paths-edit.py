@@ -13,7 +13,9 @@ edit happens.
   * Bash: every non-option argument of tee, cp, mv, rm, sed, install, ln,
     truncate, dd (also the value after of=), chmod, chown and patch is checked
     as a path. `sed` counts only when it edits in place (-i, --in-place); without
-    that it only reads. Relative paths resolve against the payload `cwd`, else the root.
+    that it only reads. A directory that holds a tier 1 path counts as tier 1 (`rm -r
+    config`), except as the destination of cp, mv, install or ln: there the file that
+    would land in it is checked. Relative paths resolve against the payload `cwd`, else the root.
 
 Order: unprotected override (allow, no log) -> tier 1 (deny, unless an owner-approved
 grant covers the path for this agent: allow, logged as "granted" with its ask_id; see
@@ -59,6 +61,14 @@ _BASH_WRITERS = {"tee", "cp", "mv", "rm", "sed", "install", "ln", "truncate",
                  "dd", "chmod", "chown", "patch"}
 
 
+# Commands whose last argument may be a directory that receives the others by name.
+_INTO_DIR = {"cp", "mv", "install", "ln"}
+
+
+class _Target(str):
+    """A path a Bash command names. Unlike a file tool's path it may be a whole directory."""
+
+
 def _load_rules():
     """The matching code of system/check-protected-paths.py (hyphenated name)."""
     path = os.path.join(os.path.dirname(HERE), "check-protected-paths.py")
@@ -80,7 +90,10 @@ def _classify(path, root_real, rules, cfg):
         return None, 0
     if rules.is_override(rel, cfg.get("unprotected_overrides", [])):
         return rel, 0
-    if rules.check_tier1(rel, cfg.get("tier1_protected", [])):
+    tier1 = cfg.get("tier1_protected", [])
+    if rules.check_tier1(rel, tier1):
+        return rel, 1
+    if isinstance(path, _Target) and any(p.startswith(rel + "/") for p in tier1):
         return rel, 1
     if rules.check_tier2(rel, cfg.get("tier2_review_required", [])):
         return rel, 2
@@ -122,6 +135,7 @@ def _bash_paths(payload, root):
             continue
         if name == "sed" and not _sed_edits_in_place(argv[1:], bashcmd, home):
             continue
+        found = []
         for word in argv[1:]:
             text = str(word)
             if name == "dd" and text.startswith("of="):
@@ -134,10 +148,14 @@ def _bash_paths(payload, root):
                     continue
                 expanded = text
                 matches = glob.glob(os.path.join(base, expanded))
-                out.extend(matches)
+                found.extend(matches)
                 continue
             if expanded:
-                out.append(os.path.join(base, expanded))  # absolute paths win
+                found.append(os.path.join(base, expanded))  # absolute paths win
+        if name in _INTO_DIR and len(found) > 1 and os.path.isdir(found[-1]):
+            dest = found.pop()
+            found += [os.path.join(dest, os.path.basename(src.rstrip("/"))) for src in found]
+        out.extend(_Target(f) for f in found)
     return out
 
 
@@ -211,7 +229,7 @@ def main() -> None:
     for target in targets:
         try:
             if not os.path.isabs(target):
-                target = os.path.join(root_real, target)
+                target = type(target)(os.path.join(root_real, target))
             rel, tier = _classify(target, root_real, rules, cfg)
         except Exception:
             continue

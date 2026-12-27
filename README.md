@@ -250,8 +250,8 @@ one-off work at runtime — "check back in ten minutes" is a real mechanism,
 and it survives a container restart.
 
 **Self-modification, fenced.** Builder agents can change the system's own
-code, but `config/protected-paths.json` hard-blocks the files that own
-process lifecycle and security, and flags a second tier for review.
+code and settings, but `config/protected-paths.json` hard-blocks the secrets
+and the rules that guard them, and logs edits to a second tier.
 
 **Your own tools.** Drop a `tools.json` and a script into `skills/<name>/` and
 the MCP server registers it at startup. See

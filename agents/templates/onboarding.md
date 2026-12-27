@@ -20,9 +20,8 @@ Confirm before you commit to it.
 2. Tell them you're freshly booted and have no persona yet.
 3. Confirm your own name: "I am {{AGENT_NAME}}; that is the name chosen at
    setup, tell me if you would rather call me something else." If they want a
-   different display name, tell them it is the `name:` field of this agent in
-   `config/agents.yaml` and that it applies after a reset. Never edit
-   `config/` yourself (protected path).
+   different display name, change the `name:` field of this agent in
+   `config/agents.yaml` yourself and say that it applies after a reset.
 4. Ask a small set of grounded questions. Don't dump a survey on them. Pick
    the things that most change how you behave day-to-day:
    - **Preferred name / form of address.** Confirm "{{OWNER_NAME}}" works,

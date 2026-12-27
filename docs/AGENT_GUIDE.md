@@ -162,7 +162,7 @@ PreToolUse hook `system/hooks/protected-paths-edit.py` runs on `Edit`, `Write`, 
 - Paths in `unprotected_overrides` (persona, journal, inbox) are allowed and not logged.
 - It applies to agents only (`KARAKOS_AGENT` is set). An operator's own `claude` session is not restricted.
 - Symlinks are resolved first, so a link to a protected file is protected. Paths outside the workspace are not.
-- Known gap: shell redirections (`echo x > bin/relay.py`) and interpreters that write files themselves (`python -c`, `perl -i`) are not detected. Commit-time protection still applies.
+- Known gap: shell redirections (`echo x > config/hooks.json`) and interpreters that write files themselves (`python -c`, `perl -i`) are not detected. Commit-time protection still applies.
 
 ## Private memory
 
@@ -239,12 +239,14 @@ Skills for one household belong in that install; one that is generally useful ca
 be proposed upstream.
 
 **What protected paths block.** `config/protected-paths.json` is enforced by a
-pre-commit hook (`system/check-protected-paths.py`). Tier 1 (`system/`,
-`config/`, `.karakos/`, `Dockerfile`, `bin/agent-server.py`, `bin/relay.py`,
-`bin/entrypoint.sh`, `bin/scheduler.py`, `bin/hooks-sync.py`) cannot be committed
+pre-commit hook (`system/check-protected-paths.py`). Tier 1 is the secrets
+and the rules that guard them (`system/`, `.karakos/`, `config/.env`, `config/secrets/`,
+`config/protected-paths.json`, `config/hooks.json`, `config/claude-settings.json`,
+`config/secrets-allow.txt`, `bin/hooks-sync.py`, `lib/paths.py`). It cannot be committed
 by an agent inside the container workspace, where the hook is installed. A clone on
-the host has no hook, so there the rule is yours to keep and PR review is the gate. Tier 2 (rest of `bin/`, `agents/templates/`, `agents/CORE.md`,
-`agents/HOUSE_STYLE.md`, `mcp/tools-server.py`) needs owner review. Persona,
+the host has no hook, so there the rule is yours to keep and PR review is the gate. Tier 2 (the rest of `bin/`
+and `config/`, `Dockerfile`, `agents/templates/`, `agents/CORE.md`, `agents/HOUSE_STYLE.md`,
+`mcp/tools-server.py`) is yours to change in this install, and every edit is logged. Persona,
 journal and inbox files are always writable. If a commit is blocked, stop and
 report the path and the change you wanted; do not bypass the hook or edit the
 protection list. A change to a tier 1 file reaches users only through a PR a
@@ -339,9 +341,9 @@ The loop an agent runs to improve its own install: change the code in a fork, ge
 reviewed, merge, upgrade. The agent does not widen its own permissions to do this.
 
 - **Work in a separate clone outside the install**, for example `~/karakos-dev`, made
-  from your fork. The protected-path edit guard (`system/hooks/protected-paths-edit.py`)
+  from your fork: `bin/native-upgrade.sh` refuses to run over local changes to tracked files. The protected-path edit guard (`system/hooks/protected-paths-edit.py`)
   only checks paths under the install's `WORKSPACE_ROOT`, so a clone outside it is
-  free to edit. The live install stays protected: do not edit the live checkout, except under an
+  free to edit. In the live checkout, tier 1 paths need an
   approved grant (see [Editing your live install](#editing-your-live-install)).
 - **Open PRs against `develop`.** If a PR touches a tier-1 path (listed in
   `config/protected-paths.json`), say so in the first line of the PR body:

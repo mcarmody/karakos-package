@@ -763,18 +763,20 @@ item.
 **Tier 1 — hard block.** A builder agent cannot commit these at all:
 
 ```
-system/   config/   .karakos/   Dockerfile
-bin/agent-server.py   bin/relay.py   bin/entrypoint.sh   bin/scheduler.py
-config/protected-paths.json
+system/   .karakos/   config/.env   config/secrets/
+config/protected-paths.json   config/hooks.json   config/claude-settings.json
+config/secrets-allow.txt   bin/hooks-sync.py   lib/paths.py
 ```
 
-**Tier 2 — review required:** `bin/`, `agents/templates/`,
-`mcp/tools-server.py`.
+**Tier 2 — allowed and logged:** the rest of `bin/` and `config/`, `Dockerfile`,
+`agents/templates/`, `agents/CORE.md`, `agents/HOUSE_STYLE.md`,
+`mcp/tools-server.py`. An agent may configure and change its own system. This is
+a logged guard rail, not a sandbox: the programs run as the same user.
 
 **Overrides — always writable**, even though they sit under a protected
 prefix: `agents/*/persona/`, `agents/*/journal/`, `agents/*/inbox/`. That
-carve-out is what lets an agent maintain its own persona and journal without
-being handed the keys to its own process lifecycle.
+carve-out is what lets an agent maintain its own persona and journal without a
+log entry for each edit.
 
 ## Data layout
 

@@ -55,7 +55,7 @@ Every PR targets `develop`. Never push to `main` or `develop`.
 
 ## 5. Protected paths
 
-Tier 1 paths (`system/`, `config/`, `bin/agent-server.py`, `bin/relay.py` and the others
+Tier 1 paths (`system/`, `.karakos/`, `config/.env`, `config/hooks.json` and the others
 listed in `config/protected-paths.json`) need the maintainer's explicit go-ahead and a
 review note. If a commit is blocked, stop and report the path. Do not use `--no-verify`.
 
