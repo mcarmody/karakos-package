@@ -12,7 +12,8 @@ edit happens.
     (tool_input.notebook_path): the target path is checked.
   * Bash: every non-option argument of tee, cp, mv, rm, sed, install, ln,
     truncate, dd (also the value after of=), chmod, chown and patch is checked
-    as a path. Relative paths resolve against the payload `cwd`, else the root.
+    as a path. `sed` counts only when it edits in place (-i, --in-place); without
+    that it only reads. Relative paths resolve against the payload `cwd`, else the root.
 
 Order: unprotected override (allow, no log) -> tier 1 (deny, unless an owner-approved
 grant covers the path for this agent: allow, logged as "granted" with its ask_id; see
@@ -37,7 +38,7 @@ Only the relay may write that file; `bin/edit-grant.py list` shows your grants.
 
 Known gap: shell redirections (`>`, `>>`) are dropped by lib/bashcmd.py, so
 `echo x > bin/relay.py` is not detected. Nor are interpreters that write files
-themselves (python -c, perl -i, awk, ...). Edit/Write/MultiEdit/NotebookEdit
+themselves (python -c, perl -i, awk, the w command of sed, ...). Edit/Write/MultiEdit/NotebookEdit
 and the listed commands are covered; this is a guard rail, not a sandbox.
 """
 from __future__ import annotations
@@ -86,6 +87,26 @@ def _classify(path, root_real, rules, cfg):
     return rel, 0
 
 
+def _sed_edits_in_place(words, bashcmd, home):
+    """True when a sed call carries -i or --in-place, alone or in a cluster (-ni, -Ei.bak).
+    An option that cannot be resolved (`sed $OPTS file`) counts as an edit."""
+    for word in words:
+        text = bashcmd.expand_word(word, os.environ, home)
+        if text is None:
+            if getattr(word, "glob", False):
+                continue
+            return True
+        if text.startswith("--i"):  # getopt accepts any unambiguous prefix
+            return True
+        if text.startswith("-") and not text.startswith("--"):
+            for ch in text[1:]:
+                if ch == "i":
+                    return True
+                if ch in "efl":  # the rest of the word is this option's value
+                    break
+    return False
+
+
 def _bash_paths(payload, root):
     import bashcmd
     cmd = (payload.get("tool_input") or {}).get("command")
@@ -98,6 +119,8 @@ def _bash_paths(payload, root):
     for argv in bashcmd.commands(cmd):
         name = os.path.basename(str(argv[0]))
         if name not in _BASH_WRITERS:
+            continue
+        if name == "sed" and not _sed_edits_in_place(argv[1:], bashcmd, home):
             continue
         for word in argv[1:]:
             text = str(word)

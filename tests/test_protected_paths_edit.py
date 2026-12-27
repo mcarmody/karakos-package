@@ -112,6 +112,21 @@ def test_bash_sed_in_place_denied(root):
     assert decision(res)["permissionDecisionReason"] == REASON.format("bin/relay.py")
 
 
+@pytest.mark.parametrize("cmd", [
+    "sed -n 1,40p bin/relay.py", "sed s/a/b/ bin/relay.py", "sed -E -e s/i/x/ bin/relay.py",
+    "sed -nes/i/x/p bin/relay.py"])
+def test_bash_sed_that_only_reads_is_allowed(root, cmd):
+    assert run(root, bash(cmd, cwd=root)).stdout == "" and log_lines(root) == []
+
+
+@pytest.mark.parametrize("cmd", [
+    "sed -i.bak s/a/b/ bin/relay.py", "sed -ni 1p bin/relay.py", "sed -Ei s/a/b/ bin/relay.py",
+    "sed --in-place=.bak s/a/b/ bin/relay.py", "sed -e s/a/b/ bin/relay.py -i",
+    "sed $UNSET_OPTS s/a/b/ bin/relay.py"])
+def test_bash_every_spelling_of_sed_in_place_denied(root, cmd):
+    assert decision(run(root, bash(cmd, cwd=root)))["permissionDecision"] == "deny"
+
+
 def test_bash_relative_path_defaults_to_root(root):
     assert decision(run(root, bash("rm bin/relay.py")))["permissionDecision"] == "deny"
 

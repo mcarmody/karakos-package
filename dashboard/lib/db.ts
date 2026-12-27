@@ -7,10 +7,10 @@ import { join } from "path";
 import { homedir } from "os";
 
 export const WORKSPACE_ROOT = process.env.WORKSPACE_ROOT || join(homedir(), ".karakos/workspace");
-// The agent-server's database (messages, turns, memory graph). Set
-// AGENT_SERVER_DB_PATH to point at it; the default matches a bare-metal layout.
+// The agent-server's database (messages, turns, costs). The default is where
+// bin/agent-server.py creates it; AGENT_SERVER_DB_PATH overrides it.
 export const AGENT_SERVER_DB =
-  process.env.AGENT_SERVER_DB_PATH || join(homedir(), ".karakos/data/agent-server.db");
+  process.env.AGENT_SERVER_DB_PATH || join(WORKSPACE_ROOT, "data/memory/agent-server.db");
 // Dashboard-owned: no other process writes here. First table:
 // push_subscriptions (lib/push-subscriptions.ts).
 export const DASHBOARD_DB = join(WORKSPACE_ROOT, "data/dashboard.db");

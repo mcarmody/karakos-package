@@ -44,7 +44,7 @@
   "github_token": "",
   "github_repos": "",
 
-  "memory_max_episodes": "15",
+  "memory_max_episodes": "0",
   "memory_decay_rate": "0.25",
   "message_retention_days": "90",
   "tool_audit_retention_days": "30",

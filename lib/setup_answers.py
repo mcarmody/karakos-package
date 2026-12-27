@@ -44,7 +44,7 @@ MONEY = tuple(f.key for f in _ALL_FIELDS if f.type == "money")
 _PORT_FIELDS = {"mail_imap_port", "mail_smtp_port", "dashboard_port", "agent_server_port"}
 _FRACTION_FIELDS = {"cost_warning_threshold"}
 _NON_NEGATIVE_FLOAT_FIELDS = {"memory_decay_rate"}
-_NON_NEGATIVE_INT_FIELDS = {"outage_alert_after_s"}
+_NON_NEGATIVE_INT_FIELDS = {"outage_alert_after_s", "memory_max_episodes"}
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CTRL_NO_NL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
 

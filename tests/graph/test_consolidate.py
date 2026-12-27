@@ -107,6 +107,12 @@ def test_per_day_cap_at_creation(store, tmp_path, monkeypatch):
     assert go(store, tmp_path)["episodes"]["created"] == 0  # same selection on re-run
 
 
+def test_no_daily_limit_by_default(store, tmp_path):
+    write_messages(tmp_path, [msg(0, f"m{h}", hour=h) for h in range(20)])
+    stats = go(store, tmp_path)
+    assert stats["episodes"]["created"] == 20 and stats["episodes"]["over_cap"] == 0
+
+
 def test_scoring_failure_keeps_episode_above_cutoff(store, tmp_path):
     write_messages(tmp_path, [msg(0, "hello"), msg(30, "again")])
     stats = go(store, tmp_path, score_fn=lambda s: None)

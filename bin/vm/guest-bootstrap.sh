@@ -40,6 +40,7 @@ cd /
 APT_PACKAGES=(
     git jq curl ca-certificates openssl lsof psmisc
     python3 python3-venv python3-pip python3-dev build-essential python3-yaml dbus-user-session
+    gh
 )
 
 json_escape() {
