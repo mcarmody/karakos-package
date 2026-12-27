@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
-import { agentAllowed, permissionsFor } from "@/lib/permissions";
+import { isAuthenticated, unauthorizedResponse } from "@/lib/api";
 import { enqueueForAgent } from "@/lib/agentEnqueue";
 import { sanitizeAttachments } from "@/lib/chatAttachments";
+import { speaker } from "@/lib/chatIdentity";
+import { DIRECT_PREFIX, forbidden, unreachable, visibleChannels } from "@/lib/visibleChannels";
 
 export async function POST(request: NextRequest) {
   const session = request.cookies.get("karakos_session")?.value;
@@ -10,12 +11,9 @@ export async function POST(request: NextRequest) {
     return unauthorizedResponse();
   }
 
-  const user = sessionUser(session);
-  const perms = permissionsFor(user);
-
   try {
     const body = await request.json();
-    const { agent, content, mentions_agent, channel, channel_id, mirror_to_discord } = body;
+    const { content, mentions_agent } = body;
 
     // Attachments (same shape the chat relay writes). Content may be empty
     // when an image is sent alone; the agent still needs a text line.
@@ -26,56 +24,41 @@ export async function POST(request: NextRequest) {
         : attachments.length
           ? "(attachment)"
           : "";
+    const channelId = typeof body.channel_id === "string" ? body.channel_id.trim() : "";
 
-    if (!agent || !text) {
-      return NextResponse.json(
-        { error: "Missing agent or content" },
-        { status: 400 }
-      );
+    if (!channelId || !text) {
+      return NextResponse.json({ error: "Missing channel_id or content" }, { status: 400 });
     }
 
-    // Per-account agent allowlist: middleware can't see the POST body, so
-    // the target check lives here. UI hiding (the filtered /api/agents
-    // picker) is courtesy — this is the boundary.
-    if (!agentAllowed(perms, agent)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    // The browser names a channel and nothing else. Its name and its agent come
+    // from the server's list; middleware cannot see the body, so this is the
+    // boundary.
+    const view = await visibleChannels(session);
+    if (!view) return unreachable();
+    const channel = view.channel(channelId);
+    if (!channel || !channel.default_agent || !view.mayUseAgent(channel.default_agent)) {
+      return forbidden();
     }
-
-    // Send to whatever the session picker chose, literally.
-    const targetAgent = agent;
-
-    // Restricted accounts speak as themselves, not as the owner.
-    const restricted = perms.agents !== "*";
-    const ownerName = restricted && user ? user : process.env.OWNER_NAME || "User";
-    const ownerId = restricted ? "0" : process.env.OWNER_DISCORD_ID || "0";
-
+    const direct = channel.direct || channel.id.startsWith(DIRECT_PREFIX);
+    const who = speaker(view.user, view.restricted);
     const messageId = `dash-${Date.now()}-${Math.floor(Math.random() * 65536)}`;
 
-    const targetChannel =
-      typeof channel === "string" && channel.trim() ? channel.trim().replace(/^#/, "") : "dashboard";
-    const targetChannelId =
-      typeof channel_id === "string" && channel_id.trim() ? channel_id.trim() : "0";
-    const shouldMirror =
-      typeof mirror_to_discord === "boolean"
-        ? mirror_to_discord
-        : targetChannelId !== "0";
-
     const payload = {
-      agent: targetAgent,
-      channel: targetChannel,
-      channel_id: targetChannelId,
-      server: shouldMirror ? "discord" : "dashboard",
-      author: ownerName,
-      author_id: ownerId,
+      agent: channel.default_agent,
+      channel: direct ? "dashboard" : channel.name,
+      channel_id: direct ? "0" : channel.id,
+      server: direct ? "dashboard" : "discord",
+      author: who.name,
+      author_id: who.id,
       is_bot: false,
       content: text,
       message_id: messageId,
-      mirror_to_discord: shouldMirror,
+      mirror_to_discord: !direct,
       // Sent as an ARRAY, not a string: the agent-server serialises this field
       // itself, and a pre-stringified value would be double-encoded.
       ...(attachments.length ? { attachments } : {}),
       // Steering-interrupt gate. Default true preserves prior behavior for any
-      // caller that doesn't send the field; ChatSurface sends it explicitly
+      // caller that doesn't send the field; the page sends it explicitly
       // based on the confirm-to-interrupt modal.
       mentions_agent: typeof mentions_agent === "boolean" ? mentions_agent : true,
     };
@@ -86,10 +69,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(data, { status: status || 502 });
     }
     return NextResponse.json({ ...data, message_id: messageId });
-  } catch (error) {
-    return NextResponse.json(
-      { error: "Failed to send message" },
-      { status: 500 }
-    );
+  } catch {
+    return NextResponse.json({ error: "Failed to send message" }, { status: 500 });
   }
 }

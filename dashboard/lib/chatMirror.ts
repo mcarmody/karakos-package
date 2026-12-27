@@ -12,24 +12,6 @@ export interface ChatReaction {
   count: number;
 }
 
-export interface ChatAttachmentMeta {
-  id?: string;
-  filename: string;
-  size: number;
-  content_type: string;
-  url: string;
-  local_path?: string;
-}
-
-export interface ChannelInfo {
-  name: string;
-  id: string;
-  default_agent: string;
-  description?: string;
-  is_private?: boolean;
-  missing_manage_webhooks?: boolean;
-}
-
 export interface TurnCardItem {
   text: string;
   status: "pending" | "active" | "done" | "failed";
@@ -110,20 +92,6 @@ export function formatCardDuration(seconds: number | null | undefined): string {
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return rem === 0 ? `${h} h` : `${h} h ${rem} min`;
-}
-
-/** Stable comparison of two SQLite UTC timestamps + message IDs (ascending). */
-export function compareMsgKeys(
-  a: { ts: string; messageId: string },
-  b: { ts: string; messageId: string }
-): number {
-  const normA = a.ts.replace("T", " ").replace(/Z$/, "");
-  const normB = b.ts.replace("T", " ").replace(/Z$/, "");
-  if (normA < normB) return -1;
-  if (normA > normB) return 1;
-  if (a.messageId < b.messageId) return -1;
-  if (a.messageId > b.messageId) return 1;
-  return 0;
 }
 
 /** Safe day-line label matching round-two design. */

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { isAuthenticated, sessionUser } from "@/lib/api";
 import { agentAllowed, permissionsFor } from "@/lib/permissions";
+import { queueRowAllowed } from "@/lib/visibleChannels";
 import { AGENT_SERVER_DB } from "@/lib/db";
 
 // Mirror of bin/agent-server.py status constants.
@@ -53,6 +54,7 @@ export async function GET(request: NextRequest) {
       }
 
       let lastSize = 0;
+      let channelChecked = false;
       // Typed turn events (thinking / interstitial / tool) written by the
       // supervisor's dashboard_events_pump. Cursor is the last relayed
       // rowid. The table may not exist yet on a fresh DB — the query is
@@ -97,7 +99,7 @@ export async function GET(request: NextRequest) {
         polling = true;
         try {
           const row = await db.get(
-            "SELECT agent, response, processed FROM message_queue WHERE message_id = ?",
+            "SELECT * FROM message_queue WHERE message_id = ?",
             messageId
           );
 
@@ -106,11 +108,16 @@ export async function GET(request: NextRequest) {
           // Never relay another principal's agent traffic — a restricted
           // account replaying someone else's message_id gets a typed
           // forbidden event and the stream closes.
-          if (!agentAllowed(perms, (row.agent as string) || "")) {
+          if (
+            !agentAllowed(perms, (row.agent as string) || "") ||
+            (!channelChecked && !(await queueRowAllowed(session, row)))
+          ) {
             send({ done: true, status: "forbidden" });
             await cleanup("forbidden");
             return;
           }
+
+          channelChecked = true;
 
           // Relay typed events BEFORE the final-text chunk check so the
           // client's ordering matches emission order (thinking and

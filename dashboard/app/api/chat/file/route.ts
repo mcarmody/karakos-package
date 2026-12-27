@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { agentFetch, isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
-import { agentAllowed, permissionsFor } from "@/lib/permissions";
+import { agentFetch, isAuthenticated, unauthorizedResponse } from "@/lib/api";
+import { unreachable, visibleChannels } from "@/lib/visibleChannels";
 import { isAllowedDiscordCdnUrl } from "@/lib/chatMirror";
 
 export const dynamic = "force-dynamic";
@@ -18,8 +18,8 @@ const INLINE_IMAGE_TYPES = new Set([
  *
  * Security invariants:
  * - Requires an authenticated dashboard session.
- * - Checks per-account agent permissions and blocks DMs / private channels for
- *   restricted accounts.
+ * - Serves only files of a channel that visibleChannels() gives this account,
+ *   and never a direct message's.
  * - Asks the agent-server to resolve a fresh URL from Discord using the bot
  *   token for a message_id that exists in our history (`channel_messages` or
  *   `message_queue`). Never accepts a raw URL from the browser.
@@ -31,9 +31,6 @@ export async function GET(request: NextRequest) {
   if (!isAuthenticated(session)) {
     return unauthorizedResponse();
   }
-  const perms = permissionsFor(sessionUser(session));
-  const restricted = perms.agents !== "*";
-
   const messageId = (request.nextUrl.searchParams.get("message_id") || "").trim();
   const attachmentId = (request.nextUrl.searchParams.get("attachment_id") || "").trim();
   const channelId = (request.nextUrl.searchParams.get("channel_id") || "").trim();
@@ -68,14 +65,17 @@ export async function GET(request: NextRequest) {
     filename?: string;
     content_type?: string;
     agent?: string;
+    channel_id?: string;
     is_dm?: boolean;
-    is_private?: boolean;
   };
 
-  if (restricted && (meta.is_dm || meta.is_private)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
-  if (meta.agent && !agentAllowed(perms, meta.agent)) {
+  const view = await visibleChannels(session);
+  if (!view) return unreachable();
+  if (
+    meta.is_dm ||
+    !view.channel(String(meta.channel_id ?? "")) ||
+    (meta.agent && !view.mayUseAgent(meta.agent))
+  ) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

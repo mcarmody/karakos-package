@@ -160,8 +160,11 @@ CREATE TABLE IF NOT EXISTS turn_events (
 
 # Live turn card state persisted here so dashboard chat draws the exact same card.
 webhook_store = chat_mirror.WebhookStore(chat_mirror.webhook_store_path(WORKSPACE_ROOT))
-webhook_missing_perm: Dict[str, bool] = {}
+chat = chat_mirror.Mirror()
+webhook_missing_perm: Dict[str, float] = {}   # channel id -> when Discord refused (monotonic)
 discord_outage_since: Optional[float] = None
+_own_ids: Dict[str, str] = {}                  # our application id and bot user id
+_permission_checks: Dict[str, asyncio.Task] = {}
 _owner_avatar_cache: Dict[str, Any] = {"id": None, "url": None, "ts": 0.0}
 
 TURN_CARDS_DDL = """
@@ -477,10 +480,7 @@ async def init_db():
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_turn_cards_status ON turn_cards(status)"
     )
-    await db.execute(chat_mirror.CHANNEL_MESSAGES_DDL)
-    for _idx_sql in chat_mirror.CHANNEL_MESSAGES_INDEX_DDL:
-        await db.execute(_idx_sql)
-    await db.execute(chat_mirror.WEBHOOK_SENDS_DDL)
+    await chat.init(db)
 
     # Migrations for databases created before a column existed. CREATE TABLE
     # IF NOT EXISTS is a no-op against an existing table, so a new column in
@@ -2182,6 +2182,13 @@ MAX_OUTBOUND_ATTACHMENTS = int(os.environ.get("MAX_ATTACHMENTS_PER_MESSAGE", "10
 # Agents may attach only files they put in this folder, never the rest of data/
 # (which holds the message store and other state).
 OUTGOING_ATTACHMENT_DIR = WORKSPACE_ROOT / "data" / "outgoing"
+# Files of a dashboard message, as the dashboard's upload route stores them.
+MIRROR_ATTACHMENT_DIR = WORKSPACE_ROOT / "data" / "attachments"
+MIRROR_TIMEOUT_S = 10.0
+MIRROR_UPLOAD_BYTES_PER_S = 100_000     # a file post gets this much longer
+MIRROR_CHUNK_LEN = MAX_DISCORD_MSG_LEN - 70   # room for the bot fallback's "**name:** "
+WEBHOOK_PERMISSION_RECHECK_S = 600.0
+CLOCK_SLACK_S = 30.0                    # between this host's clock and Discord's
 
 
 def _attachment_form(payload: Dict[str, Any], paths: List[str]) -> "aiohttp.FormData":
@@ -2218,7 +2225,11 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
     conn = _outbox_store()
     if conn is None:
         return None
+    if row.get("via_webhook"):
+        return await _send_mirror_row(conn, row)
     rid, agent, channel_id = row["id"], row["agent"], row["channel_id"]
+    reply_id = chat_mirror.reply_row_id(row["queue_message_id"]) \
+        if row.get("queue_message_id") else None
     token = AGENT_TOKENS.get(agent) or (next(iter(AGENT_TOKENS.values()), None))
     if not token:
         outbox_lib.record_failure(conn, rid, "retry", None, "no Discord token configured",
@@ -2234,9 +2245,6 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
         return None
     url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
     headers = {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
-    via_webhook_raw = row.get("via_webhook")
-    via_webhook = json.loads(via_webhook_raw) if via_webhook_raw else None
-    is_webhook_mirror = isinstance(via_webhook, dict)
     ids = json.loads(row.get("message_ids") or "[]")
     for idx in range(row.get("chunks_done") or 0, len(chunks)):
         payload: Dict[str, Any] = {
@@ -2251,28 +2259,8 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
             payload["message_reference"] = {"message_id": row["reply_to"]}
         if row.get("flags"):
             payload["flags"] = row["flags"]
-        if is_webhook_mirror:
-            # No mention in a dashboard-mirrored message may reach everyone or a role.
-            payload["allowed_mentions"] = chat_mirror.safe_allowed_mentions()
-            payload.pop("nonce", None)
-            payload.pop("enforce_nonce", None)
-        elif row.get("allowed_mentions"):
+        if row.get("allowed_mentions"):
             payload["allowed_mentions"] = json.loads(row["allowed_mentions"])
-        post_url = url
-        post_headers = dict(headers)
-        if is_webhook_mirror:
-            wh_rec = webhook_store.get(channel_id)
-            if wh_rec and via_webhook.get("mode") != "bot":
-                post_url = f"{wh_rec['url']}?wait=true"
-                post_headers = {"Content-Type": "application/json"}
-                if via_webhook.get("username"):
-                    payload["username"] = str(via_webhook["username"])[:80]
-                if via_webhook.get("avatar_url"):
-                    payload["avatar_url"] = str(via_webhook["avatar_url"])
-            else:
-                payload["content"] = chat_mirror.fallback_text(
-                    str(via_webhook.get("username") or "Owner"), chunks[idx]
-                )
         status: Optional[int] = None
         retry_after = None
         detail = ""
@@ -2298,14 +2286,16 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
                     return None
                 # multipart sets its own Content-Type (with the boundary)
                 headers = {"Authorization": headers["Authorization"]}
-                post_headers = dict(headers)
                 request_kwargs = {"data": form}
-            async with http_session.post(post_url, headers=post_headers, **request_kwargs) as resp:
+            async with http_session.post(url, headers=headers, **request_kwargs) as resp:
                 status = resp.status
                 if status in (200, 201):
                     data = await resp.json()
                     msg_id = str(data.get("id"))
                     outbox_lib.record_chunk(conn, rid, msg_id, _outbox_now())
+                    _outbox_reached()
+                    if reply_id:
+                        await _chat_try(chat.map_id(msg_id, reply_id, chunks[idx]))
                     ids.append(msg_id)
                     continue
                 if status == 429:
@@ -2345,6 +2335,9 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
                     if resp2.status in (200, 201):
                         msg_id = str((await resp2.json()).get("id"))
                         outbox_lib.record_chunk(conn, rid, msg_id, _outbox_now())
+                        _outbox_reached()
+                        if reply_id:
+                            await _chat_try(chat.map_id(msg_id, reply_id, chunks[idx]))
                         ids.append(msg_id)
                         continue
                     status, detail = resp2.status, _discord_error_detail(
@@ -2355,16 +2348,18 @@ async def outbox_send_row(row: Dict[str, Any]) -> Optional[str]:
                 status, detail = None, f"{type(e).__name__}: {str(e)[:100]}"
         kind = outbox_lib.classify(status)
         log.error(f"Discord outbox: chunk {idx + 1}/{len(chunks)} for {rid} failed ({detail})")
-        outbox_lib.record_failure(conn, rid, kind, status, detail, retry_after, _outbox_now())
+        state = outbox_lib.record_failure(conn, rid, kind, status, detail, retry_after,
+                                          _outbox_now())
+        _outbox_outage(kind, status)
+        if reply_id and state == "dead":
+            await _chat_try(chat.set_status(reply_id, "failed", detail))
         _outbox_notify()
         return None
     outbox_lib.mark_delivered(conn, rid, _outbox_now())
     last = ids[-1] if ids else None
     if last and row.get("queue_message_id"):
-        if is_webhook_mirror:
-            await _mark_channel_message_sent(row["queue_message_id"], last)
-        else:
-            await _writeback_discord_id(row["queue_message_id"], last)
+        await _chat_try(chat.set_status(reply_id, "sent"))
+        await _writeback_discord_id(row["queue_message_id"], last)
     return last
 
 
@@ -2618,6 +2613,9 @@ async def post_to_discord(agent: str, channel_id: str, content: str,
     if dead_letter:
         conn = _outbox_store()
         if conn is not None:
+            if queue_message_id and chat.db is not None:
+                await _record_reply(agent, channel_id, queue_message_id,
+                                    prose if prose.strip() else content)
             try:
                 rid, claimed = outbox_lib.enqueue(
                     conn, agent, channel_id, rendered, reply_to=reply_to, flags=flags,
@@ -3533,7 +3531,6 @@ async def handle_message(request):
              int(mentions_agent), json.dumps(attachments) if attachments else None)
         )
         await db.commit()
-        msgqueue.notify(agent)
     except aiosqlite.IntegrityError:
         # A message_id we already queued: the deferred-message flusher (#88)
         # re-firing a payload whose first POST landed but whose response was
@@ -3547,22 +3544,18 @@ async def handle_message(request):
         log.error(f"Error inserting message: {e}")
         return web.json_response({"error": "Database error"}, status=500)
 
-    # Trigger processing if agent is idle, or show typing if it is mid-turn.
-    turn_loop.notify_enqueued(STATE, agent, channel_id)
-
+    # A dashboard message goes into the history and the outbox before the agent
+    # can be woken, so Discord shows it before the answer.
     resp_body: Dict[str, Any] = {"status": "queued", "message_id": message_id}
     if data.get("mirror_to_discord") and str(channel_id) not in ("", "0"):
-        mirror_info = await _send_dashboard_to_discord(
-            agent=agent,
-            channel_id=str(channel_id),
-            channel_name=channel,
-            author_name=str(author),
-            author_id=str(author_id),
-            content=content,
-            queue_message_id=message_id,
-            attachments=attachments,
-        )
-        resp_body.update(mirror_info)
+        resp_body["discord_status"] = await _queue_dashboard_message(
+            agent=agent, channel_id=str(channel_id), channel_name=channel,
+            author=str(author), author_id=str(author_id), content=content,
+            message_id=message_id, attachments=attachments)
+
+    # Trigger processing if agent is idle, or show typing if it is mid-turn.
+    msgqueue.notify(agent)
+    turn_loop.notify_enqueued(STATE, agent, channel_id)
 
     return web.json_response(resp_body, status=202)
 
@@ -3719,6 +3712,12 @@ async def _outbox_verb(request, fn):
         return web.json_response({"error": "not found"}, status=404)
     changed = fn(conn, rid, _outbox_now())
     if changed:
+        meta = json.loads(outbox_lib.get(conn, rid).get("via_webhook") or "null")
+        if meta:
+            discarded = outbox_lib.get(conn, rid)["status"] == "discarded"
+            await _chat_try(chat.set_status(
+                meta.get("message_id"), "failed" if discarded else "sending",
+                "Discarded by the operator" if discarded else None))
         _outbox_notify()
     row = outbox_lib.get(conn, rid)
     return web.json_response({"id": rid, "changed": changed, "status": row["status"]},
@@ -5809,40 +5808,174 @@ async def handle_turn_card_stop(request):
     return web.json_response({"outcome": "ended", "stopped": False})
 
 
-async def _mark_channel_message_sent(queue_message_id: str, discord_message_id: str) -> None:
-    """Update a mirrored dashboard message after Discord accepts it (inline or outbox)."""
-    now = time.time()
+# =============================================================================
+# Chat mirror: the dashboard chat and Discord share one history
+# =============================================================================
+
+async def _chat_try(awaitable):
+    """A history write never breaks a delivery or a turn."""
     try:
-        await db.execute(
-            "UPDATE channel_messages SET status = 'sent' WHERE message_id = ?",
-            (queue_message_id,),
-        )
-        await db.execute(
-            "UPDATE webhook_sends SET status = 'sent', discord_message_id = ?, updated_at = ? "
-            "WHERE queue_message_id = ?",
-            (discord_message_id, now, queue_message_id),
-        )
-        await db.commit()
+        return await awaitable
     except Exception as e:
-        log.warning(f"channel_messages sent update failed for {queue_message_id}: {type(e).__name__}")
+        log.warning(f"chat history update failed: {type(e).__name__}: {e}")
+        return None
+
+
+def _display_name(agent: str) -> str:
+    """The agent's name as agents.yaml gives it."""
+    try:
+        return agent_registry.load_registry(WORKSPACE_ROOT).agent(spec_of(agent).agent).name
+    except Exception:
+        return str((agent_config.get(agent) or {}).get("label") or agent)
+
+
+def _channel_name(channel_id: str) -> str:
+    for name, cfg in (channels_config.get("channels") or {}).items():
+        if isinstance(cfg, dict) and str(cfg.get("id") or "") == str(channel_id):
+            return name
+    return ""
+
+
+def _outbox_outage(kind: str, status: Optional[int]) -> None:
+    """Discord is out of reach: no connection or a server error, never a 429."""
+    global discord_outage_since
+    if kind == "retry" and (status is None or status >= 500) and discord_outage_since is None:
+        discord_outage_since = time.time()
+
+
+def _outbox_reached() -> None:
+    global discord_outage_since
+    discord_outage_since = None
+
+
+def _mirror_chunks(content: str) -> List[str]:
+    """A dashboard message as Discord messages. The same for a webhook and for
+    the bot, so a change of sender half way keeps its place. A message of files
+    only is one empty text."""
+    chunks = [c for c in split_discord_message(content, max_length=MIRROR_CHUNK_LEN)
+              if post_guard.has_visible(c)]
+    return chunks or [""]
+
+
+def _reply_chunks(row: Dict[str, Any]) -> List[str]:
+    return [c for c in split_discord_message(row["content"]) if post_guard.has_visible(c)]
+
+
+def _mirror_filename(path: str) -> str:
+    """The name the person gave, without the upload's random prefix."""
+    return re.sub(r"^[0-9a-f]{8}-", "", Path(path).name)
+
+
+async def _chat_request(method: str, url: str, token: Optional[str] = None,
+                        timeout: float = 0.0, **kwargs) -> Tuple[Optional[int], Any, Optional[float]]:
+    """One Discord request of the chat mirror: (status, body, retry_after).
+
+    `token` None sends no Authorization header: a webhook address carries its own
+    secret and must never see the bot's. Never raises; status None means no
+    answer came. Neither the address nor an exception's text is kept, since both
+    can hold the secret. `body` is the parsed JSON of a 2xx, else an error line."""
+    if http_session is None:
+        return None, "no connection", None
+    headers = {"Authorization": f"Bot {token}"} if token else {}
+    try:
+        send = getattr(http_session, method)
+        async with send(url, headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=timeout or MIRROR_TIMEOUT_S),
+                        **kwargs) as resp:
+            status = resp.status
+            if status in (200, 201):
+                return status, await resp.json(), None
+            if status == 429:
+                retry_after = None
+                try:
+                    retry_after = float((await resp.json()).get("retry_after"))
+                except Exception:
+                    pass
+                return status, "HTTP 429 rate limited", retry_after
+            try:
+                text = await resp.text()
+            except Exception:
+                text = ""
+            return status, _discord_error_detail(status, text), None
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return None, type(e).__name__, None
+
+
+async def _own_identity(token: str, what: str) -> Optional[str]:
+    """Our application id or bot user id, asked once."""
+    if what not in _own_ids:
+        path = "oauth2/applications/@me" if what == "application" else "users/@me"
+        status, data, _ = await _chat_request("get", f"https://discord.com/api/v10/{path}", token)
+        if status == 200 and isinstance(data, dict) and data.get("id"):
+            _own_ids[what] = str(data["id"])
+    return _own_ids.get(what)
+
+
+def _permission_missing(channel_id: str) -> bool:
+    """A refusal of the last ten minutes. Kept in memory, so a restart looks again."""
+    since = webhook_missing_perm.get(channel_id)
+    return since is not None and time.monotonic() - since < WEBHOOK_PERMISSION_RECHECK_S
+
+
+async def _channel_webhook(channel_id: str, token: str
+                           ) -> Tuple[str, Optional[Dict[str, str]], Optional[int], str]:
+    """(outcome, webhook, status, detail) for a channel. Outcomes: "ok",
+    "forbidden" (post as the bot), "retry", "refused". The webhook address is
+    kept in the mode-0600 store and never logged."""
+    if _permission_missing(channel_id):
+        return "forbidden", None, 403, ""
+    stored = webhook_store.get(channel_id)
+    if stored:
+        return "ok", stored, None, ""
+
+    def failed(status, detail):
+        if status == 403:
+            webhook_missing_perm[channel_id] = time.monotonic()
+            return "forbidden", None, status, detail
+        kind = outbox_lib.classify(status)
+        return ("refused" if kind == "permanent" else "retry"), None, status, detail
+
+    application = await _own_identity(token, "application")
+    if not application:
+        return "retry", None, None, "application id unknown"
+    base = f"https://discord.com/api/v10/channels/{channel_id}/webhooks"
+    status, hooks, _ = await _chat_request("get", base, token)
+    if status != 200 or not isinstance(hooks, list):
+        return failed(status, hooks)
+    for hook in hooks:
+        # Ours by application first: a name is anyone's to choose.
+        if not isinstance(hook, dict) or str(hook.get("application_id") or "") != application:
+            continue
+        if hook.get("name") == chat_mirror.WEBHOOK_NAME and hook.get("token"):
+            wid, url = chat_mirror.split_webhook_id_url(hook)
+            if wid and url:
+                webhook_store.set(channel_id, wid, url)
+                webhook_missing_perm.pop(channel_id, None)
+                return "ok", webhook_store.get(channel_id), None, ""
+    status, made, _ = await _chat_request(
+        "post", base, token, json={"name": chat_mirror.WEBHOOK_NAME})
+    if status not in (200, 201) or not isinstance(made, dict):
+        return failed(status, made)
+    wid, url = chat_mirror.split_webhook_id_url(made)
+    if not wid or not url:
+        return "retry", None, status, "webhook without a token"
+    webhook_store.set(channel_id, wid, url)
+    webhook_missing_perm.pop(channel_id, None)
+    return "ok", webhook_store.get(channel_id), None, ""
 
 
 async def _get_owner_avatar_url(author_id: str, token: Optional[str]) -> Optional[str]:
     """Best-effort fetch of the owner's Discord avatar URL (cached 1h)."""
-    if not author_id or author_id == "0" or not token or http_session is None:
+    if not str(author_id or "").isdigit() or author_id == "0" or not token:
         return None
     now = time.time()
     if _owner_avatar_cache.get("id") == author_id and now - _owner_avatar_cache.get("ts", 0.0) < 3600:
         return _owner_avatar_cache.get("url")
-    try:
-        async with http_session.get(
-            f"https://discord.com/api/v10/users/{author_id}",
-            headers={"Authorization": f"Bot {token}"},
-        ) as resp:
-            if resp.status != 200:
-                return None
-            user = await resp.json()
-    except Exception:
+    status, user, _ = await _chat_request(
+        "get", f"https://discord.com/api/v10/users/{author_id}", token)
+    if status != 200 or not isinstance(user, dict):
         return None
     avatar = str(user.get("avatar") or "")
     url = (
@@ -5854,395 +5987,596 @@ async def _get_owner_avatar_url(author_id: str, token: Optional[str]) -> Optiona
     return url
 
 
-async def _get_or_create_channel_webhook(
-    channel_id: str,
-    agent: str,
-) -> Tuple[Optional[str], Optional[str], bool]:
-    """Return (webhook_id, webhook_url, missing_manage_webhooks).
-
-    Stores the webhook URL in mode-0600 WebhookStore and NEVER logs it.
-    """
-    existing = webhook_store.get(channel_id)
-    if existing:
-        return existing["id"], existing["url"], False
-    token = AGENT_TOKENS.get(agent) or (next(iter(AGENT_TOKENS.values()), None))
-    if not token or http_session is None:
-        return None, None, False
-    headers = {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
-    base_url = f"https://discord.com/api/v10/channels/{channel_id}/webhooks"
-    try:
-        async with http_session.get(base_url, headers=headers) as resp:
-            if resp.status == 403:
-                webhook_missing_perm[channel_id] = True
-                return None, None, True
-            if resp.status == 200:
-                hooks = await resp.json()
-                for h in hooks if isinstance(hooks, list) else []:
-                    if isinstance(h, dict) and h.get("name") == "Karakos Dashboard" and h.get("token"):
-                        wid, wurl = chat_mirror.split_webhook_id_url(h)
-                        if wid and wurl:
-                            webhook_store.set(channel_id, wid, wurl, name="Karakos Dashboard")
-                            webhook_missing_perm[channel_id] = False
-                            return wid, wurl, False
-        async with http_session.post(
-            base_url,
-            headers=headers,
-            json={"name": "Karakos Dashboard"},
-        ) as resp:
-            if resp.status == 403:
-                webhook_missing_perm[channel_id] = True
-                return None, None, True
-            if resp.status in (200, 201):
-                created = await resp.json()
-                wid, wurl = chat_mirror.split_webhook_id_url(created)
-                if wid and wurl:
-                    webhook_store.set(channel_id, wid, wurl, name="Karakos Dashboard")
-                    webhook_missing_perm[channel_id] = False
-                    return wid, wurl, False
-    except Exception as e:
-        log.warning(f"webhook lookup/create failed channel={channel_id}: {type(e).__name__}")
-    return None, None, False
+async def _find_posted(conn, row: Dict[str, Any], mid: str, token: str, via: str,
+                       author: str, chunk: str, files: List[str]) -> Tuple[bool, Optional[str]]:
+    """Did the post of unknown outcome arrive? (could we look, its id). Reads the
+    channel's newest 50 messages for the same sender and the same text, newer
+    than the try."""
+    status, messages, _ = await _chat_request(
+        "get", f"https://discord.com/api/v10/channels/{row['channel_id']}/messages?limit=50", token)
+    if status != 200 or not isinstance(messages, list):
+        _outbox_outage("retry", status)
+        return False, None
+    bot_id = await _own_identity(token, "bot") if via == "bot" else None
+    if via == "bot" and not bot_id:
+        return False, None
+    want = (chat_mirror.fallback_text(author, chunk) if via == "bot" else chunk).strip()
+    sizes = sorted(Path(f).stat().st_size for f in files)
+    recorded = set(json.loads(row.get("message_ids") or "[]"))
+    for message in reversed(messages):   # oldest first
+        if not isinstance(message, dict):
+            continue
+        found = str(message.get("id") or "")
+        if via == "bot":
+            same_sender = str((message.get("author") or {}).get("id") or "") == bot_id \
+                and not message.get("webhook_id")
+        else:
+            same_sender = str(message.get("webhook_id") or "") == via
+        if not same_sender or str(message.get("content") or "").strip() != want:
+            continue
+        if not chunk and sorted(int(a.get("size") or 0)
+                                for a in message.get("attachments") or []) != sizes:
+            continue
+        made = chat_mirror.snowflake_time(found)
+        if made is None or made < row["in_doubt_at"] - CLOCK_SLACK_S:
+            continue
+        if found in recorded or await chat.message_of(found) not in (None, mid, found):
+            continue
+        return True, found
+    return True, None
 
 
-async def _send_dashboard_to_discord(
-    *,
-    agent: str,
-    channel_id: str,
-    channel_name: str,
-    author_name: str,
-    author_id: str,
-    content: str,
-    queue_message_id: str,
-    attachments: List[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Mirror a dashboard message to Discord via webhook, bot fallback, or outbox."""
-    global discord_outage_since
-    now = time.time()
-    norm_atts = [chat_mirror.normalize_attachment(a) for a in (attachments or []) if isinstance(a, dict)]
-    sha = chat_mirror.content_sha(content)
+async def _send_mirror_row(conn, row: Dict[str, Any]) -> Optional[str]:
+    """Send a claimed outbox row that holds a dashboard message: through the
+    channel's webhook under the person's name, or as the bot with the name in the
+    text. A webhook post has no nonce, so after an unanswered post the channel is
+    read before anything is posted again."""
+    rid, channel_id = row["id"], row["channel_id"]
+    meta = json.loads(row["via_webhook"])
+    mid = str(meta.get("message_id") or "")
+    author = str(meta.get("author") or "Owner")
 
-    # Record the dashboard message in shared history BEFORE calling Discord.
-    try:
-        await db.execute(
-            """
-            INSERT OR IGNORE INTO channel_messages
-            (message_id, channel_id, channel_name, agent, author, author_id, is_bot,
-             content, attachments, source, status)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'dashboard', 'pending_discord')
-            """,
-            (
-                queue_message_id,
-                channel_id,
-                channel_name,
-                agent,
-                author_name,
-                author_id,
-                content,
-                json.dumps(norm_atts) if norm_atts else None,
-            ),
-        )
-        await db.commit()
-    except Exception as e:
-        log.warning(f"channel_messages insert failed for {queue_message_id}: {type(e).__name__}")
+    async def fail(kind, status, detail, retry_after=None):
+        state = outbox_lib.record_failure(conn, rid, kind, status, detail, retry_after, _outbox_now())
+        _outbox_outage(kind, status)
+        if state == "dead":
+            why = ("Discord refused it" if kind == "permanent" else "Discord could not be reached")
+            await _chat_try(chat.set_status(mid, "failed", f"{why}: {detail}"))
+        else:
+            await _chat_try(chat.set_status(mid, "pending_discord"))
+        log.error(f"chat mirror: {rid} in {channel_id} failed ({detail})")
+        _outbox_notify()
+        return None
 
-    token = AGENT_TOKENS.get(agent) or (next(iter(AGENT_TOKENS.values()), None))
-    wid, wurl, missing_perm = await _get_or_create_channel_webhook(channel_id, agent)
-    mode = "webhook" if (wid and wurl) else "bot"
+    agent = gateway_agent()
+    token = AGENT_TOKENS.get(agent) if agent else next(iter(AGENT_TOKENS.values()), None)
+    if not token:
+        return await fail("retry", None, "no Discord token configured")
 
-    # Persist in-flight marker BEFORE sending so an early echo or restart never double-answers.
-    try:
-        await db.execute(
-            """
-            INSERT OR REPLACE INTO webhook_sends
-            (queue_message_id, channel_id, webhook_id, content_sha, mode, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'in_flight', ?, ?)
-            """,
-            (queue_message_id, channel_id, wid, sha, mode, now, now),
-        )
-        await db.commit()
-    except Exception as e:
-        log.warning(f"webhook_sends insert failed for {queue_message_id}: {type(e).__name__}")
-
-    avatar_url = await _get_owner_avatar_url(author_id, token) if mode == "webhook" else None
-    send_ok = False
-    discord_msg_id: Optional[str] = None
-    transient_fail = False
-
-    if http_session is not None and (wurl or token):
-        try:
-            if mode == "webhook" and wurl:
-                payload: Dict[str, Any] = {
-                    "content": content,
-                    "username": author_name[:80],
-                    "allowed_mentions": chat_mirror.safe_allowed_mentions(),
-                }
-                if avatar_url:
-                    payload["avatar_url"] = avatar_url
-                async with http_session.post(f"{wurl}?wait=true", json=payload) as resp:
-                    if resp.status in (200, 201):
-                        data = await resp.json()
-                        discord_msg_id = str(data.get("id") or "")
-                        send_ok = True
-                    elif resp.status == 404:
-                        # Webhook was deleted in Discord; drop cache and retry via bot fallback once.
-                        webhook_store.delete(channel_id)
-                        mode = "bot"
-                    elif resp.status == 429 or resp.status >= 500:
-                        transient_fail = True
-            if not send_ok and not transient_fail and mode == "bot" and token:
-                discord_msg_id = await post_discord_payload(
-                    agent,
-                    channel_id,
-                    {
-                        "content": chat_mirror.fallback_text(author_name, content),
-                        "allowed_mentions": chat_mirror.safe_allowed_mentions(),
-                    },
-                )
-                if discord_msg_id:
-                    send_ok = True
-                else:
-                    transient_fail = True
-        except Exception as e:
-            log.warning(f"dashboard mirror send failed channel={channel_id}: {type(e).__name__}")
-            transient_fail = True
-    else:
-        transient_fail = True
-
-    if send_ok:
-        discord_outage_since = None
-        await _mark_channel_message_sent(queue_message_id, discord_msg_id or "")
-        return {
-            "discord_status": "sent",
-            "discord_message_id": discord_msg_id,
-            "webhook_fallback": mode == "bot",
-            "missing_manage_webhooks": bool(missing_perm or webhook_missing_perm.get(channel_id)),
-        }
-
-    if transient_fail:
-        if discord_outage_since is None:
-            discord_outage_since = now
-        conn = _outbox_store()
-        if conn is not None:
+    chunks = _mirror_chunks(row["content"])
+    all_files = json.loads(row.get("attachments") or "[]")
+    ids = json.loads(row.get("message_ids") or "[]")
+    in_doubt = row.get("in_doubt_at")
+    remade = as_bot = text_only = False
+    idx = row.get("chunks_done") or 0
+    while idx < len(chunks):
+        chunk = chunks[idx]
+        files: List[str] = []
+        if idx == 0 and all_files and not text_only:
             try:
-                outbox_lib.enqueue(
-                    conn,
-                    agent,
-                    channel_id,
-                    content,
-                    queue_message_id=queue_message_id,
-                    allowed_mentions=chat_mirror.safe_allowed_mentions(),
-                    via_webhook={
-                        "mode": mode,
-                        "username": author_name[:80],
-                        "avatar_url": avatar_url,
-                    },
-                    now=now,
-                )
-                _outbox_notify()
-            except Exception as e:
-                log.warning(f"dashboard mirror outbox enqueue failed: {type(e).__name__}")
+                files = outbox_lib.resolve_attachments(
+                    all_files, MIRROR_ATTACHMENT_DIR, MAX_OUTBOUND_ATTACHMENT_BYTES,
+                    MAX_OUTBOUND_ATTACHMENTS)
+            except (OSError, outbox_lib.AttachmentError) as e:
+                log.error(f"chat mirror: attachment unreadable for {rid}: {e}")
+                return await fail("permanent", None, "a file could not be sent")
 
-    return {
-        "discord_status": "pending_discord",
-        "webhook_fallback": mode == "bot",
-        "missing_manage_webhooks": bool(missing_perm or webhook_missing_perm.get(channel_id)),
-    }
+        if in_doubt:
+            readable, found = await _find_posted(
+                conn, row, mid, token, row.get("in_doubt_via") or "bot", author, chunk, files)
+            if not readable:
+                return await fail("retry", None, "cannot read the channel to check the last post")
+            if found:
+                outbox_lib.record_chunk(conn, rid, found, _outbox_now())
+                await _chat_try(chat.map_id(found, mid, chunk))
+                ids.append(found)
+                _outbox_reached()
+                in_doubt = None
+                idx += 1
+                continue
+
+        webhook = None
+        if not as_bot:
+            outcome, webhook, status, detail = await _channel_webhook(channel_id, token)
+            if outcome == "retry":
+                return await fail("retry", status, detail)
+            if outcome == "refused":
+                return await fail("permanent", status, detail)
+
+        payload: Dict[str, Any] = {"allowed_mentions": chat_mirror.safe_allowed_mentions()}
+        text = chunk
+        if text_only and idx == 0:
+            text = f"{chunk}\n\n(files not sent: too large for Discord)".strip()
+        if webhook:
+            url, auth, via = f"{webhook['url']}?wait=true", None, webhook["id"]
+            payload["username"] = chat_mirror.webhook_username(author)
+            avatar = await _get_owner_avatar_url(str(meta.get("author_id") or ""), token)
+            if avatar:
+                payload["avatar_url"] = avatar
+            if text:
+                payload["content"] = text
+        else:
+            url, auth, via = (f"https://discord.com/api/v10/channels/{channel_id}/messages",
+                              token, "bot")
+            payload["content"] = chat_mirror.fallback_text(author, text)
+
+        request: Dict[str, Any] = {"json": payload}
+        limit = MIRROR_TIMEOUT_S
+        if files:
+            payload["attachments"] = [{"id": n, "filename": _mirror_filename(f)}
+                                      for n, f in enumerate(files)]
+            form = aiohttp.FormData()
+            form.add_field("payload_json", json.dumps(payload), content_type="application/json")
+            for n, path in enumerate(files):
+                data = Path(path).read_bytes()
+                limit += len(data) / MIRROR_UPLOAD_BYTES_PER_S
+                form.add_field(f"files[{n}]", data, filename=_mirror_filename(path),
+                               content_type="application/octet-stream")
+            request = {"data": form}
+
+        outbox_lib.mark_in_doubt(conn, rid, via, _outbox_now())
+        status, data, retry_after = await _chat_request("post", url, auth, timeout=limit, **request)
+        if status in (200, 201) and isinstance(data, dict) and data.get("id"):
+            posted = str(data["id"])
+            outbox_lib.record_chunk(conn, rid, posted, _outbox_now())
+            await _chat_try(chat.map_id(posted, mid, chunk))
+            ids.append(posted)
+            _outbox_reached()
+            idx += 1
+            continue
+        if status is None or status >= 500 or status < 400:
+            # Unknown: it may have arrived. The next try reads the channel first.
+            return await fail("retry", status, str(data))
+        outbox_lib.clear_in_doubt(conn, rid)
+        if status == 429:
+            return await fail("ratelimit", status, str(data), retry_after)
+        if status == 413 and files:
+            text_only = True
+            continue
+        if webhook and status == 404 and not remade:
+            webhook_store.delete(channel_id)
+            remade = True
+            continue
+        if webhook and status == 403:
+            webhook_missing_perm[channel_id] = time.monotonic()
+            as_bot = True
+            continue
+        return await fail("permanent", status, str(data))
+
+    outbox_lib.mark_delivered(conn, rid, _outbox_now())
+    await _chat_try(chat.set_status(mid, "sent"))
+    return ids[-1] if ids else None
+
+
+async def _queue_dashboard_message(*, agent: str, channel_id: str, channel_name: str,
+                                   author: str, author_id: str, content: str,
+                                   message_id: str, attachments: List[Dict[str, Any]]) -> str:
+    """Store a message typed in the dashboard and leave it to the outbox. Returns
+    its status; never waits for Discord."""
+    atts = [chat_mirror.normalize_attachment(a) for a in attachments if isinstance(a, dict)]
+    paths = [a["local_path"] for a in atts if a.get("local_path")]
+    text = "" if content == "(attachment)" and paths else content
+    status = "sending" if AGENT_TOKENS else "sent"   # no Discord, nothing to send to
+    try:
+        await chat.insert({
+            "message_id": message_id, "channel_id": channel_id, "channel_name": channel_name,
+            "agent": agent, "author": author, "author_id": author_id, "content": text,
+            "attachments": json.dumps(atts) if atts else None, "source": "dashboard",
+            "status": status,
+        })
+    except Exception as e:
+        log.warning(f"chat history insert failed for {message_id}: {type(e).__name__}")
+    if not AGENT_TOKENS:
+        return status
+    conn = _outbox_store()
+    try:
+        if conn is None:
+            raise RuntimeError("outbox unavailable")
+        outbox_lib.enqueue(
+            conn, agent, channel_id, text, now=_outbox_now(),
+            # not the reply key: the crash sweep must not mistake this for one
+            content_sha="mirror:" + outbox_lib.content_sha(text),
+            chunks_total=len(_mirror_chunks(text)), attachments=paths,
+            allowed_mentions=chat_mirror.safe_allowed_mentions(),
+            via_webhook={"message_id": message_id, "author": author, "author_id": author_id})
+        _outbox_notify()
+    except Exception as e:
+        log.error(f"chat mirror: could not queue {message_id}: {type(e).__name__}: {e}")
+        status = "failed"
+        await _chat_try(chat.set_status(message_id, status, "The send queue is not available"))
+    return status
+
+
+async def _record_reply(agent: str, channel_id: str, queue_message_id: str, content: str) -> None:
+    """The one history row of an agent's answer; its Discord ids join it as the
+    parts are posted."""
+    if not content.strip():
+        return
+    await _chat_try(chat.ensure_reply({
+        "message_id": chat_mirror.reply_row_id(queue_message_id), "channel_id": str(channel_id),
+        "channel_name": _channel_name(channel_id), "agent": agent,
+        "author": _display_name(agent), "is_bot": 1, "content": content,
+        "source": "agent", "status": "sending",
+    }, append=True))
+
+
+async def _adopt_echo(data: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """(row id, part text) when a message seen in Discord is one that our outbox
+    is posting or has posted. It works before the send call returns and after."""
+    conn = _outbox_store(create=False)
+    if conn is None or not (data.get("is_bot") or data.get("webhook_id")):
+        return None
+    webhook_id = data.get("webhook_id")
+    if webhook_id and not chat_mirror.is_own_webhook(webhook_id, webhook_store.own_ids()):
+        return None
+    content = str(data.get("content") or "").strip()
+    has_files = bool(data.get("attachments"))
+    for row in outbox_lib.echo_candidates(
+            conn, data.get("channel_id"), _outbox_now() - outbox_lib.max_age_s()):
+        meta = json.loads(row["via_webhook"]) if row.get("via_webhook") else None
+        if meta:
+            mid = str(meta.get("message_id") or "")
+            chunks = _mirror_chunks(row["content"])
+            shown = chunks if webhook_id else [
+                chat_mirror.fallback_text(str(meta.get("author") or "Owner"), c) for c in chunks]
+        elif not webhook_id:
+            mid = chat_mirror.reply_row_id(row["queue_message_id"])
+            chunks = shown = _reply_chunks(row)
+        else:
+            continue
+        have = [p["part_text"] for p in await chat.parts(mid)]
+        if len(have) >= len(chunks) or await chat.row(mid) is None:
+            continue
+        for chunk, text in zip(chunks, shown):
+            if have.count(chunk) >= chunks.count(chunk) or text.strip() != content:
+                continue
+            if content or (meta and has_files):
+                return mid, chunk
+    return None
+
+
+async def _chat_body(request) -> Tuple[Optional[Dict[str, Any]], Optional[web.Response]]:
+    if not _bearer_ok(request):
+        return None, web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        return None, web.json_response({"error": "Invalid JSON"}, status=400)
+    return data, None
 
 
 async def handle_chat_record(request):
     """POST /chat/record - Record any Discord channel message (answered or not)."""
-    if not _bearer_ok(request):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
-    message_id = str(data.get("message_id") or "").strip()
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
+    discord_id = str(data.get("message_id") or "").strip()
     channel_id = str(data.get("channel_id") or "").strip()
-    channel_name = str(data.get("channel_name") or "general").strip()
-    if not message_id or not channel_id:
+    if not discord_id or not channel_id:
         return web.json_response({"error": "Missing message_id or channel_id"}, status=400)
-    raw_atts = data.get("attachments") or []
-    atts = [chat_mirror.normalize_attachment(a) for a in raw_atts if isinstance(a, dict)]
-    raw_rx = data.get("reactions")
-    rx_json = json.dumps(raw_rx) if isinstance(raw_rx, list) else None
+    is_dm = bool(data.get("is_dm"))
+    parent = str(data.get("thread_parent_id") or "") or None
+    if parent:
+        ux_threads[channel_id] = parent
+    atts = [chat_mirror.normalize_attachment(a)
+            for a in data.get("attachments") or [] if isinstance(a, dict)]
+    reactions = data.get("reactions")
+
+    def text(key, limit=None):
+        return str(data[key])[:limit] if data.get(key) else None
+
+    fields = {
+        "message_id": discord_id, "channel_id": channel_id,
+        "channel_name": "" if is_dm else str(data.get("channel_name") or "").strip(),
+        "thread_parent_id": parent, "agent": None if is_dm else data.get("agent"),
+        "author": str(data.get("author") or "unknown"),
+        "author_id": str(data.get("author_id") or "0"),
+        "is_bot": int(bool(data.get("is_bot"))), "webhook_id": text("webhook_id"),
+        "content": str(data.get("content") or ""), "reply_to_id": text("reply_to_id"),
+        "reply_to_author": text("reply_to_author"),
+        "reply_to_preview": text("reply_to_preview", 200),
+        "attachments": json.dumps(atts) if atts else None,
+        "reactions": json.dumps(reactions) if isinstance(reactions, list) and reactions else None,
+        "source": str(data.get("source") or "discord"), "is_dm": int(is_dm),
+        "created_at": data.get("created_at"),
+    }
     try:
-        await db.execute(
-            """
-            INSERT OR IGNORE INTO channel_messages
-            (message_id, channel_id, channel_name, agent, author, author_id, is_bot,
-             webhook_id, content, reply_to_id, reply_to_author, reply_to_preview,
-             attachments, reactions, source, status, is_dm, is_private, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?, COALESCE(?, datetime('now')))
-            """,
-            (
-                message_id,
-                channel_id,
-                channel_name,
-                data.get("agent"),
-                str(data.get("author") or "unknown"),
-                str(data.get("author_id") or "0"),
-                int(bool(data.get("is_bot"))),
-                str(data.get("webhook_id")) if data.get("webhook_id") else None,
-                str(data.get("content") or ""),
-                str(data.get("reply_to_id")) if data.get("reply_to_id") else None,
-                str(data.get("reply_to_author")) if data.get("reply_to_author") else None,
-                str(data.get("reply_to_preview"))[:200] if data.get("reply_to_preview") else None,
-                json.dumps(atts) if atts else None,
-                rx_json,
-                str(data.get("source") or "discord"),
-                int(bool(data.get("is_dm"))),
-                int(bool(data.get("is_private"))),
-                data.get("created_at"),
-            ),
-        )
-        await db.commit()
+        row_id = await chat.record(discord_id, fields, atts,
+                                   None if is_dm else lambda: _adopt_echo(data))
     except Exception as e:
         log.warning(f"chat/record failed: {type(e).__name__}: {e}")
         return web.json_response({"error": "Database error"}, status=500)
-    return web.json_response({"ok": True, "message_id": message_id})
+    return web.json_response({"ok": True, "message_id": row_id})
 
 
 async def handle_chat_edit(request):
-    """POST /chat/edit - Record an edit to a channel message."""
-    if not _bearer_ok(request):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
+    """POST /chat/edit - A Discord message was edited."""
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
     message_id = str(data.get("message_id") or "").strip()
     if not message_id:
         return web.json_response({"error": "Missing message_id"}, status=400)
-    content = str(data.get("content") or "")
-    await db.execute(
-        "UPDATE channel_messages SET content = ?, edited_at = datetime('now') WHERE message_id = ?",
-        (content, message_id),
-    )
-    await db.commit()
-    return web.json_response({"ok": True, "message_id": message_id})
+    changed = await chat.edit(message_id, str(data.get("content") or ""))
+    return web.json_response({"ok": True, "changed": changed})
 
 
 async def handle_chat_delete(request):
-    """POST /chat/delete - Mark a channel message as deleted."""
-    if not _bearer_ok(request):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
-    message_id = str(data.get("message_id") or "").strip()
-    if not message_id:
+    """POST /chat/delete - Discord messages were deleted."""
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
+    ids = data.get("message_ids") or [data.get("message_id")]
+    ids = [str(i).strip() for i in ids if str(i or "").strip()]
+    if not ids:
         return web.json_response({"error": "Missing message_id"}, status=400)
-    await db.execute(
-        "UPDATE channel_messages SET deleted = 1, content = '' WHERE message_id = ?",
-        (message_id,),
-    )
-    await db.commit()
-    return web.json_response({"ok": True, "message_id": message_id})
+    for message_id in ids:
+        await chat.delete(message_id)
+    return web.json_response({"ok": True})
 
 
 async def handle_chat_reaction(request):
     """POST /chat/reaction - Apply a reaction add/remove delta."""
-    if not _bearer_ok(request):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
     message_id = str(data.get("message_id") or "").strip()
     emoji = str(data.get("emoji") or "").strip()
-    delta = int(data.get("delta") or 0)
+    try:
+        delta = int(data.get("delta") or 0)
+    except (TypeError, ValueError):
+        delta = 0
     if not message_id or not emoji or delta == 0:
         return web.json_response({"error": "Invalid reaction payload"}, status=400)
-    async with db.execute(
-        "SELECT reactions FROM channel_messages WHERE message_id = ?", (message_id,)
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
+    updated = await chat.react(message_id, emoji, 1 if delta > 0 else -1)
+    if updated is None:
         return web.json_response({"ok": False, "reason": "not_found"}, status=404)
-    updated = chat_mirror.apply_reaction_delta(
-        chat_mirror.parse_reactions_json(row["reactions"]),
-        emoji,
-        1 if delta > 0 else -1,
-    )
-    await db.execute(
-        "UPDATE channel_messages SET reactions = ? WHERE message_id = ?",
-        (json.dumps(updated), message_id),
-    )
-    await db.commit()
     return web.json_response({"ok": True, "reactions": updated})
 
 
-async def handle_chat_webhook_ids(request):
-    """GET /chat/webhooks/ids - Return own webhook IDs only (never URLs)."""
-    if not _bearer_ok(request):
-        return web.json_response({"error": "Unauthorized"}, status=401)
-    return web.json_response({"ids": sorted(webhook_store.own_ids())})
+async def _private_now(channel_id: str) -> bool:
+    """channel_is_private() at the time of asking. The parent of a thread seen
+    before a restart comes from its stored messages."""
+    if channel_is_private(channel_id):
+        return True
+    if chat.db is None:
+        return False
+    rows = await db.execute_fetchall(
+        "SELECT thread_parent_id FROM channel_messages WHERE channel_id = ? "
+        "AND thread_parent_id IS NOT NULL LIMIT 1", (channel_id,))
+    return bool(rows) and channel_is_private(rows[0][0])
+
+
+async def _agent_live_state(agent: str) -> Dict[str, Any]:
+    shards = [sp.id for sp in effective_specs() if sp.agent == agent]
+    states = [agent_states.get(s) for s in shards]
+    return {
+        "paused": next((p for p in (_paused_entry(s) for s in shards) if p), None),
+        "restarting": shutting_down or "ERROR_RECOVERY" in states,
+        "busy": "PROCESSING" in states or any(s in STATE.active_turns for s in shards),
+    }
 
 
 async def handle_chat_channels(request):
-    """GET /chat/channels - List configured channels (no secrets)."""
+    """GET /chat/channels - Channels, agents and live Discord state (no secrets)."""
     if not _bearer_ok(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    out = []
-    for name, cfg in (channels_config.get("channels") or {}).items():
+    channels = []
+    configured = list((channels_config.get("channels") or {}).items())
+    configured.sort(key=lambda item: item[0] != "general")
+    for name, cfg in configured:
         if not isinstance(cfg, dict):
             continue
         cid = str(cfg.get("id") or "")
-        out.append({
+        if cid in webhook_missing_perm and not _permission_missing(cid):
+            _spawn_permission_check(cid)
+        channels.append({
             "name": name,
             "id": cid,
             "default_agent": cfg.get("default_agent") or "",
             "description": str(cfg.get("description") or ""),
-            "is_private": bool(cfg.get("private") or cfg.get("is_private")),
-            "missing_manage_webhooks": bool(webhook_missing_perm.get(cid)),
+            "is_private": await _private_now(cid),
+            "missing_manage_webhooks": cid in webhook_missing_perm,
+        })
+    agents = []
+    for agent in dict.fromkeys(sp.agent for sp in effective_specs()):
+        agents.append({
+            "name": agent,
+            "label": _display_name(agent),
+            "shards": [sp.id for sp in effective_specs() if sp.agent == agent],
+            "dashboard_chat": (agent_config.get(agent) or {}).get("dashboard_chat", True),
+            **await _agent_live_state(agent),
         })
     return web.json_response({
-        "channels": out,
+        "channels": channels,
+        "agents": agents,
         "discord_outage_since": discord_outage_since,
         "webhook_missing_perm_message": chat_mirror.WEBHOOK_MISSING_PERM_MSG,
     })
 
 
+def _spawn_permission_check(channel_id: str) -> None:
+    """Ask Discord again, so the page's line goes away once the permission exists."""
+    token = AGENT_TOKENS.get(gateway_agent() or "")
+    if not token or channel_id in _permission_checks:
+        return
+
+    async def check():
+        try:
+            webhook_missing_perm.pop(channel_id, None)
+            webhook_store.delete(channel_id)   # a stored address would answer for Discord
+            outcome = (await _channel_webhook(channel_id, token))[0]
+            if outcome != "ok":
+                webhook_missing_perm[channel_id] = time.monotonic()
+        finally:
+            _permission_checks.pop(channel_id, None)
+
+    webhook_missing_perm[channel_id] = time.monotonic()   # keep the line until answered
+    _permission_checks[channel_id] = asyncio.get_running_loop().create_task(check())
+
+
 async def handle_chat_turn_card(request):
-    """GET /chat/turn-card - Return live TurnCardState for an agent or channel."""
+    """GET /chat/turn-card?channel_id=… - The newest card of one channel.
+    With ?turn_id=… instead: the agent and channel of that turn."""
     if not _bearer_ok(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
-    agent = (request.query.get("agent") or "").strip()
+    turn_id = (request.query.get("turn_id") or "").strip()
     channel_id = (request.query.get("channel_id") or "").strip()
-    # Prefer in-memory live card for the agent/channel.
+    if turn_id:
+        card = turn_cards_by_id.get(turn_id)
+        if card is not None:
+            return web.json_response({"agent": label_agent(card.agent), "channel_id": card.channel_id})
+        rows = await db.execute_fetchall(
+            "SELECT agent, channel_id FROM turn_cards WHERE turn_id = ?", (turn_id,))
+        if not rows:
+            return web.json_response({"error": "Unknown turn"}, status=404)
+        return web.json_response({"agent": label_agent(rows[0][0]), "channel_id": rows[0][1]})
+    if not channel_id or channel_id == "0":
+        return web.json_response({"error": "Missing channel_id"}, status=400)
     best = None
     for card in turn_cards_by_id.values():
-        if agent and card.agent != agent:
-            continue
-        if channel_id and card.channel_id != channel_id:
-            continue
-        if best is None or card.state.started_at >= best.state.started_at:
+        if card.channel_id == channel_id and (
+                best is None or card.state.started_at >= best.state.started_at):
             best = card
     if best is not None:
-        return web.json_response({"card": best.state.to_dict()})
-    # Fall back to the newest persisted row in turn_cards.
-    clauses = []
-    params: List[Any] = []
-    if agent:
-        clauses.append("agent = ?")
-        params.append(agent)
-    if channel_id:
-        clauses.append("channel_id = ?")
-        params.append(channel_id)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    async with db.execute(
-        f"SELECT state_json FROM turn_cards {where} ORDER BY updated_at DESC LIMIT 1",
-        params,
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
-        return web.json_response({"card": None})
+        return web.json_response({"card": redact.redact_value(best.state.to_dict())})
+    rows = await db.execute_fetchall(
+        "SELECT state_json FROM turn_cards WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1",
+        (channel_id,))
     try:
-        return web.json_response({"card": json.loads(row["state_json"])})
-    except Exception:
+        return web.json_response({"card": json.loads(rows[0][0]) if rows else None})
+    except ValueError:
         return web.json_response({"card": None})
+
+
+def label_agent(shard: str) -> str:
+    """The agent id of a shard id."""
+    return next((sp.agent for sp in effective_specs() if sp.id == shard), shard)
+
+
+def _ask_cli():
+    import ask as ask_cli   # bin/ask.py: the non-blocking questions, one file each
+    return ask_cli
+
+
+def _open_asks(channel_id: str) -> List[Dict[str, Any]]:
+    now = time.time()
+    out = [{
+        "ask_id": a.ask_id, "kind": "blocking", "question": a.question,
+        "options": [o["label"] for o in a.options], "agent": label_agent(a.agent),
+        "message_id": a.message_id, "created_at": a.created_at,
+    } for a in ask_registry.in_channel(channel_id)
+        if not a.answered and not a.expired and now < a.expires_at]
+    try:
+        stored = _ask_cli().all_asks()
+    except Exception as e:
+        log.warning(f"chat: could not read asks: {type(e).__name__}")
+        stored = []
+    for a in stored:
+        if a.get("status") != "pending" or str(a.get("channel_id")) != channel_id \
+                or now >= float(a.get("expires_at") or 0):
+            continue
+        out.append({
+            "ask_id": a["id"], "kind": "ask",
+            "question": f"{a.get('title') or ''}\n{a.get('problem') or ''}".strip(),
+            "options": [o.get("label", "") for o in a.get("options") or []],
+            "agent": label_agent(str(a.get("asked_by") or "")),
+            "message_id": a.get("message_id"), "created_at": a.get("created_at"),
+        })
+    return out
+
+
+async def handle_chat_asks(request):
+    """GET /chat/asks?channel_id=… - Questions still open in one channel."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    channel_id = (request.query.get("channel_id") or "").strip()
+    if not channel_id or channel_id == "0":
+        return web.json_response({"error": "Missing channel_id"}, status=400)
+    return web.json_response({"asks": _open_asks(channel_id)})
+
+
+async def handle_chat_answer(request):
+    """POST /chat/answer - Answer an open question from the dashboard: a quick
+    answer by `index`, or (for a turn that is waiting) words of one's own."""
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
+    channel_id = str(data.get("channel_id") or "")
+    ask_id = str(data.get("ask_id") or "")
+    text = str(data.get("text") or "").strip()
+    index = data.get("index")
+    owner = bool(data.get("owner"))
+    user_id = OWNER_DISCORD_ID if owner else str(data.get("user_id") or "")
+    user_name = str(data.get("user_name") or "") or None
+
+    ask = ask_registry.get(ask_id)
+    if ask is None:
+        if not any(a["ask_id"] == ask_id for a in _open_asks(channel_id)):
+            return web.json_response({"outcome": "unknown",
+                                      "note": "This question is no longer open."}, status=409)
+        if not owner or not isinstance(index, int) or isinstance(index, bool):
+            return web.json_response({"outcome": "forbidden",
+                                      "note": "Only an owner can answer this, with one of its buttons."},
+                                     status=403)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(WORKSPACE_ROOT / "bin" / "ask.py"), "answer",
+            ask_id, str(index), str(user_id),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+        outcome = out.decode().strip() or "failed"
+        return web.json_response({"outcome": outcome}, status=200 if outcome == "answered" else 409)
+
+    if ask.channel_id != channel_id:
+        return web.json_response({"error": "Channel mismatch"}, status=403)
+    if text:
+        outcome, ask = ask_registry.answer_text(ask_id, text, user_id, user_name)
+    else:
+        outcome, ask = ask_registry.answer(ask_id, index, user_id, user_name)
+    if outcome != "answered":
+        return web.json_response(
+            {"outcome": outcome, "note": ask_handler.resolution_note(outcome, ask)}, status=409)
+    write_agent_beacon(ask.agent, "PROCESSING", force=True)
+    card = active_turn_cards.get(ask.agent)
+    if card is not None and not card.finalized:
+        await card.resume_working()
+    if text:   # words of one's own belong in the conversation
+        await _queue_dashboard_message(
+            agent=ask.agent, channel_id=channel_id, channel_name=_channel_name(channel_id),
+            author=user_name or "Owner", author_id=user_id, content=text,
+            message_id=f"dash-answer-{ask.ask_id}", attachments=[])
+    return web.json_response({"outcome": outcome})
+
+
+async def handle_chat_retry(request):
+    """POST /chat/retry - Send a failed dashboard message again."""
+    data, bad = await _chat_body(request)
+    if bad:
+        return bad
+    message_id = str(data.get("message_id") or "")
+    row = await chat.row(message_id)
+    if row is None or row["channel_id"] != str(data.get("channel_id") or ""):
+        return web.json_response({"error": "not found"}, status=404)
+    conn = _outbox_store(create=False)
+    sending = outbox_lib.find_mirror(conn, message_id) if conn is not None else None
+    if row["status"] != "failed" or sending is None \
+            or not outbox_lib.restart(conn, sending["id"], _outbox_now()):
+        return web.json_response({"error": "Nothing to send again"}, status=409)
+    await chat.set_status(message_id, "sending")
+    _outbox_notify()
+    return web.json_response({"ok": True, "discord_status": "sending"})
 
 
 async def handle_chat_attachment_url(request):
@@ -6260,20 +6594,14 @@ async def handle_chat_attachment_url(request):
         return web.json_response({"error": "Missing message_id"}, status=400)
 
     # Look up the message in our own history first.
-    channel_id = None
-    agent = None
+    channel_id = agent = None
     is_dm = False
-    is_private = False
-    async with db.execute(
-        "SELECT channel_id, agent, is_dm, is_private FROM channel_messages WHERE message_id = ?",
-        (message_id,),
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is not None:
-        channel_id = str(row["channel_id"])
-        agent = row["agent"]
-        is_dm = bool(row["is_dm"])
-        is_private = bool(row["is_private"])
+    discord_ids = [message_id]
+    history = await chat.find(message_id)
+    if history is not None:
+        channel_id, agent = str(history["channel_id"]), history["agent"]
+        is_dm = bool(history["is_dm"])
+        discord_ids = [p["discord_id"] for p in await chat.parts(history["message_id"])] or discord_ids
     else:
         async with db.execute(
             "SELECT channel_id, agent FROM message_queue WHERE message_id = ?",
@@ -6281,8 +6609,7 @@ async def handle_chat_attachment_url(request):
         ) as cursor:
             row = await cursor.fetchone()
         if row is not None:
-            channel_id = str(row["channel_id"])
-            agent = row["agent"]
+            channel_id, agent = str(row["channel_id"]), row["agent"]
 
     if not channel_id or channel_id == "0":
         return web.json_response({"error": "Message not found"}, status=404)
@@ -6293,27 +6620,19 @@ async def handle_chat_attachment_url(request):
     if not token or http_session is None:
         return web.json_response({"error": "Discord unavailable"}, status=503)
 
-    try:
-        async with http_session.get(
-            f"https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}",
-            headers={"Authorization": f"Bot {token}"},
-        ) as resp:
-            if resp.status != 200:
-                return web.json_response({"error": "Attachment not found"}, status=404)
-            msg = await resp.json()
-    except Exception:
-        return web.json_response({"error": "Discord unavailable"}, status=503)
-
-    atts = msg.get("attachments") or []
     match = None
-    for a in atts:
-        if not isinstance(a, dict):
+    for discord_id in discord_ids:
+        status, msg, _ = await _chat_request(
+            "get", f"https://discord.com/api/v10/channels/{channel_id}/messages/{discord_id}", token)
+        if status is None:
+            return web.json_response({"error": "Discord unavailable"}, status=503)
+        if status != 200 or not isinstance(msg, dict):
             continue
-        if attachment_id and str(a.get("id") or "") == attachment_id:
-            match = a
+        atts = [a for a in msg.get("attachments") or [] if isinstance(a, dict)]
+        match = next((a for a in atts if str(a.get("id") or "") == attachment_id), None) \
+            if attachment_id else (atts[0] if atts else None)
+        if match is not None:
             break
-    if match is None and not attachment_id and atts:
-        match = atts[0] if isinstance(atts[0], dict) else None
     if match is None:
         return web.json_response({"error": "Attachment not found"}, status=404)
 
@@ -6327,7 +6646,6 @@ async def handle_chat_attachment_url(request):
         "channel_id": channel_id,
         "agent": agent or "",
         "is_dm": is_dm,
-        "is_private": is_private,
     })
 
 
@@ -6564,7 +6882,9 @@ def create_app(with_lifecycle: bool = True) -> web.Application:
     app.router.add_post("/chat/edit", handle_chat_edit)
     app.router.add_post("/chat/delete", handle_chat_delete)
     app.router.add_post("/chat/reaction", handle_chat_reaction)
-    app.router.add_get("/chat/webhooks/ids", handle_chat_webhook_ids)
+    app.router.add_get("/chat/asks", handle_chat_asks)
+    app.router.add_post("/chat/answer", handle_chat_answer)
+    app.router.add_post("/chat/retry", handle_chat_retry)
     app.router.add_get("/chat/channels", handle_chat_channels)
     app.router.add_get("/chat/turn-card", handle_chat_turn_card)
     app.router.add_get("/chat/attachment-url", handle_chat_attachment_url)

@@ -58,12 +58,15 @@ export function ChatTurnCard({
   nowSec,
   onStop,
   onAnswer,
+  quickAnswers,
   stopping = false,
 }: {
   card: TurnCardState;
   nowSec?: number;
   onStop?: (turnId: string) => void;
   onAnswer?: (question: string) => void;
+  /** The quick answers of the open question this card waits on. */
+  quickAnswers?: { options: string[]; onPick: (index: number) => void };
   stopping?: boolean;
 }) {
   const eff = effectiveStatus(card);
@@ -201,6 +204,11 @@ export function ChatTurnCard({
 
       {(eff === "waiting" || eff === "asked") && onAnswer && (
         <div className="chat-card-acts">
+          {quickAnswers?.options.map((option, index) => (
+            <button key={index} type="button" className="chat-btn" onClick={() => quickAnswers.onPick(index)}>
+              {option}
+            </button>
+          ))}
           <button
             type="button"
             className="chat-btn main"

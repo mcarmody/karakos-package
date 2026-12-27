@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { agentFetch, isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
-import { agentAllowed, permissionsFor } from "@/lib/permissions";
+import { agentFetch, isAuthenticated, unauthorizedResponse } from "@/lib/api";
+import { forbidden, unreachable, visibleChannels } from "@/lib/visibleChannels";
 
 export const dynamic = "force-dynamic";
 
@@ -9,30 +9,26 @@ export async function GET(request: NextRequest) {
   if (!isAuthenticated(session)) {
     return unauthorizedResponse();
   }
-  const perms = permissionsFor(sessionUser(session));
-  const agent = (request.nextUrl.searchParams.get("agent") || "").trim();
   const channelId = (request.nextUrl.searchParams.get("channel_id") || "").trim();
-
-  if (agent && !agentAllowed(perms, agent)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!channelId) {
+    return NextResponse.json({ error: "Missing channel_id" }, { status: 400 });
   }
-
-  const qs = new URLSearchParams();
-  if (agent) qs.set("agent", agent);
-  if (channelId) qs.set("channel_id", channelId);
+  const view = await visibleChannels(session);
+  if (!view) return unreachable();
+  const channel = view.channel(channelId);
+  if (!channel) return forbidden();
+  // A direct conversation has no card: cards belong to Discord channels.
+  if (channel.direct) return NextResponse.json({ card: null });
 
   try {
-    const res = await agentFetch(`/chat/turn-card?${qs.toString()}`);
-    if (!res.ok) {
-      return NextResponse.json({ card: null }, { status: 200 });
-    }
-    const data = await res.json();
-    const card = data?.card ?? null;
-    if (card && card.agent && !agentAllowed(perms, String(card.agent))) {
-      return NextResponse.json({ card: null }, { status: 200 });
+    const res = await agentFetch(`/chat/turn-card?channel_id=${encodeURIComponent(channelId)}`);
+    if (!res.ok) return NextResponse.json({ card: null });
+    const card = (await res.json())?.card ?? null;
+    if (card && !view.mayUseAgent(String(card.agent ?? ""))) {
+      return NextResponse.json({ card: null });
     }
     return NextResponse.json({ card });
   } catch {
-    return NextResponse.json({ card: null }, { status: 200 });
+    return unreachable();
   }
 }

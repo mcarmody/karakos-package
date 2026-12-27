@@ -1,4 +1,5 @@
-"""Tests for lib/chat_mirror.py, webhook dedup, outbox retry, and Discord perms."""
+"""Helpers of lib/chat_mirror.py, the outbox columns and the Discord permissions.
+The flow through the server and relay is in tests/test_chat_flow.py."""
 from __future__ import annotations
 
 import os
@@ -31,7 +32,7 @@ def test_webhook_store_mode_0600_and_ids_only(tmp_path):
     assert reloaded.get_id("999001") == "123456"
 
 
-def test_single_answer_own_webhook_vs_other_webhook(tmp_path):
+def test_own_webhook_is_recognised_after_a_restart(tmp_path):
     """Own webhook echo is recognised even before the send call returns or after restart.
 
     Any other webhook_id is NOT skipped and stays treated as a bot.
@@ -118,6 +119,14 @@ def test_outbox_mirror_down_then_up_sends_once(tmp_path):
     # Never claimed a second time.
     assert outbox_lib.claim_due(conn, now=9999.0) == []
     conn.close()
+
+
+def test_snowflake_time_and_webhook_name():
+    made = (1_700_000_000_000 - chat_mirror.DISCORD_EPOCH_MS) << 22
+    assert chat_mirror.snowflake_time(str(made)) == 1_700_000_000.0
+    assert chat_mirror.snowflake_time("msg-1") is None
+    assert chat_mirror.webhook_username("Clyde of Discord") == "of"
+    assert chat_mirror.webhook_username("discord") == "Owner"
 
 
 def test_manage_webhooks_in_discord_invite_permissions():
