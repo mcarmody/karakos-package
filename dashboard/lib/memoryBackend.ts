@@ -188,10 +188,10 @@ export function parseMemoryFilter(
   return { ok: true, query: out.toString(), filter };
 }
 
-async function getJson<T>(path: string): Promise<MemoryResult<T>> {
+async function getJson<T>(path: string, init: RequestInit = {}): Promise<MemoryResult<T>> {
   let res: Response;
   try {
-    res = await agentFetch(path, { cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await agentFetch(path, { ...init, cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch {
     return { ok: false, status: 502, error: "agent-server unavailable" };
   }
@@ -208,8 +208,69 @@ async function getJson<T>(path: string): Promise<MemoryResult<T>> {
 
 const withQuery = (path: string, query?: string) => (query ? `${path}?${query}` : path);
 
+export type MapGroupName = "People" | "Work" | "Things" | "Places";
+
+export interface MapEntity {
+  id: number;
+  name: string;
+  kind: string;
+  group: MapGroupName;
+  facts: number;
+  radius: number;
+  x: number;
+  y: number;
+  /** When its newest facts were written, newest first. */
+  latest: string[];
+}
+
+export interface MapLink {
+  source: number;
+  target: number;
+  weight: number;
+}
+
+export interface GraphMap {
+  entities: MapEntity[];
+  links: MapLink[];
+  total_entities: number;
+  total_facts: number;
+  /** Entities left off the map because there are too many. */
+  omitted: number;
+}
+
+export interface RecallPreviewItem {
+  id: number;
+  kind: MemoryKind;
+  content: string;
+  subject: string | null;
+  /** The disc the fact is shown on, and which of its dots it is (0 newest). */
+  map_entity: number | null;
+  place: number | null;
+  created_at: string | null;
+  /** Share of the best fact's relevance, 0 to 1. */
+  score: number;
+  private: boolean;
+}
+
+export interface RecallPreviewResult {
+  results: RecallPreviewItem[];
+  /** The install has its own recall source, so the graph is not what is used. */
+  override?: boolean;
+}
+
 export const fetchGraphStatus = () => getJson<GraphStatus>("/graph/status");
 /** `query` is the string from parseMemoryFilter. */
 export const fetchObservations = (query?: string) => getJson<ObservationPage>(withQuery("/graph/observations", query));
 export const fetchEntities = (query?: string) => getJson<EntityPage>(withQuery("/graph/entities", query));
 export const fetchEntity = (id: number | string) => getJson<EntityDetail>(`/graph/entities/${encodeURIComponent(String(id))}`);
+// The map and the preview are only reached through routes that already refused
+// every account that may not read the list, so they ask for the same view the
+// list shows: private facts included.
+export const fetchGraphMap = () => getJson<GraphMap>("/graph/map?include_private=1");
+
+export const fetchRecallPreview = (message: string) =>
+  getJson<RecallPreviewResult>("/graph/recall-preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, include_private: true }),
+  });

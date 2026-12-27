@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { parseView } from "@/lib/memoryView";
-import MemoryClient from "./MemoryClient";
+import MemoryShell from "./MemoryShell";
+import { initialTabFor } from "./tabs";
 
 export const metadata: Metadata = { title: "Memory · Karakos" };
 
@@ -14,5 +15,11 @@ export default async function MemoryPage({
 }) {
   const sp = await searchParams;
   const first = (k: string) => (Array.isArray(sp[k]) ? sp[k]![0] : sp[k]) ?? null;
-  return <MemoryClient initial={parseView({ get: first })} />;
+  return (
+    <MemoryShell
+      initialView={parseView({ get: first })}
+      initialTab={initialTabFor({ get: first })}
+      assistantName={(process.env.SYSTEM_NAME || "").trim()}
+    />
+  );
 }

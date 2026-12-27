@@ -24,6 +24,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // page fills it and owns safe-area padding itself instead of getting it
   // from the generic pt-safe wrapper below.
   const isChat = pathname?.startsWith("/chat");
+  // Memory is full-bleed: its map fills the column and each tab scrolls itself.
+  const isMemory = pathname?.startsWith("/memory");
 
   return (
     <div
@@ -69,11 +71,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           className={
             isChat
               ? "flex-1 overflow-hidden flex flex-col min-h-0 p-5 sm:p-7 lg:p-[34px]"
-              : "flex-1 overflow-auto p-5 sm:p-7 lg:p-[34px]"
+              : isMemory
+                ? "flex-1 overflow-hidden flex flex-col min-h-0"
+                : "flex-1 overflow-auto p-5 sm:p-7 lg:p-[34px]"
           }
-          style={isChat ? undefined : { overscrollBehavior: "contain" }}
+          style={isChat || isMemory ? undefined : { overscrollBehavior: "contain" }}
         >
-          {isChat ? (
+          {isChat || isMemory ? (
             children
           ) : (
             <>
