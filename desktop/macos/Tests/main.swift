@@ -1282,9 +1282,11 @@ do {
                                          since: "2026-01-05", state: "ok")]
     let listing = bench.object(bench.send("GET", "/api/folders", cookie: cookie))
     let names = (listing["folders"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-    checkEqual(names, ["Documents", "Pictures", "Shortcut"], "no hidden folders, packages, files or links that lead out")
+    checkEqual(names, ["Documents", "Pictures"], "no hidden folders, packages, files or links, also not one that stays inside")
     checkEqual((listing["here"] as? [String: Any])?["home"] as? Bool, true, "starts at the home folder")
-    checkEqual((listing["folders"] as? [[String: Any]])?.last?["shared"] as? String, "look", "already shared")
+    let documents = bench.object(bench.send("GET", "/api/folders", cookie: cookie,
+                                            query: ["at": bench.folder(["Documents"], cookie: cookie)]))
+    checkEqual((documents["folders"] as? [[String: Any]])?.last?["shared"] as? String, "look", "already shared")
     check(!String(decoding: bench.send("GET", "/api/folders", cookie: cookie).body, as: UTF8.self)
         .contains(bench.box), "no path is sent")
 
@@ -1295,7 +1297,7 @@ do {
     let blocked = bench.prepare(Bench.requestID, folder: bench.folder(["Documents", "Blocked"], cookie: cookie),
                                 cookie: cookie)
     checkEqual(bench.object(blocked)["text"] as? String, "Not this one.", "folders check refuses")
-    let recipes = bench.prepare(Bench.requestID, folder: bench.folder(["Shortcut"], cookie: cookie), cookie: cookie)
+    let recipes = bench.prepare(Bench.requestID, folder: bench.folder(["Documents", "Recipes"], cookie: cookie), cookie: cookie)
     checkEqual(bench.object(recipes)["restarts"] as? Bool, false, "shared already: nothing restarts")
     let pictures = bench.folder(["Pictures"], cookie: cookie)
     bench.folders.slow = [bench.home + "/Pictures"]

@@ -211,9 +211,10 @@ public enum FolderBrowser {
         "sparsebundle", "aplibrary", "theater",
     ]
 
-    /// The folders in a folder that may be shown: no hidden ones, no packages,
-    /// and no link that leads out of the home folder. nil when it cannot be read.
-    /// `home` is a real path.
+    /// The folders in a folder that may be shown: no hidden ones, no packages
+    /// and no links. An agent that may change a shared folder can put a link in it
+    /// whose name says something else than where it leads, and the person would
+    /// sign for the name. nil when it cannot be read. `home` is a real path.
     public static func subfolders(of path: String, home: String) -> [FolderEntry]? {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return nil }
         let inside = home.hasSuffix("/") ? home : home + "/"
@@ -226,10 +227,8 @@ public enum FolderBrowser {
             let full = path + "/" + name
             var directory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: full, isDirectory: &directory), directory.boolValue,
-                  let real = ApprovalPaths.real(full), real.hasPrefix(inside) else { continue }
-            // Where a link leads counts, not only its name.
-            if real.dropFirst(inside.count).split(separator: "/").contains(where: { $0.hasPrefix(".") }) { continue }
-            if isPackage(full) || isPackage(real) || isHidden(full) { continue }
+                  let real = ApprovalPaths.real(full), real == full, real.hasPrefix(inside) else { continue }
+            if isPackage(real) || isHidden(real) { continue }
             found.append(FolderEntry(name: name, path: real))
         }
         return found
