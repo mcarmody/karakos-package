@@ -24,9 +24,10 @@ CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self';
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain"}
 STEPS = [("check", "Checking your answers"), ("config", "Writing the settings"), ("python", "Preparing the agents"), ("dashboard", "Building the dashboard"),
          ("services", "Starting Karakos"), ("health", "Waiting for the first health check")]
-FILLED = {"system_name": "Hearth", "owner_name": "Alex", "timezone": "America/New_York", "location": "Portland, Oregon", "claude_oauth_token": "example",
+FILLED = {"system_name": "Hearth", "owner_name": "Maya", "timezone": "America/New_York", "location": "Port Ellery, Oregon", "claude_oauth_token": "example",
           "primary_model": "sonnet", "monitor_model": "haiku", "discord_bot_token": "example", "discord_bot_id": "1000000000000001", "discord_server_id": "1000000000000002",
-          "channel_general": "1000000000000003", "channel_signals": "1000000000000004", "owner_discord_id": "1000000000000005", "monitor_agent_name": "monitor",
+          "channel_general": "1000000000000003", "channel_signals": "1000000000000004", "owner_discord_id": "1000000000000005",
+          "assistant_voice": "warm", "change_rule": "ask",
           "cost_daily_limit": "25.00", "cost_monthly_limit": "500.00"}
 
 
@@ -48,9 +49,9 @@ def reset():
 
 
 def check_field(k, v):
-    t = FIELDS[k]["type"]
-    if not v:
+    if k not in FIELDS or not v:
         return ""
+    t = FIELDS[k]["type"]
     if t == "snowflake" and not re.fullmatch(r"\d{15,25}", v): return "A Discord ID is 15 to 25 digits."
     if t == "money" and not (re.fullmatch(r"\d+(\.\d+)?", v) and float(v) > 0): return "Type an amount above 0."
     if t == "int" and not v.isdigit(): return "Type a whole number."
@@ -116,6 +117,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/discord/channels": return self.send(200, [{"id": i, "name": n} for i, n in S.channels])
         if p == "/api/discord/owner": return self.send(200, {"id": "1000000000000005", "name": "Alex"})
         if p == "/api/claude/status": return self.send(200, {"signed_in": "claude_oauth_token" in S.answers})
+        if p == "/api/ports": return self.send(200, {"ok": True, "dashboard_port": 3000, "taken": False})
+        if p == "/api/greeting": return self.send(200, {"ok": True, "greeting": "Good evening, Maya. I am Hearth. Shall I start with the meals for this week?"})
         if p == "/api/install/events": return self.events()
         if p == "/api/install/result":
             total = len(STEPS) * (0.35 if S.args.fast else 3)

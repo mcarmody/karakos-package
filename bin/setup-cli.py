@@ -205,8 +205,11 @@ def _format_current(field: schema.Field, value: str) -> str:
                 return label
     if field.type == "bool":
         return "yes" if value == "true" else "no"
-    if field.type == "multiline":
+    if field.type in ("multiline", "chips"):
         return ", ".join(line for line in value.split("\n") if line)
+    if field.type == "agents":
+        items, _ = setup_answers.parse_extra_agents(value)
+        return ", ".join(str(a.get("name", "")) for a in (items or []) if a.get("name")) or "none"
     return value
 
 
@@ -288,8 +291,74 @@ def prompt_field(field: schema.Field, answers: dict, *, optional_section: bool =
         for idx, (k, label) in enumerate(field.choices, 1):
             mark = " *" if k == effective else ""
             _print_wrapped(f"{idx}) {label}{mark}", indent="  ")
+    elif field.type == "chips":
+        selected = {ln.strip() for ln in effective.split("\n") if ln.strip()}
+        for idx, (k, label) in enumerate(field.choices, 1):
+            mark = " *" if k in selected else ""
+            _print_wrapped(f"{idx}) {label}{mark}", indent="  ")
 
     while True:
+        if field.type == "chips":
+            raw = _read_line("  Numbers separated by commas (Enter keeps, - clears): ").strip()
+            if raw == "?":
+                _show_more_help(field)
+                continue
+            if raw.lower() == "b":
+                return NAV_BACK, current
+            if optional_section and raw.lower() == "s":
+                return NAV_SKIP, current
+            if raw == "":
+                return NAV_NEXT, current
+            if raw == "-":
+                return NAV_NEXT, ""
+            picked = []
+            bad = False
+            for part in raw.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                if part.isdigit() and 1 <= int(part) <= len(field.choices):
+                    val = field.choices[int(part) - 1][0]
+                    if val not in picked:
+                        picked.append(val)
+                else:
+                    bad = True
+                    break
+            if bad:
+                print(_red(f"  Enter numbers from 1 to {len(field.choices)}, separated by commas."))
+                continue
+            return NAV_NEXT, "\n".join(picked)
+
+        if field.type == "agents":
+            existing, _ = setup_answers.parse_extra_agents(current)
+            agents = list(existing or [])
+            if agents:
+                _print_wrapped("Current extra agents: " + ", ".join(a.get("name", "") for a in agents), indent="  ")
+            if not _prompt_yes_no("  Add an extra agent?", default=False):
+                return NAV_NEXT, json.dumps(agents) if agents else ""
+            while True:
+                name = _read_line("  Agent name (blank finishes): ").strip()
+                if not name:
+                    break
+                if name.lower() == "b":
+                    return NAV_BACK, current
+                slug = setup_answers.slugify_agent_name(name)
+                if not slug:
+                    print(_red("  Use letters or digits in the agent name."))
+                    continue
+                if any(setup_answers.slugify_agent_name(a.get("name", "")) == slug for a in agents):
+                    print(_red(f"  '{name}' is already added."))
+                    continue
+                job = _read_line("  What is its job? ").strip()
+                if not job:
+                    print(_red("  Describe what this agent should do."))
+                    continue
+                voice = _read_line("  Voice (blank = like main, or plain/warm/dry/formal): ").strip().lower()
+                agents.append({"name": name, "job": job, "voice": voice})
+                if not _prompt_yes_no("  Add another extra agent?", default=False):
+                    break
+            return NAV_NEXT, json.dumps(agents) if agents else ""
+
         if field.type == "multiline":
             prompt_str = "  Line 1 (blank keeps current): " if current else "  Line 1 (blank finishes): "
             first = _read_line(prompt_str, secret=is_sec)

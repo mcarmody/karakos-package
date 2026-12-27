@@ -145,7 +145,7 @@ def test_example_file_parses_once_its_env_var_is_set():
 
 
 def test_fields_derived_from_schema():
-    schema_keys = [f.key for s in schema.SECTIONS for f in s.fields]
+    schema_keys = [f.key for f in schema.iter_all_fields()]
     assert list(sa.FIELDS) == schema_keys
     assert "calendar_links" in sa.SECRET_FIELDS
     assert "discord_bot_token" in sa.SECRET_FIELDS

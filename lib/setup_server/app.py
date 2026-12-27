@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import secrets
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import available_timezones
@@ -82,6 +83,16 @@ def host_timezone() -> str:
     names.append(target.partition("zoneinfo/")[2])
     known = available_timezones()
     return next((n for n in names if n in known), "")
+
+
+def port_is_taken(port: int) -> bool:
+    """Return True when TCP port on 127.0.0.1 is already in use."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+            return False
+        except OSError:
+            return True
 
 
 def _ok(data=None):
@@ -231,6 +242,8 @@ class SetupServer:
         r.add_post("/api/install", self.post_install)
         get("/api/install/events", self.get_events)
         get("/api/install/result", self.get_result)
+        get("/api/greeting", self.get_greeting)
+        get("/api/ports", self.get_ports)
         get("/{path:.*}", self.get_file)
         return app
 
@@ -448,6 +461,25 @@ class SetupServer:
         except (ConnectionError, OSError):
             pass
         return response
+
+    async def get_greeting(self, request):
+        greeting_file = Path(self.config.app_dir) / "data" / "first-greeting.json"
+        if not greeting_file.exists():
+            return _ok({"ok": True, "greeting": ""})
+        try:
+            data = json.loads(greeting_file.read_text(encoding="utf-8"))
+            text = str(data.get("text", "")).strip() if isinstance(data, dict) else ""
+        except (OSError, ValueError):
+            text = ""
+        return _ok({"ok": True, "greeting": text})
+
+    async def get_ports(self, request):
+        raw = self.store.values.get("dashboard_port") or "3000"
+        try:
+            port = int(raw)
+        except ValueError:
+            port = 3000
+        return _ok({"ok": True, "dashboard_port": port, "taken": port_is_taken(port)})
 
     async def get_result(self, request):
         run = self.run

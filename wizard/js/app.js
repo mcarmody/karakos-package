@@ -15,7 +15,8 @@ let leave = null; // unsaved work on the current page
 let finished = false;
 
 const needed = () => store.schema.filter((x) => !x.optional);
-const extra = () => store.schema.filter((x) => x.optional);
+const afterNeed = () => store.schema.filter((x) => x.id === "agents");
+const extra = () => store.schema.filter((x) => x.optional && x.id !== "agents");
 const services = () => extra().filter((x) => x.check);
 const tuning = () => extra().filter((x) => !x.check);
 const ready = (x) => ["done", "untested"].includes(stateOf(x));
@@ -41,9 +42,10 @@ function drawRail() {
   const wasOpen = rail.querySelector("details")?.open && rail.dataset.at === at;
   const links = h("div", { class: "rail-list" }, [
     req.map((x) => item(x.id, x.title, stateOf(x))),
-    locked ? extra().filter((x) => stateOf(x) !== "off").map((x) => item(x.id, x.title, stateOf(x))) : [item("connect", "Connect more", store.visited.has("connect") ? "done" : "todo"),
-    h("div", { class: "rail-sub" }, extra().map((x) => item(x.id, x.title, stateOf(x), "is-small"))),
-    item("review", "Review and install", "todo")],
+    locked ? [...afterNeed(), ...extra()].filter((x) => stateOf(x) !== "off").map((x) => item(x.id, x.title, stateOf(x)))
+      : [...afterNeed().map((x) => item(x.id, x.title, stateOf(x))),
+        item("connect", "Connect more", store.visited.has("connect") ? "done" : "todo"),
+        item("review", "Review and install", "todo")],
   ]);
   const small = h("details", { class: "rail-menu" }, h("summary", {}, h("span", {}, where), locked ? null : h("span", { class: "rail-all" }, "All steps", icon("down"))), links.cloneNode(true));
   small.open = Boolean(wasOpen);
@@ -54,10 +56,10 @@ function drawRail() {
 }
 
 /* ---------- page frame ---------- */
-function page({ title, intro, body, side, foot, wide }) {
+function page({ title, intro, body, side, foot, cls = "" }) {
   const h1 = h("h1", { tabindex: "-1" }, title);
   main.replaceChildren(...[
-    h("div", { class: `sheet ${wide ? "is-wide" : ""}` },
+    h("div", { class: `sheet ${cls}` },
       h("header", { class: "head" }, h1, intro ? h("p", { class: "intro" }, intro) : null),
       h("div", { class: "cols" }, h("div", { class: "col" }, body), side === undefined ? null : h("aside", { class: "aside", "aria-label": "Example" }, side))),
     foot ? h("footer", { class: "foot" }, h("div", { class: "foot-in" }, foot)) : null].filter(Boolean));
@@ -70,19 +72,43 @@ let first = true;
 const link = (id, text, cls = "btn quiet") => h("a", { href: `#/${id}`, class: cls }, text);
 
 /* ---------- pages ---------- */
+const sayQuote = (who, t, me) => h("div", { class: `say ${me ? "is-me" : ""}` }, h("span", { class: "say-who" }, who), h("p", {}, t));
+
 function startPage() {
   const begun = store.schema.some((x) => !["todo", "off"].includes(stateOf(x)));
   const next = needed().find((x) => !ready(x));
-  const need = [
-    ["A Claude account", "With a paid plan. Karakos thinks with it."],
-    ["A Discord account", "It is free, and it is where you will talk with your assistant."],
-    ["The apps you want to connect", "Mail, calendar and Home Assistant are optional. You can add them now or later."],
+  if (begun) {
+    page({
+      title: "Welcome back",
+      intro: "Everything you entered is still here.",
+      body: [h("ul", { class: "conns" }, needed().map((x) => connRow(x, stateOf(x) === "todo" ? "To do" : STATE_TEXT[stateOf(x)]))),
+        h("div", { class: "acts" }, link(next ? next.id : "review", "Carry on", "btn main big"))],
+    });
+    return;
+  }
+  const facts = [
+    ["It remembers", "What you tell it stays on this computer. You can look through all of it, and tell it to forget."],
+    ["It shows its work", "You see each step in Discord while it works, and you can stop it."],
+    ["It asks first", "It sees only the folders, mail and calendars that you connect. You choose what it may change."],
+    ["It uses Claude", "It thinks with your own Claude plan. Your messages, and the files it reads, go to Anthropic, the maker of Claude."],
+    ["Have ready", "A paid Claude plan and a Discord account, which is free. Mail, calendar and the rest can wait."],
   ];
   page({
-    title: begun ? "Welcome back" : "Set up your household assistant",
-    intro: begun ? "Everything you entered is still here." : "A few questions, then Karakos installs itself on this computer. Have these ready:",
-    body: [begun ? h("ul", { class: "conns" }, needed().map((x) => connRow(x, stateOf(x) === "todo" ? "To do" : STATE_TEXT[stateOf(x)]))) : h("ul", { class: "ready" }, need.map(([a, b]) => h("li", {}, h("strong", {}, a), h("span", {}, b)))),
-      h("div", { class: "acts" }, link(begun ? (next ? next.id : "review") : needed()[0].id, begun ? "Carry on" : "Start", "btn main big"))],
+    cls: "stagewide",
+    title: "Meet your household assistant",
+    body: [
+      h("p", { class: "lead" }, "Karakos is a small team of AI agents that lives on your own computer. You write to it as you would to a person. It looks things up, keeps plans and lists, and carries on with long jobs while you do something else."),
+      h("dl", { class: "facts" }, facts.map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, b)))),
+      h("div", { class: "acts" }, link(needed()[0].id, "Start", "btn main big")),
+    ],
+    side: h("div", { class: "aside-in" },
+      h("h2", {}, "A normal evening"),
+      h("div", { class: "talk" },
+        sayQuote("You", "Nana Bea comes on Sunday. What can we cook that Iris can eat?", true),
+        sayQuote("Hearth", "The lemon chicken from March: no nuts, and Nana Bea asked for the recipe. You have everything but the lemons."),
+        sayQuote("You", "Put lemons on the list and remind me at 3.", true),
+        sayQuote("Hearth", "Done. Lemons are on the list, and I will remind you on Sunday at 3 pm.")),
+      h("p", { class: "cap" }, "An example. Your assistant gets its own name in a moment.")),
   });
 }
 
@@ -90,8 +116,9 @@ function sectionPage(sec) {
   visit(sec.id);
   const req = needed();
   const i = req.indexOf(sec);
-  const back = sec.optional ? "connect" : i ? req[i - 1].id : "start";
-  const after = sec.optional ? "connect" : i < req.length - 1 ? req[i + 1].id : "connect";
+  const isAgents = sec.id === "agents";
+  const back = isAgents ? req.at(-1).id : sec.optional ? "connect" : i ? req[i - 1].id : "start";
+  const after = isAgents ? "connect" : sec.optional ? "connect" : i < req.length - 1 ? req[i + 1].id : "agents";
   const side = h("div", { class: "aside-slot" });
   const outcome = h("div", { class: "outcome" });
   let form;
@@ -144,7 +171,7 @@ function sectionPage(sec) {
   const forward = h("span", {});
   function drawNext() {
     const tested = sec.check && store.checks[sec.check] && store.checks[sec.check].ok && !Object.keys(form.pending()).length;
-    const text = !sec.optional ? "Continue" : !used() ? "Back to Connect more" : testing() && !tested ? "Save and test" : "Done";
+    const text = (!sec.optional || isAgents) ? "Continue" : !used() ? "Back to Connect more" : testing() && !tested ? "Save and test" : "Done";
     if (forward.firstChild?.textContent !== text) forward.replaceChildren(button(text, next, "main"));
   }
   page({
@@ -158,7 +185,7 @@ function sectionPage(sec) {
 
 const WHY = {
   mail: "Read, draft or send, as you allow", calendar: "Google, iCloud, or a private link", home_assistant: "See and switch devices",
-  alerts: "A push message when Discord is out of reach", github: "Read your repositories", memory: "How long it keeps what it learns", network: "The dashboard's port and who can open it",
+  alerts: "A push message when Discord is out of reach", github: "Read your repositories", limits: "The agents stop when they reach one",
 };
 function connRow(x, text) {
   const st = stateOf(x);
@@ -173,7 +200,7 @@ function connectPage() {
     title: "Connect more", intro: "All of these are optional, and you can come back to any of them later.",
     body: [h("h2", { class: "group" }, "Services"), h("ul", { class: "conns" }, services().map(row)),
       tuning().length ? [h("h2", { class: "group" }, "Settings"), h("ul", { class: "conns" }, tuning().map(row))] : null],
-    foot: [link(needed().at(-1).id, "Back"), link("review", "Continue to review", "btn main")],
+    foot: [link(afterNeed().length ? "agents" : needed().at(-1).id, "Back"), link("review", "Continue to review", "btn main")],
   });
 }
 
@@ -184,6 +211,13 @@ function shown(f) {
   if (f.type === "bool") return val === "true" ? "On" : "Off";
   if (f.type === "choice") return (f.choices.find((c) => c.value === val) || {}).label || val;
   if (f.type === "snowflake" && store.names[val]) return store.names[val];
+  if (f.type === "agents") {
+    try {
+      const list = JSON.parse(val || "[]");
+      return Array.isArray(list) ? list.map((a) => `${a.name} (#${a.channel_name || String(a.name).toLowerCase()})`).join(", ") : "";
+    } catch { return ""; }
+  }
+  if (f.type === "chips") return String(val || "").replace(/[|\n]/g, ", ");
   if (f.type === "money" && val) return `$${val}`;
   return String(val || "").replace(/[|\n]/g, ", ");
 }
@@ -201,6 +235,16 @@ function reviewPage() {
       std ? h("div", {}, h("dt", {}, "More settings"), h("dd", { class: "soft" }, `${std} left as they are`)) : null));
   };
   const off = extra().filter((x) => stateOf(x) === "off");
+  const portSlot = h("div", { class: "port-box" });
+  get("/api/ports").then((p) => {
+    if (!portSlot.isConnected || !p || !p.taken) return;
+    const inp = h("input", { class: "input num short", type: "text", inputmode: "numeric", value: String(p.dashboard_port || 3000), name: "dashboard_port" });
+    inp.addEventListener("change", () => { save({ dashboard_port: inp.value.trim() }).catch(() => {}); });
+    portSlot.replaceChildren(note("warn",
+      h("strong", {}, `Port ${p.dashboard_port || 3000} is already in use`),
+      h("p", {}, "Choose a different port for the dashboard."),
+      h("div", { class: "control" }, inp)));
+  }).catch(() => {});
   const err = h("div", { class: "outcome" });
   async function install() {
     err.replaceChildren();
@@ -225,7 +269,8 @@ function reviewPage() {
     intro: bad.length ? `${bad.map((x) => x.title).join(", ")}: something is still missing.` : "Check the list, then install. You can change all of this later.",
     body: [soft.length && !bad.length ? note("warn", h("strong", {}, "Not confirmed"), h("p", {}, `${soft.map((x) => x.title).join(", ")}: the last test did not pass or has not run. You can install anyway.`)) : null,
       store.schema.filter((x) => !off.includes(x)).map(block),
-      off.length ? h("section", { class: "rev" }, h("div", { class: "rev-head" }, h("h2", {}, "Left out"), link("connect", "Add", "link")), h("p", { class: "help" }, off.map((x) => x.title).join(", "))) : null, err],
+      off.length ? h("section", { class: "rev" }, h("div", { class: "rev-head" }, h("h2", {}, "Left out"), link("connect", "Add", "link")), h("p", { class: "help" }, off.map((x) => x.title).join(", "))) : null,
+      portSlot, err],
     foot: [link("connect", "Back"), go1],
   });
 }
@@ -329,27 +374,70 @@ function donePage() {
   if (!shownResult) { tryResult().then(() => { if (!shownResult) { shownResult = { gone: true }; donePage(); } }); return; }
   const r = shownResult;
   const name = valueOf("primary_agent_name") || valueOf("system_name") || "Your assistant";
-  const said = `Hello ${name}`;
+  const side = h("div", { class: "aside-in" },
+    h("h2", {}, "Try one of these"),
+    h("ul", { class: "allow" }, [
+      "What do you know about me?",
+      "Plan three dinners without nuts.",
+      "Every Sunday at 6, remind me to plan the week.",
+      "Sort my recipes by season.",
+    ].map((t) => h("li", { class: "is-on" }, h("span", {}, `“${t}”`)))));
   if (r.gone) {
     page({ title: `${name} is running`, intro: "The dashboard's address and password were shown once already, so they are not on this page any more.",
       body: [h("p", {}, "Open the dashboard from the Karakos icon in the menu bar or the taskbar. The user name is ", h("b", {}, "admin"), "."),
-        h("p", {}, "Lost the password? It is kept inside the Karakos machine, in the file config/.env of the karakos folder, on the line DASHBOARD_PASSWORD.")] });
+        h("p", {}, "Lost the password? It is kept inside the Karakos machine, in the file config/.env of the karakos folder, on the line DASHBOARD_PASSWORD.")],
+      side });
     return;
   }
   let kept = false;
+  let revealed = false;
   const pw = h("output", { class: "pw", id: "pw" }, r.dashboard_password || "");
   addEventListener("beforeunload", (e) => { if (!kept && r.dashboard_password) e.preventDefault(); });
-  const open = h("a", { class: "btn main big", href: r.dashboard_url, target: "_blank", rel: "noopener noreferrer" }, "Open the dashboard", icon("out"));
+  const greetingSlot = h("div", { class: "greeting-quote" });
+  const introEl = h("p", { class: "intro" }, "Save the password now. This page shows it once.");
+  const failures = Array.isArray(r.extra_agent_failures) ? r.extra_agent_failures : [];
+  const open = h("a", { class: "btn big", href: r.dashboard_url, target: "_blank", rel: "noopener noreferrer" }, "Open the dashboard", icon("out"));
+  const discordBtn = h("a", { class: "btn main big", href: "https://discord.com/app", target: "_blank", rel: "noopener noreferrer" }, "Answer in Discord", icon("out"));
   page({
-    title: `${name} is running`, intro: "Save the password now. This page shows it once.",
-    body: [h("dl", { class: "keys" },
-      h("div", {}, h("dt", {}, "Address"), h("dd", { class: "addr" }, r.dashboard_url), button("Copy", (b) => copy(r.dashboard_url, b), "quiet")),
-      h("div", {}, h("dt", {}, "User name"), h("dd", { class: "addr" }, "admin"), button("Copy", (b) => copy("admin", b), "quiet")),
-      h("div", {}, h("dt", {}, "Password"), h("dd", { class: "addr" }, pw), button("Copy", (b) => { kept = true; return copy(r.dashboard_password, b); }, "quiet"))),
-    h("div", { class: "acts" }, open),
-    h("section", { class: "next" }, h("h2", {}, "Say hello"), h("p", {}, `In Discord, open the conversation channel you chose and write “${said}”. The first answer can take a minute.`),
-      h("p", { class: "help" }, "Setup closes itself 10 minutes after the installation. The dashboard stays."))],
+    title: `${name} is running`,
+    intro: "Save the password now. This page shows it once.",
+    body: [
+      failures.length ? note("warn", h("strong", {}, "Some extra agents were not finished"),
+        h("p", {}, failures.join(" "))) : null,
+      greetingSlot,
+      h("div", { class: "acts" }, discordBtn, open),
+      h("section", { class: "next" },
+        h("h2", {}, "Sign-in for the dashboard"),
+        h("p", { class: "help" }, "Save the password now. This page shows it once."),
+        h("dl", { class: "keys" },
+          h("div", {}, h("dt", {}, "Address"), h("dd", { class: "addr" }, r.dashboard_url), button("Copy", (b) => copy(r.dashboard_url, b), "quiet")),
+          h("div", {}, h("dt", {}, "User name"), h("dd", { class: "addr" }, "admin"), button("Copy", (b) => copy("admin", b), "quiet")),
+          h("div", {}, h("dt", {}, "Password"), h("dd", { class: "addr" }, pw), button("Show and copy", (b) => { kept = true; revealed = true; return copy(r.dashboard_password, b); }, "quiet")))),
+      h("p", { class: "help" }, "Setup closes itself 10 minutes after the installation. The dashboard stays."),
+    ],
+    side,
   });
+
+  // Poll for the first-boot greeting for up to 90 seconds.
+  const deadline = Date.now() + 90000;
+  let timer = null;
+  const poll = async () => {
+    if (!greetingSlot.isConnected) return;
+    try {
+      const data = await get("/api/greeting");
+      if (data && data.greeting) {
+        greetingSlot.replaceChildren(h("div", { class: "talk" }, sayQuote(name, data.greeting)));
+        const headIntro = main.querySelector(".head .intro");
+        if (headIntro) headIntro.textContent = "It has just written to you in Discord.";
+        return;
+      }
+    } catch { /* server may have stopped or greeting not ready yet */ }
+    if (Date.now() < deadline && greetingSlot.isConnected) {
+      timer = setTimeout(poll, 3000);
+    }
+  };
+  poll();
+  void introEl; void revealed; void timer;
 }
 
 function sessionPage() {

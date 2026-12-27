@@ -13,7 +13,7 @@ class Field:
     key: str
     label: str
     help: str = ""
-    type: str = "text"      # text secret snowflake money int bool choice url email timezone multiline
+    type: str = "text"      # text secret snowflake money int bool choice url email timezone multiline chips agents
     required: bool = False
     default: str = ""
     env: str = ""           # variable in config/.env; "" when setup.sh places it elsewhere
@@ -21,6 +21,7 @@ class Field:
     advanced: bool = False
     show_if: tuple = ()     # (key, value) or (key, (v1, v2))
     link: str = ""          # where the user gets this value
+    sublabels: tuple = ()   # optional descriptions aligned with choices
 
 
 @dataclass(frozen=True)
@@ -33,10 +34,43 @@ class Section:
     check: str = ""         # connector name for the "Test" button
 
 
+FREE_TEXT_MAX = 2000
+
 MODEL_CHOICES = (
     ("opus", "Opus: the most capable"),
     ("sonnet", "Sonnet: capable and quicker"),
     ("haiku", "Haiku: the quickest"),
+)
+
+VOICE_CHOICES = (
+    ("plain", "Plain"),
+    ("warm", "Warm"),
+    ("dry", "Dry"),
+    ("formal", "Formal"),
+)
+
+VOICE_SUBLABELS = (
+    ("plain", "Short, no small talk"),
+    ("warm", "Friendly, still brief"),
+    ("dry", "Some wit, no fuss"),
+    ("formal", "Polite and complete"),
+)
+
+CHANGE_RULE_CHOICES = (
+    ("ask", "Ask me first"),
+    ("go", "Go ahead, then tell me"),
+)
+
+HELP_TOPICS = (
+    "Plans and calendar",
+    "Mail",
+    "Meals and shopping",
+    "Home devices",
+    "Research",
+    "Money",
+    "Code",
+    "Learning",
+    "Work",
 )
 
 MAIL_PROVIDERS_ACTIVE = ("gmail", "icloud", "fastmail", "yahoo", "other")
@@ -78,25 +112,25 @@ MAIL_PROVIDER_PRESETS = {
 
 SECTIONS: tuple[Section, ...] = (
     Section(
-        id="basics",
-        title="Names and place",
-        intro="What to call your assistant, and what it should call you.",
+        id="about",
+        title="About you",
+        intro="Only your name is needed. The more it knows, the less you have to explain later.",
         fields=(
-            Field(
-                key="system_name",
-                label="Name for your assistant",
-                help="People in your home will use this name.",
-                type="text",
-                required=True,
-                env="SYSTEM_NAME",
-            ),
             Field(
                 key="owner_name",
                 label="Your name",
-                help="How the assistant addresses you (for example, Alex).",
+                help="What it calls you.",
                 type="text",
                 required=True,
                 env="OWNER_NAME",
+            ),
+            Field(
+                key="location",
+                label="Where you live",
+                help="For weather, shops and opening hours. City and region are enough.",
+                type="text",
+                default="",
+                env="HOME_LOCATION",
             ),
             Field(
                 key="timezone",
@@ -107,12 +141,71 @@ SECTIONS: tuple[Section, ...] = (
                 env="TZ",
             ),
             Field(
-                key="location",
-                label="City and region",
-                help="For weather and local questions.",
-                type="text",
+                key="household_members",
+                label="Who else is at home?",
+                help="Names, and anything it should know: ages, allergies, pets.",
+                type="multiline",
                 default="",
-                env="HOME_LOCATION",
+                env="",
+            ),
+            Field(
+                key="help_topics",
+                label="What should it help with?",
+                help="This says where to start. It is not a limit.",
+                type="chips",
+                default="",
+                choices=tuple((t, t) for t in HELP_TOPICS),
+                env="",
+            ),
+            Field(
+                key="about_extra",
+                label="Anything else?",
+                help="",
+                type="multiline",
+                default="",
+                env="",
+            ),
+        ),
+    ),
+    Section(
+        id="assistant",
+        title="Your assistant",
+        intro="Its name, how it talks, and how much it does without asking.",
+        fields=(
+            Field(
+                key="system_name",
+                label="Name",
+                help="Everyone at home uses this name.",
+                type="text",
+                required=True,
+                env="SYSTEM_NAME",
+            ),
+            Field(
+                key="assistant_voice",
+                label="How should it talk?",
+                help="",
+                type="choice",
+                default="warm",
+                choices=VOICE_CHOICES,
+                sublabels=VOICE_SUBLABELS,
+                env="",
+            ),
+            Field(
+                key="assistant_character",
+                label="In your own words",
+                help="Its character, words to avoid, languages.",
+                type="multiline",
+                default="",
+                env="",
+            ),
+            Field(
+                key="change_rule",
+                label="Before it changes something for you",
+                help="For example, before it moves an event or answers a mail.",
+                type="choice",
+                default="ask",
+                choices=CHANGE_RULE_CHOICES,
+                env="",
             ),
         ),
     ),
@@ -136,6 +229,7 @@ SECTIONS: tuple[Section, ...] = (
                 type="choice",
                 default="sonnet",
                 choices=MODEL_CHOICES,
+                advanced=True,
                 env="",
             ),
             Field(
@@ -145,6 +239,7 @@ SECTIONS: tuple[Section, ...] = (
                 type="choice",
                 default="haiku",
                 choices=MODEL_CHOICES,
+                advanced=True,
                 env="",
             ),
         ),
@@ -217,29 +312,14 @@ SECTIONS: tuple[Section, ...] = (
     ),
     Section(
         id="agents",
-        title="Agents",
-        intro="Karakos starts with two agents. You can add two more.",
+        title="More agents",
+        intro="Two agents always run. Add others if you have a job for them, now or later.",
+        optional=True,
         fields=(
-            Field(
-                key="primary_agent_name",
-                label="Name of the main agent",
-                help="Leave blank to use the system name.",
-                type="text",
-                default="",
-                env="",
-            ),
-            Field(
-                key="monitor_agent_name",
-                label="Name of the monitor",
-                help="Must differ from the primary agent and cannot be relay, scheduler, mcp-tools or server.",
-                type="text",
-                default="monitor",
-                env="",
-            ),
             Field(
                 key="builder_enabled",
                 label="Builder",
-                help="An agent that writes code when you ask for a change.",
+                help="Writes and changes code when you ask for it.",
                 type="bool",
                 default="false",
                 env="",
@@ -247,60 +327,18 @@ SECTIONS: tuple[Section, ...] = (
             Field(
                 key="reviewer_enabled",
                 label="Reviewer",
-                help="An agent that checks the builder's work.",
+                help="Checks what the builder made.",
                 type="bool",
                 default="false",
                 env="",
             ),
-        ),
-    ),
-    Section(
-        id="limits",
-        title="Spending limits",
-        intro="The agents stop when they reach a limit.",
-        fields=(
             Field(
-                key="cost_daily_limit",
-                label="Daily limit",
-                help="Stop starting new turns after this much spend in a day.",
-                type="money",
-                default="25.00",
-                env="COST_DAILY_LIMIT",
-            ),
-            Field(
-                key="cost_monthly_limit",
-                label="Monthly limit",
-                help="Stop starting new turns after this much spend in a month.",
-                type="money",
-                default="500.00",
-                env="COST_MONTHLY_LIMIT",
-            ),
-            Field(
-                key="cost_warning_threshold",
-                label="Warn at this share of a limit",
-                help="0.75 means 75 percent.",
-                type="text",
-                default="0.75",
-                advanced=True,
-                env="COST_WARNING_THRESHOLD",
-            ),
-            Field(
-                key="max_concurrent_builders",
-                label="Builders at the same time",
-                help="Number of builder tasks allowed to run at the same time.",
-                type="int",
-                default="1",
-                advanced=True,
-                env="MAX_CONCURRENT_BUILDERS",
-            ),
-            Field(
-                key="max_concurrent_reviewers",
-                label="Reviewers at the same time",
-                help="Number of reviewer tasks allowed to run at the same time.",
-                type="int",
-                default="2",
-                advanced=True,
-                env="MAX_CONCURRENT_REVIEWERS",
+                key="extra_agents",
+                label="Extra agents",
+                help="Add another agent with a name, a job, and a voice.",
+                type="agents",
+                default="",
+                env="",
             ),
         ),
     ),
@@ -584,83 +622,141 @@ SECTIONS: tuple[Section, ...] = (
         ),
     ),
     Section(
-        id="memory",
-        title="Memory",
-        intro="The standard values suit most homes.",
+        id="limits",
+        title="Spending limits",
+        intro="The agents stop when they reach a limit.",
         optional=True,
         fields=(
             Field(
-                key="memory_max_episodes",
-                label="Conversations remembered per day",
-                help="The nightly pass keeps the fullest ones. 0 means no limit.",
-                type="int",
-                default="0",
-                advanced=True,
-                env="MEMORY_MAX_EPISODES",
+                key="cost_daily_limit",
+                label="Daily limit",
+                help="Stop starting new turns after this much spend in a day.",
+                type="money",
+                default="25.00",
+                env="COST_DAILY_LIMIT",
             ),
             Field(
-                key="memory_decay_rate",
-                label="Forgetting rate",
-                help="0 never forgets. 1 forgets quickly.",
+                key="cost_monthly_limit",
+                label="Monthly limit",
+                help="Stop starting new turns after this much spend in a month.",
+                type="money",
+                default="500.00",
+                env="COST_MONTHLY_LIMIT",
+            ),
+            Field(
+                key="cost_warning_threshold",
+                label="Warn at this share of a limit",
+                help="0.75 means 75 percent.",
                 type="text",
-                default="0.25",
+                default="0.75",
                 advanced=True,
-                env="MEMORY_DECAY_RATE",
+                env="COST_WARNING_THRESHOLD",
             ),
             Field(
-                key="message_retention_days",
-                label="Keep messages for",
-                help="Days to keep stored message logs.",
+                key="max_concurrent_builders",
+                label="Builders at the same time",
+                help="Number of builder tasks allowed to run at the same time.",
                 type="int",
-                default="90",
+                default="1",
                 advanced=True,
-                env="MESSAGE_RETENTION_DAYS",
+                env="MAX_CONCURRENT_BUILDERS",
             ),
             Field(
-                key="tool_audit_retention_days",
-                label="Keep the activity log for",
-                help="Days to keep stored tool audit records.",
+                key="max_concurrent_reviewers",
+                label="Reviewers at the same time",
+                help="Number of reviewer tasks allowed to run at the same time.",
                 type="int",
-                default="30",
+                default="2",
                 advanced=True,
-                env="TOOL_AUDIT_RETENTION_DAYS",
-            ),
-        ),
-    ),
-    Section(
-        id="network",
-        title="Network",
-        intro="Where the dashboard answers.",
-        optional=True,
-        fields=(
-            Field(
-                key="dashboard_port",
-                label="Dashboard port",
-                help="TCP port for the web dashboard (1 to 65535).",
-                type="int",
-                default="3000",
-                env="DASHBOARD_PORT",
-            ),
-            Field(
-                key="agent_server_port",
-                label="Agent server port",
-                help="Internal TCP port for the agent server (1 to 65535).",
-                type="int",
-                default="18791",
-                advanced=True,
-                env="AGENT_SERVER_PORT",
-            ),
-            Field(
-                key="dashboard_lan",
-                label="Open the dashboard from other devices",
-                help="Phones and computers on your home network can then reach it with the password.",
-                type="bool",
-                default="false",
-                env="DASHBOARD_BIND",
+                env="MAX_CONCURRENT_REVIEWERS",
             ),
         ),
     ),
 )
+
+# Fields removed from the setup pages but still accepted in answers files and
+# written to config/.env so existing installs and answer files keep working.
+LEGACY_FIELDS: tuple[Field, ...] = (
+    Field(
+        key="primary_agent_name",
+        label="Name of the main agent",
+        help="Leave blank to use the system name.",
+        type="text",
+        default="",
+        env="",
+    ),
+    Field(
+        key="monitor_agent_name",
+        label="Name of the monitor",
+        help="Must differ from the primary agent and cannot be relay, scheduler, mcp-tools or server.",
+        type="text",
+        default="monitor",
+        env="",
+    ),
+    Field(
+        key="memory_max_episodes",
+        label="Conversations remembered per day",
+        help="The nightly pass keeps the fullest ones. 0 means no limit.",
+        type="int",
+        default="0",
+        advanced=True,
+        env="MEMORY_MAX_EPISODES",
+    ),
+    Field(
+        key="memory_decay_rate",
+        label="Forgetting rate",
+        help="0 never forgets. 1 forgets quickly.",
+        type="text",
+        default="0.25",
+        advanced=True,
+        env="MEMORY_DECAY_RATE",
+    ),
+    Field(
+        key="message_retention_days",
+        label="Keep messages for",
+        help="Days to keep stored message logs.",
+        type="int",
+        default="90",
+        advanced=True,
+        env="MESSAGE_RETENTION_DAYS",
+    ),
+    Field(
+        key="tool_audit_retention_days",
+        label="Keep the activity log for",
+        help="Days to keep stored tool audit records.",
+        type="int",
+        default="30",
+        advanced=True,
+        env="TOOL_AUDIT_RETENTION_DAYS",
+    ),
+    Field(
+        key="dashboard_port",
+        label="Dashboard port",
+        help="TCP port for the web dashboard (1 to 65535).",
+        type="int",
+        default="3000",
+        env="DASHBOARD_PORT",
+    ),
+    Field(
+        key="agent_server_port",
+        label="Agent server port",
+        help="Internal TCP port for the agent server (1 to 65535).",
+        type="int",
+        default="18791",
+        advanced=True,
+        env="AGENT_SERVER_PORT",
+    ),
+    Field(
+        key="dashboard_lan",
+        label="Open the dashboard from other devices",
+        help="Phones and computers on your home network can then reach it with the password.",
+        type="bool",
+        default="false",
+        env="DASHBOARD_BIND",
+    ),
+)
+
+LEGACY_FIELD_KEYS = frozenset(f.key for f in LEGACY_FIELDS)
 
 
 def is_secret(field: Field) -> bool:
@@ -683,11 +779,18 @@ def iter_fields() -> list[Field]:
     return [f for s in SECTIONS for f in s.fields]
 
 
+def iter_all_fields() -> list[Field]:
+    return [f for s in SECTIONS for f in s.fields] + list(LEGACY_FIELDS)
+
+
 def field_by_key(key: str) -> Field | None:
     for s in SECTIONS:
         for f in s.fields:
             if f.key == key:
                 return f
+    for f in LEGACY_FIELDS:
+        if f.key == key:
+            return f
     return None
 
 

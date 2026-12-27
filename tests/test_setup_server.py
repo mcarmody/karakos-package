@@ -813,7 +813,8 @@ def test_install_runs_setup_and_shows_the_password_once(tmp_path, monkeypatch):
 
         result = await site.json("/api/install/result")
         assert result == {"dashboard_url": "http://127.0.0.1:3111",
-                          "dashboard_password": "dash-pass-example+/=="}
+                          "dashboard_password": "dash-pass-example+/==",
+                          "extra_agent_failures": []}
         await site.json("/api/install/result", expect=410)
         assert "dash-pass" not in json.dumps(await site.events())
 
