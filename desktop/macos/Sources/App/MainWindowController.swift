@@ -11,12 +11,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private let detailsScroll = NSScrollView()
     private let detailsTextView = NSTextView()
 
-    private(set) var currentState: AppState = .size
+    private(set) var currentState: AppState = .welcome
+    /// The place chosen on "where", or the installation that is here.
+    var kind: InstallKind = .vm
+    private var accountName = Copy.accountName(full: NSFullUserName(), short: NSUserName())
     private var limits: FormLimits = KarakosLogic.formLimits(from: VMStatus.example)
     private var selectedMemory: Int = 4
     private var selectedDisk: Int = 30
     private var selectedCPUs: Int = 2
     private var selectedLAN: Bool = false
+    private var selectedFolders = Set(GuardedFolder.all.filter(\.checked).map(\.name))
 
     private var steps: [StepLine] = []
     private var progressPercent: Int? = nil
@@ -26,13 +30,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var failureBodyOverride: String? = nil
 
     // Interactive controls kept for updates
-    private var memorySlider: NSSlider?
-    private var memoryValueLabel: NSTextField?
+    private var vmCard: ChoiceCard?
+    private var localCard: ChoiceCard?
+    private var whereMainButton: NSButton?
+    private var sizeSheet: SheetPanel?
+    private var memoryField: NSTextField?
+    private var memoryStepper: NSStepper?
     private var diskField: NSTextField?
     private var diskStepper: NSStepper?
     private var cpusField: NSTextField?
     private var cpusStepper: NSStepper?
-    private var lanSwitch: NSSwitch?
     private var progressBar: NSProgressIndicator?
     private var stepsContainer: FlippedView?
     private var detailsToggleButton: NSButton?
@@ -40,7 +47,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var uninstallButton: NSButton?
 
     // Action callbacks
-    var onInstall: ((Int, Int, Int, Bool) -> Void)?
+    var onInstall: ((InstallKind, Int, Int, Int, Bool, [String]) -> Void)?
+    var onSomewhereElse: (() -> Void)?
     var onCancelInstall: (() -> Void)?
     var onOpenSetupAgain: (() -> Void)?
     var onOpenDashboard: (() -> Void)?
@@ -55,7 +63,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             x: 0,
             y: 0,
             width: Layout.windowWidth,
-            height: Layout.sizeWindowHeight
+            height: Layout.tallWindowHeight
         )
         let win = NSWindow(
             contentRect: contentRect,
@@ -89,7 +97,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         rootView.addSubview(bodyContainer)
 
         setupDetailsArea()
-        showState(.size, animate: false)
+        showState(.welcome, animate: false)
         win.center()
     }
 
@@ -105,6 +113,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         detailsTextView.textColor = .labelColor
         detailsTextView.backgroundColor = .textBackgroundColor
         detailsTextView.textContainerInset = NSSize(width: 8, height: 8)
+        detailsTextView.setAccessibilityLabel("Details")
         detailsTextView.isHorizontallyResizable = false
         detailsTextView.isVerticallyResizable = true
         detailsTextView.autoresizingMask = [.width]
@@ -122,12 +131,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         self.selectedMemory = limits.memoryDefault
         self.selectedDisk = limits.diskDefault
         self.selectedCPUs = limits.cpusDefault
-        if currentState == .size {
+        if currentState == .welcome || currentState == .whereToLive {
             rebuildBody()
         }
     }
 
     func showState(_ state: AppState, animate: Bool = true) {
+        endSizeSheet()
         currentState = state
         if state != .progress {
             detailsExpanded = false
@@ -221,13 +231,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private func rebuildBody() {
         bodyContainer.subviews.forEach { $0.removeFromSuperview() }
         detailsScroll.isHidden = true
-        memorySlider = nil
-        memoryValueLabel = nil
-        diskField = nil
-        diskStepper = nil
-        cpusField = nil
-        cpusStepper = nil
-        lanSwitch = nil
+        vmCard = nil
+        localCard = nil
+        whereMainButton = nil
         progressBar = nil
         stepsContainer = nil
         detailsToggleButton = nil
@@ -237,59 +243,56 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let left = CGFloat(Layout.contentLeft)
         let right = CGFloat(Layout.contentRight)
         let contentW = CGFloat(Layout.windowWidth) - left - right
+        let rightEdge = CGFloat(Layout.windowWidth) - right
         let bodyH = bodyContainer.bounds.height
 
-        let heading = makeLabel(
-            Copy.heading(for: currentState),
-            font: .systemFont(ofSize: CGFloat(Layout.headingSize), weight: .semibold),
-            color: .labelColor,
-            width: contentW
-        )
-        heading.frame.origin = NSPoint(x: left, y: CGFloat(Layout.contentTop))
-        bodyContainer.addSubview(heading)
-
-        let bodyText: String
-        if currentState == .failed, let override = failureBodyOverride {
-            bodyText = override
-        } else {
-            bodyText = Copy.body(for: currentState, macOSVersion: macOSVersionText)
-        }
-        let body = makeWrappingLabel(
-            bodyText,
-            font: .systemFont(ofSize: CGFloat(Layout.bodySize), weight: .regular),
-            color: .secondaryLabelColor,
-            width: contentW
-        )
-        body.frame.origin = NSPoint(x: left, y: heading.frame.maxY + 4)
-        bodyContainer.addSubview(body)
+        let override = currentState == .failed ? failureBodyOverride : nil
+        let body = addHeading(to: bodyContainer, state: currentState, override: override)
 
         let buttonsY = bodyH - CGFloat(Layout.contentBottom) - CGFloat(Layout.buttonHeight)
 
         switch currentState {
-        case .size:
-            buildSizeForm(left: left, top: body.frame.maxY + 12, width: contentW)
+        case .welcome:
+            buildWelcomeRows(left: left, top: body.frame.maxY + 10, width: contentW)
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: nil,
+                primary: (Copy.continueButton, #selector(continueClicked), false, true)
+            )
+
+        case .whereToLive:
+            buildWhere(left: left, top: body.frame.maxY + 10, width: contentW)
+            whereMainButton = addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: (Copy.backButton, #selector(backClicked)),
+                primary: (kind == .vm ? Copy.installButton : Copy.continueButton, #selector(whereMainClicked), false, true)
+            )
+            let elsewhere = makeLink(Copy.somewhereElseLink, action: #selector(somewhereElseClicked))
+            elsewhere.frame.origin = NSPoint(x: left, y: buttonsY + (CGFloat(Layout.buttonHeight) - elsewhere.frame.height) / 2.0)
+            bodyContainer.addSubview(elsewhere)
+
+        case .size:
+            break   // a sheet: makeSizeContent()
+
+        case .foldersLocal:
+            buildFolders(left: left, top: body.frame.maxY + 12, width: contentW)
+            addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: (Copy.backButton, #selector(backClicked)),
                 primary: (Copy.installButton, #selector(installClicked), false, true)
             )
 
         case .progress:
             buildProgressContent(left: left, top: body.frame.maxY + 18, width: contentW, buttonsY: buttonsY)
-            let toggle = NSButton(
-                title: detailsExpanded ? Copy.hideDetailsButton : Copy.showDetailsButton,
-                target: self,
-                action: #selector(toggleDetailsClicked)
-            )
-            toggle.bezelStyle = .inline
-            toggle.isBordered = false
-            toggle.contentTintColor = .controlAccentColor
-            toggle.font = .systemFont(ofSize: 13, weight: .regular)
-            toggle.sizeToFit()
-            let toggleLabel = (detailsExpanded ? "▾ " : "› ") + (detailsExpanded ? Copy.hideDetailsButton : Copy.showDetailsButton)
-            toggle.title = toggleLabel
-            toggle.sizeToFit()
+            let toggleTitle = detailsExpanded ? Copy.hideDetailsButton : Copy.showDetailsButton
+            let toggle = makeLink((detailsExpanded ? "▾ " : "› ") + toggleTitle, action: #selector(toggleDetailsClicked))
+            toggle.setAccessibilityLabel(toggleTitle)
             toggle.frame.origin = NSPoint(x: left, y: buttonsY + (CGFloat(Layout.buttonHeight) - toggle.frame.height) / 2.0)
             bodyContainer.addSubview(toggle)
             detailsToggleButton = toggle
@@ -306,7 +309,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             }
 
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: nil,
                 primary: (Copy.cancelButton, #selector(cancelClicked), false, false)
@@ -315,7 +319,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         case .browser:
             buildSpinnerRow(left: left, top: body.frame.maxY + 18, text: Copy.browserWait, width: contentW)
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: nil,
                 primary: (Copy.openSetupAgainButton, #selector(openSetupAgainClicked), false, true)
@@ -323,7 +328,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .done:
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: (Copy.closeButton, #selector(closeClicked)),
                 primary: (Copy.openDashboardButton, #selector(openDashboardClicked), false, true)
@@ -350,7 +356,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             if !lastLine.isEmpty { bodyContainer.addSubview(detailBox) }
 
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: (Copy.copyDetailsButton, #selector(copyDetailsClicked)),
                 primary: (Copy.tryAgainButton, #selector(tryAgainClicked), false, true)
@@ -358,7 +365,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .unsupported:
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: (Copy.quitButton, #selector(quitClicked)),
                 primary: (Copy.openSystemSettingsButton, #selector(openSystemSettingsClicked), false, true)
@@ -377,11 +385,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             let field = NSTextField(frame: NSRect(x: left, y: prompt.frame.maxY + 6, width: CGFloat(Layout.confirmFieldWidth), height: 24))
             field.delegate = self
             field.placeholderString = ""
+            field.setAccessibilityLabel(Copy.confirmLabel)
             bodyContainer.addSubview(field)
             confirmField = field
 
-            addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+            uninstallButton = addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: (Copy.cancelButton, #selector(closeClicked)),
                 primary: (Copy.uninstallButton, #selector(uninstallConfirmClicked), true, false)
@@ -389,157 +399,232 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             uninstallButton?.isEnabled = false
 
         case .removing:
-            buildSpinnerRow(left: left, top: body.frame.maxY + 18, text: Copy.removingWait, width: contentW)
+            buildSpinnerRow(left: left, top: body.frame.maxY + 18, text: Copy.removingWait(for: kind), width: contentW)
 
         case .gone:
             addButtons(
-                rightEdge: CGFloat(Layout.windowWidth) - right,
+                to: bodyContainer,
+                rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: nil,
                 primary: (Copy.quitButton, #selector(quitClicked), false, true)
             )
         }
+
+        window?.recalculateKeyViewLoop()
+        if let card = kind == .vm ? vmCard : localCard {
+            window?.makeFirstResponder(card)
+        }
     }
 
-    private func buildSizeForm(left: CGFloat, top: CGFloat, width: CGFloat) {
-        let rowHeights: [CGFloat] = [52, 44, 44, 54]
-        let totalH = rowHeights.reduce(0, +)
+    /// The heading and the sentence under it. Returns the sentence.
+    private func addHeading(to container: NSView, state: AppState, override: String? = nil) -> NSTextField {
+        let left = CGFloat(Layout.contentLeft)
+        let width = CGFloat(Layout.windowWidth) - left - CGFloat(Layout.contentRight)
+        let heading = makeLabel(
+            Copy.heading(for: state, kind: kind),
+            font: .systemFont(ofSize: CGFloat(Layout.headingSize), weight: .semibold),
+            color: .labelColor,
+            width: width
+        )
+        heading.frame.origin = NSPoint(x: left, y: CGFloat(Layout.contentTop))
+        container.addSubview(heading)
 
-        let box = FlippedView(frame: NSRect(x: left, y: top, width: width, height: totalH))
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5).cgColor
-        box.layer?.borderColor = NSColor.separatorColor.cgColor
-        box.layer?.borderWidth = 1
-        box.layer?.cornerRadius = 8
-        box.layer?.masksToBounds = true
+        let body = makeWrappingLabel(
+            override ?? Copy.body(for: state, kind: kind, macOSVersion: macOSVersionText, accountName: accountName),
+            font: .systemFont(ofSize: CGFloat(Layout.bodySize), weight: .regular),
+            color: .secondaryLabelColor,
+            width: width
+        )
+        body.frame.origin = NSPoint(x: left, y: heading.frame.maxY + 4)
+        container.addSubview(body)
+        return body
+    }
 
-        let content = box
+    private func buildWelcomeRows(left: CGFloat, top: CGFloat, width: CGFloat) {
+        let column = CGFloat(Layout.welcomeColumnWidth)
+        var y = top
+        for row in Copy.welcomeRows {
+            let line = LineView(frame: NSRect(x: left, y: y, width: width, height: 1))
+            bodyContainer.addSubview(line)
+            y += 10
+            let title = makeLabel(row.title, font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor, width: column)
+            title.frame.origin = NSPoint(x: left, y: y)
+            bodyContainer.addSubview(title)
+            let text = makeWrappingLabel(row.text, font: .systemFont(ofSize: 13), color: .secondaryLabelColor, width: width - column)
+            text.frame.origin = NSPoint(x: left + column, y: y)
+            bodyContainer.addSubview(text)
+            y += max(title.frame.height, text.frame.height) + 10
+        }
+    }
 
-        var y: CGFloat = 0
-        func addSeparator(at sy: CGFloat) {
-            let line = NSView(frame: NSRect(x: 1, y: sy, width: width - 2, height: 1))
-            line.wantsLayer = true
-            line.layer?.backgroundColor = NSColor.separatorColor.cgColor
-            content.addSubview(line)
+    private func buildWhere(left: CGFloat, top: CGFloat, width: CGFloat) {
+        let first = addCard(.vm, left: left, top: top, width: width)
+        let second = addCard(.local, left: left, top: first + 8, width: width)
+
+        let lan = NSButton(checkboxWithTitle: Copy.lanLabel, target: self, action: #selector(lanChanged))
+        lan.state = selectedLAN ? .on : .off
+        lan.setAccessibilityLabel(Copy.lanLabel)
+        lan.setAccessibilityHelp(Copy.lanHelp)
+        lan.sizeToFit()
+        lan.frame.origin = NSPoint(x: left, y: second + 10)
+        bodyContainer.addSubview(lan)
+
+        let help = makeWrappingLabel(Copy.lanHelp, font: .systemFont(ofSize: CGFloat(Layout.helpSize)), color: .secondaryLabelColor, width: width - 22)
+        help.frame.origin = NSPoint(x: left + 22, y: lan.frame.maxY + 1)
+        bodyContainer.addSubview(help)
+    }
+
+    /// Adds one of the two cards and returns where it ends.
+    private func addCard(_ place: InstallKind, left: CGFloat, top: CGFloat, width: CGFloat) -> CGFloat {
+        let textLeft = CGFloat(Layout.cardTextLeft)
+        let textWidth = width - textLeft - 12
+        let card = ChoiceCard(frame: NSRect(x: left, y: top, width: width, height: 80))
+
+        let title = makeLabel(Copy.cardTitle(for: place), font: .systemFont(ofSize: 13, weight: .semibold), color: .labelColor, width: textWidth)
+        title.frame.origin = NSPoint(x: textLeft, y: 10)
+        card.addSubview(title)
+        var spoken = Copy.cardTitle(for: place)
+        if place == .vm {
+            let mark = makeLabel(Copy.recommended, font: .systemFont(ofSize: CGFloat(Layout.helpSize)), color: .secondaryLabelColor, width: textWidth)
+            mark.frame.origin = NSPoint(x: title.frame.maxX + 6, y: 12)
+            card.addSubview(mark)
+            spoken += ", " + Copy.recommended
         }
 
-        // Row 0: Memory
-        let r0H = rowHeights[0]
-        addRowLabels(
+        let text = makeWrappingLabel(Copy.cardText(for: place), font: .systemFont(ofSize: 13), color: .secondaryLabelColor, width: textWidth)
+        text.frame.origin = NSPoint(x: textLeft, y: title.frame.maxY + 3)
+        card.addSubview(text)
+        var height = text.frame.maxY + 10
+
+        var change: NSButton?
+        if place == .vm {
+            let line = makeLabel(Copy.sizeLine(memory: selectedMemory, disk: selectedDisk), font: .systemFont(ofSize: CGFloat(Layout.helpSize)), color: .secondaryLabelColor, width: textWidth - 60)
+            line.frame.origin = NSPoint(x: textLeft, y: text.frame.maxY + 5)
+            card.addSubview(line)
+            height = line.frame.maxY + 10
+
+            // Beside the card, not inside it, so that it takes its own press.
+            let link = makeLink(Copy.changeLink, action: #selector(changeSizeClicked), size: CGFloat(Layout.helpSize))
+            link.setAccessibilityLabel("Change the size of the virtual machine")
+            link.frame.origin = NSPoint(x: left + line.frame.maxX + 6, y: top + line.frame.midY - link.frame.height / 2.0)
+            change = link
+        }
+        card.frame.size.height = height
+        card.selected = kind == place
+        card.setAccessibilityLabel(spoken)
+        card.setAccessibilityHelp(Copy.cardText(for: place))
+        card.onChoose = { [weak self] in self?.choose(place) }
+        card.onArrow = { [weak self] in
+            guard let self = self else { return }
+            self.choose(place == .vm ? .local : .vm)
+            self.window?.makeFirstResponder(self.kind == .vm ? self.vmCard : self.localCard)
+        }
+        bodyContainer.addSubview(card)
+        if let change = change { bodyContainer.addSubview(change) }
+        if place == .vm { vmCard = card } else { localCard = card }
+        return card.frame.maxY
+    }
+
+    private func choose(_ place: InstallKind) {
+        kind = place
+        vmCard?.selected = place == .vm
+        localCard?.selected = place == .local
+        whereMainButton?.title = place == .vm ? Copy.installButton : Copy.continueButton
+        whereMainButton?.setAccessibilityLabel(whereMainButton?.title)
+    }
+
+    private func buildFolders(left: CGFloat, top: CGFloat, width: CGFloat) {
+        var y = top
+        for folder in GuardedFolder.all {
+            let box = NSButton(checkboxWithTitle: folder.name, target: self, action: #selector(folderChanged))
+            box.state = selectedFolders.contains(folder.name) ? .on : .off
+            box.identifier = NSUserInterfaceItemIdentifier(folder.name)
+            box.setAccessibilityLabel(folder.name)
+            box.sizeToFit()
+            box.frame.origin = NSPoint(x: left, y: y)
+            bodyContainer.addSubview(box)
+            y += 30
+        }
+        for text in [Copy.foldersEverythingElse, Copy.foldersProgramName] {
+            let fine = makeWrappingLabel(text, font: .systemFont(ofSize: CGFloat(Layout.helpSize)), color: .secondaryLabelColor, width: width)
+            fine.frame.origin = NSPoint(x: left, y: y)
+            bodyContainer.addSubview(fine)
+            y = fine.frame.maxY + 4
+        }
+    }
+
+    // MARK: - The size sheet
+
+    private func makeSizeContent() -> NSView {
+        let height = CGFloat(Layout.tallWindowHeight)
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.tallWindowHeight))
+        let band = BandView(frame: NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.bandHeight))
+        band.update(litRays: AppState.size.litRays, busyRay: false)
+        root.addSubview(band)
+
+        let content = FlippedView(frame: NSRect(x: 0, y: CGFloat(Layout.bandHeight), width: CGFloat(Layout.windowWidth), height: height - CGFloat(Layout.bandHeight)))
+        root.addSubview(content)
+
+        let left = CGFloat(Layout.contentLeft)
+        let width = CGFloat(Layout.windowWidth) - left - CGFloat(Layout.contentRight)
+        let body = addHeading(to: content, state: .size)
+        buildSizeRows(in: content, left: left, top: body.frame.maxY + 12, width: width)
+        addButtons(
             to: content,
-            y: y,
-            rowHeight: r0H,
-            title: Copy.memoryLabel,
-            help: Copy.memoryHelp(hostMemory: limits.hostMemory),
-            maxTextWidth: width - 205
+            rightEdge: CGFloat(Layout.windowWidth) - CGFloat(Layout.contentRight),
+            y: content.bounds.height - CGFloat(Layout.contentBottom) - CGFloat(Layout.buttonHeight),
+            secondary: (Copy.standardSizesButton, #selector(standardSizesClicked)),
+            primary: (Copy.doneButton, #selector(sizeDoneClicked), false, true)
         )
-        let slider = NSSlider(
-            value: Double(selectedMemory),
-            minValue: Double(limits.memoryMin),
-            maxValue: Double(limits.memoryMax),
-            target: self,
-            action: #selector(memorySliderChanged)
-        )
-        slider.allowsTickMarkValuesOnly = false
-        slider.isContinuous = true
-        slider.frame = NSRect(x: width - 190, y: y + (r0H - 22) / 2.0, width: CGFloat(Layout.sliderWidth), height: 22)
-        content.addSubview(slider)
-        memorySlider = slider
+        return root
+    }
 
-        let memVal = NSTextField(labelWithString: "\(selectedMemory) GB")
-        memVal.alignment = .right
-        memVal.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        memVal.textColor = .labelColor
-        memVal.frame = NSRect(x: width - 52, y: y + (r0H - 18) / 2.0, width: CGFloat(Layout.valueWidth) + 4, height: 18)
-        content.addSubview(memVal)
-        memoryValueLabel = memVal
-        y += r0H
-        addSeparator(at: y)
+    private func buildSizeRows(in container: NSView, left: CGFloat, top: CGFloat, width: CGFloat) {
+        let rowHeight: CGFloat = 46
+        let box = PanelView(frame: NSRect(x: left, y: top, width: width, height: rowHeight * 3))
 
-        // Row 1: Disk
-        let r1H = rowHeights[1]
-        addRowLabels(
-            to: content,
-            y: y,
-            rowHeight: r1H,
-            title: Copy.diskLabel,
-            help: Copy.diskHelp(hostDiskFree: limits.hostDiskFree),
-            maxTextWidth: width - 125
-        )
-        let dField = NSTextField(string: "\(selectedDisk) GB")
-        dField.alignment = .right
-        dField.isEditable = false
-        dField.isBezeled = true
-        dField.bezelStyle = .roundedBezel
-        dField.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        dField.frame = NSRect(x: width - 108, y: y + (r1H - 24) / 2.0, width: 72, height: 24)
-        content.addSubview(dField)
-        diskField = dField
+        func row(_ index: Int, title: String, help: String, value: String, range: (Int, Int), increment: Int,
+                 current: Int, action: Selector) -> (NSTextField?, NSStepper?) {
+            let y = CGFloat(index) * rowHeight
+            if index > 0 {
+                box.addSubview(LineView(frame: NSRect(x: 12, y: y, width: width - 24, height: 1)))
+            }
+            addRowLabels(to: box, y: y, rowHeight: rowHeight, title: title, help: help, maxTextWidth: width - 130)
 
-        let dStep = NSStepper(frame: NSRect(x: width - 32, y: y + (r1H - 24) / 2.0, width: 19, height: 24))
-        dStep.minValue = Double(limits.diskMin)
-        dStep.maxValue = Double(limits.diskMax)
-        dStep.increment = Double(limits.diskStep)
-        dStep.integerValue = selectedDisk
-        dStep.target = self
-        dStep.action = #selector(diskStepperChanged)
-        content.addSubview(dStep)
-        diskStepper = dStep
-        y += r1H
-        addSeparator(at: y)
+            let field = NSTextField(string: value)
+            field.alignment = .right
+            field.isEditable = false
+            field.isBezeled = true
+            field.bezelStyle = .roundedBezel
+            field.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+            field.frame = NSRect(x: width - 108, y: y + (rowHeight - 24) / 2.0, width: 72, height: 24)
+            field.setAccessibilityLabel(title)
+            box.addSubview(field)
 
-        // Row 2: Processors
-        let r2H = rowHeights[2]
-        addRowLabels(
-            to: content,
-            y: y,
-            rowHeight: r2H,
-            title: Copy.cpusLabel,
-            help: Copy.cpusHelp(hostCPUs: limits.hostCPUs),
-            maxTextWidth: width - 125
-        )
-        let cField = NSTextField(string: "\(selectedCPUs)")
-        cField.alignment = .right
-        cField.isEditable = false
-        cField.isBezeled = true
-        cField.bezelStyle = .roundedBezel
-        cField.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        cField.frame = NSRect(x: width - 108, y: y + (r2H - 24) / 2.0, width: 72, height: 24)
-        content.addSubview(cField)
-        cpusField = cField
+            let stepper = NSStepper(frame: NSRect(x: width - 32, y: y + (rowHeight - 28) / 2.0, width: 19, height: 28))
+            stepper.minValue = Double(range.0)
+            stepper.maxValue = Double(range.1)
+            stepper.increment = Double(increment)
+            stepper.valueWraps = false
+            stepper.integerValue = current
+            stepper.target = self
+            stepper.action = action
+            stepper.setAccessibilityLabel(title)
+            box.addSubview(stepper)
+            return (field, stepper)
+        }
 
-        let cStep = NSStepper(frame: NSRect(x: width - 32, y: y + (r2H - 24) / 2.0, width: 19, height: 24))
-        cStep.minValue = Double(limits.cpusMin)
-        cStep.maxValue = Double(limits.cpusMax)
-        cStep.increment = 1
-        cStep.integerValue = selectedCPUs
-        cStep.target = self
-        cStep.action = #selector(cpusStepperChanged)
-        content.addSubview(cStep)
-        cpusStepper = cStep
-        y += r2H
-        addSeparator(at: y)
-
-        // Row 3: LAN
-        let r3H = rowHeights[3]
-        addRowLabels(
-            to: content,
-            y: y,
-            rowHeight: r3H,
-            title: Copy.lanLabel,
-            help: Copy.lanHelp,
-            maxTextWidth: width - 70
-        )
-        let sw = NSSwitch()
-        sw.state = selectedLAN ? .on : .off
-        sw.target = self
-        sw.action = #selector(lanSwitchChanged)
-        sw.sizeToFit()
-        sw.frame.origin = NSPoint(x: width - sw.frame.width - 14, y: y + (r3H - sw.frame.height) / 2.0)
-        content.addSubview(sw)
-        lanSwitch = sw
-
-        bodyContainer.addSubview(box)
+        (memoryField, memoryStepper) = row(0, title: Copy.memoryLabel, help: Copy.memoryHelp(hostMemory: limits.hostMemory),
+                                           value: "\(selectedMemory) GB", range: (limits.memoryMin, limits.memoryMax),
+                                           increment: 1, current: selectedMemory, action: #selector(memoryStepperChanged))
+        (diskField, diskStepper) = row(1, title: Copy.diskLabel, help: Copy.diskHelp(hostDiskFree: limits.hostDiskFree),
+                                       value: "\(selectedDisk) GB", range: (limits.diskMin, limits.diskMax),
+                                       increment: limits.diskStep, current: selectedDisk, action: #selector(diskStepperChanged))
+        (cpusField, cpusStepper) = row(2, title: Copy.cpusLabel, help: Copy.cpusHelp(hostCPUs: limits.hostCPUs),
+                                       value: "\(selectedCPUs)", range: (limits.cpusMin, limits.cpusMax),
+                                       increment: 1, current: selectedCPUs, action: #selector(cpusStepperChanged))
+        container.addSubview(box)
     }
 
     private func addRowLabels(
@@ -560,9 +645,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         container.addSubview(helpLab)
     }
 
+    private func endSizeSheet() {
+        guard let sheet = sizeSheet else { return }
+        sizeSheet = nil
+        window?.endSheet(sheet)
+        sheet.orderOut(nil)
+    }
+
     private func buildProgressContent(left: CGFloat, top: CGFloat, width: CGFloat, buttonsY: CGFloat) {
         let bar = NSProgressIndicator(frame: NSRect(x: left, y: top, width: width, height: 12))
         bar.style = .bar
+        bar.setAccessibilityLabel(Copy.heading(for: .progress))
         bar.minValue = 0
         bar.maxValue = 100
         bodyContainer.addSubview(bar)
@@ -622,6 +715,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.startAnimation(nil)
+        spinner.setAccessibilityLabel(text)
         bodyContainer.addSubview(spinner)
 
         let lab = makeLabel(text, font: .systemFont(ofSize: 13, weight: .regular), color: .secondaryLabelColor, width: width - 24)
@@ -629,12 +723,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         bodyContainer.addSubview(lab)
     }
 
+    @discardableResult
     private func addButtons(
+        to container: NSView,
         rightEdge: CGFloat,
         y: CGFloat,
         secondary: (title: String, action: Selector)?,
         primary: (title: String, action: Selector, destructive: Bool, isDefault: Bool)
-    ) {
+    ) -> NSButton {
         let mainBtn = makeButton(title: primary.title, action: primary.action)
         if primary.isDefault {
             mainBtn.keyEquivalent = "\r"
@@ -642,27 +738,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if primary.destructive {
             mainBtn.hasDestructiveAction = true
             mainBtn.bezelColor = .systemRed
-            uninstallButton = mainBtn
         }
         let mainW = max(CGFloat(Layout.buttonMinWidth), mainBtn.intrinsicContentSize.width + 24)
         mainBtn.frame = NSRect(x: rightEdge - mainW, y: y, width: mainW, height: CGFloat(Layout.buttonHeight))
-        bodyContainer.addSubview(mainBtn)
 
         if let sec = secondary {
             let secBtn = makeButton(title: sec.title, action: sec.action)
-            if sec.title == Copy.cancelButton {
+            if sec.title == Copy.cancelButton || sec.title == Copy.backButton {
                 secBtn.keyEquivalent = "\u{1b}"
             }
             let secW = max(CGFloat(Layout.buttonMinWidth), secBtn.intrinsicContentSize.width + 24)
             secBtn.frame = NSRect(x: mainBtn.frame.minX - CGFloat(Layout.buttonGap) - secW, y: y, width: secW, height: CGFloat(Layout.buttonHeight))
-            bodyContainer.addSubview(secBtn)
+            container.addSubview(secBtn)
         }
+        container.addSubview(mainBtn)
+        return mainBtn
     }
 
     private func makeButton(title: String, action: Selector) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
         b.bezelStyle = .rounded
         b.font = .systemFont(ofSize: 13, weight: .regular)
+        b.setAccessibilityLabel(title)
+        return b
+    }
+
+    private func makeLink(_ title: String, action: Selector, size: CGFloat = 13) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.bezelStyle = .inline
+        b.isBordered = false
+        b.contentTintColor = .controlAccentColor
+        b.font = .systemFont(ofSize: size, weight: .regular)
+        b.setAccessibilityLabel(title)
+        b.sizeToFit()
         return b
     }
 
@@ -688,11 +796,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     // MARK: - Actions
 
-    @objc private func memorySliderChanged(_ sender: NSSlider) {
-        let rounded = Int(sender.doubleValue.rounded())
-        selectedMemory = KarakosLogic.clampedMemory(rounded, limits: limits)
-        sender.doubleValue = Double(selectedMemory)
-        memoryValueLabel?.stringValue = "\(selectedMemory) GB"
+    @objc private func memoryStepperChanged(_ sender: NSStepper) {
+        selectedMemory = KarakosLogic.clampedMemory(sender.integerValue, limits: limits)
+        sender.integerValue = selectedMemory
+        memoryField?.stringValue = "\(selectedMemory) GB"
     }
 
     @objc private func diskStepperChanged(_ sender: NSStepper) {
@@ -707,12 +814,83 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         cpusField?.stringValue = "\(selectedCPUs)"
     }
 
-    @objc private func lanSwitchChanged(_ sender: NSSwitch) {
-        selectedLAN = (sender.state == .on)
+    @objc private func changeSizeClicked() {
+        guard let win = window, sizeSheet == nil else { return }
+        let sheet = SheetPanel(
+            contentRect: NSRect(x: 0, y: 0, width: Layout.windowWidth, height: Layout.tallWindowHeight),
+            styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        sheet.title = Copy.heading(for: .size)
+        sheet.titleVisibility = .hidden
+        sheet.titlebarAppearsTransparent = true
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = makeSizeContent()
+        sheet.onCancel = { [weak self] in self?.sizeDoneClicked() }
+        sheet.recalculateKeyViewLoop()
+        sizeSheet = sheet
+        win.beginSheet(sheet)
+    }
+
+    @objc private func standardSizesClicked() {
+        selectedMemory = limits.memoryDefault
+        selectedDisk = limits.diskDefault
+        selectedCPUs = limits.cpusDefault
+        memoryStepper?.integerValue = selectedMemory
+        diskStepper?.integerValue = selectedDisk
+        cpusStepper?.integerValue = selectedCPUs
+        memoryField?.stringValue = "\(selectedMemory) GB"
+        diskField?.stringValue = "\(selectedDisk) GB"
+        cpusField?.stringValue = "\(selectedCPUs)"
+    }
+
+    @objc private func sizeDoneClicked() {
+        endSizeSheet()
+        rebuildBody()   // the line about the size
+    }
+
+    @objc private func lanChanged(_ sender: NSButton) {
+        selectedLAN = sender.state == .on
+    }
+
+    @objc private func folderChanged(_ sender: NSButton) {
+        guard let name = sender.identifier?.rawValue else { return }
+        if sender.state == .on {
+            selectedFolders.insert(name)
+        } else {
+            selectedFolders.remove(name)
+        }
+    }
+
+    @objc private func continueClicked() {
+        if let next = KarakosLogic.nextState(after: currentState, kind: kind) {
+            showState(next)
+        }
+    }
+
+    @objc private func backClicked() {
+        if let previous = KarakosLogic.previousState(before: currentState) {
+            showState(previous)
+        }
+    }
+
+    /// "Install" for the virtual machine, which has no folder window yet; else "Continue".
+    @objc private func whereMainClicked() {
+        if KarakosLogic.nextState(after: .whereToLive, kind: kind) == .progress {
+            installClicked()
+        } else {
+            continueClicked()
+        }
+    }
+
+    @objc private func somewhereElseClicked() {
+        onSomewhereElse?()
     }
 
     @objc private func installClicked() {
-        onInstall?(selectedMemory, selectedDisk, selectedCPUs, selectedLAN)
+        let folders = GuardedFolder.all.map(\.name).filter { selectedFolders.contains($0) }
+        onInstall?(kind, selectedMemory, selectedDisk, selectedCPUs, selectedLAN, folders)
     }
 
     @objc private func toggleDetailsClicked() {
@@ -800,6 +978,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // MARK: - Offscreen Developer Rendering
 
     func renderState(_ name: String, to path: String) -> Bool {
+        let target = KarakosLogic.renderTarget(name)
+        guard let appearance = NSAppearance(named: target.dark ? .darkAqua : .aqua) else { return false }
+        NSApp.appearance = appearance
+        window?.appearance = appearance
+        var written = false
+        appearance.performAsCurrentDrawingAppearance {
+            written = renderPicture(target.state, kind: target.kind, to: path)
+        }
+        return written
+    }
+
+    private func renderPicture(_ name: String, kind place: InstallKind, to path: String) -> Bool {
         if name == "cancel" {
             return renderCancelCard(to: path)
         }
@@ -811,26 +1001,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             return false
         }
 
+        accountName = "maya"
+        kind = place
         configure(from: VMStatus.example, macOSVersion: "12.7")
-        steps = Copy.exampleProgressSteps
+        steps = Copy.exampleProgressSteps(for: place)
         progressPercent = 46
         rawLines = [Copy.exampleFailureNote]
         failureBodyOverride = nil
-        showState(state, animate: false)
 
-        guard let win = window, let content = win.contentView else { return false }
-        content.layoutSubtreeIfNeeded()
-        content.displayIfNeeded()
-        guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return false }
+        if state == .size {
+            return writeSnapshot(of: makeSizeContent(), to: path)
+        }
+        showState(state, animate: false)
+        guard let content = window?.contentView else { return false }
+        return writeSnapshot(of: content, to: path)
+    }
+
+    private func writeSnapshot(of view: NSView, to path: String) -> Bool {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
             // The window paints its background, and there is no window here.
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = ctx
             NSColor.windowBackgroundColor.setFill()
-            content.bounds.fill()
+            view.bounds.fill()
             NSGraphicsContext.restoreGraphicsState()
         }
-        content.cacheDisplay(in: content.bounds, to: rep)
+        view.cacheDisplay(in: view.bounds, to: rep)
         return writePNG(rep, to: path)
     }
 

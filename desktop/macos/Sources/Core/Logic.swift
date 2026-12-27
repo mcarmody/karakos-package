@@ -23,13 +23,86 @@ public enum KarakosLogic {
 
     public static func launchAction(from status: VMStatus) -> LaunchAction {
         if status.state == "absent" {
-            return .showWindow(.size, needsStart: false)
+            return .showWindow(.welcome, needsStart: false)
         }
         let needsStart = (status.state == "stopped")
         if status.setupDone {
             return .openDashboardAndMenuBar(needsStart: needsStart)
         }
         return .showWindow(.browser, needsStart: needsStart)
+    }
+
+    /// Which installation the app looks after; nil when there is none. A status
+    /// that could not be read counts as none. When both are there, the kind that
+    /// Install was last pressed for wins, else the virtual machine.
+    public static func installedKind(vm: VMStatus?, local: VMStatus?, stored: InstallKind?) -> InstallKind? {
+        let hasVM = vm.map { $0.state != "absent" } ?? false
+        let hasLocal = local.map { $0.state != "absent" } ?? false
+        switch (hasVM, hasLocal) {
+        case (true, true): return stored ?? .vm
+        case (true, false): return .vm
+        case (false, true): return .local
+        case (false, false): return nil
+        }
+    }
+
+    /// The bundled script of each kind, and the variable that replaces it.
+    public static func script(for kind: InstallKind) -> (path: String, override: String) {
+        switch kind {
+        case .vm: return ("bin/vm/karakos-vm.sh", "KARAKOS_VM_SCRIPT")
+        case .local: return ("bin/mac/karakos-local.sh", "KARAKOS_LOCAL_SCRIPT")
+        }
+    }
+
+    /// The window after this one. The virtual machine has no folder window yet.
+    public static func nextState(after state: AppState, kind: InstallKind) -> AppState? {
+        switch state {
+        case .welcome: return .whereToLive
+        case .whereToLive: return kind == .local ? .foldersLocal : .progress
+        case .foldersLocal: return .progress
+        case .progress: return .browser
+        case .browser: return .done
+        default: return nil
+        }
+    }
+
+    /// The window that Back leads to.
+    public static func previousState(before state: AppState) -> AppState? {
+        switch state {
+        case .whereToLive: return .welcome
+        case .foldersLocal: return .whereToLive
+        default: return nil
+        }
+    }
+
+    public static func buildLocalCreateArguments(lan: Bool, folders: [String]) -> [String] {
+        var args = ["create", "--progress-json"]
+        if lan {
+            args.append("--lan")
+        }
+        // In the order of the window, and only the names that it offers.
+        let asked = GuardedFolder.all.map(\.name).filter(folders.contains)
+        if !asked.isEmpty {
+            args += ["--ask-folders", asked.joined(separator: ",")]
+        }
+        return args
+    }
+
+    /// What `--render --state <name>` draws: "<state>[-local][-dark]".
+    public static func renderTarget(_ name: String) -> (state: String, kind: InstallKind, dark: Bool) {
+        var state = name
+        let dark = state.hasSuffix("-dark")
+        if dark {
+            state.removeLast("-dark".count)
+        }
+        if state == AppState.foldersLocal.rawValue {
+            return (state, .local, dark)
+        }
+        if state.hasSuffix("-local") {
+            state.removeLast("-local".count)
+            return (state, .local, dark)
+        }
+        return (state, .vm, dark)
     }
 
     public static func stateFromExitCode(_ code: Int32, setupDone: Bool) -> AppState {

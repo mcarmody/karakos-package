@@ -1,7 +1,30 @@
 import Foundation
 
+/// Where Karakos lives on this Mac.
+public enum InstallKind: String, CaseIterable {
+    /// A virtual machine (bin/vm/karakos-vm.sh).
+    case vm
+    /// Directly on the Mac, as this account (bin/mac/karakos-local.sh).
+    case local
+}
+
+/// A folder that macOS guards and asks about, with Local Install.
+public struct GuardedFolder: Equatable {
+    public let name: String
+    public let checked: Bool
+
+    public static let all = [
+        GuardedFolder(name: "Desktop", checked: true),
+        GuardedFolder(name: "Documents", checked: true),
+        GuardedFolder(name: "Downloads", checked: false),
+    ]
+}
+
 public enum AppState: String, CaseIterable {
+    case welcome
+    case whereToLive = "where"
     case size
+    case foldersLocal = "folders-local"
     case progress
     case browser
     case done
@@ -13,7 +36,7 @@ public enum AppState: String, CaseIterable {
 
     public var litRays: Int {
         switch self {
-        case .size: return 0
+        case .welcome, .whereToLive, .size, .foldersLocal: return 0
         case .progress, .failed: return 2
         case .browser: return 3
         case .done, .uninstall: return 6
@@ -30,8 +53,9 @@ public enum AppState: String, CaseIterable {
 
     public var windowHeight: Double {
         switch self {
-        case .size: return 440
-        default: return 344
+        case .whereToLive: return Layout.whereWindowHeight
+        case .welcome, .size, .foldersLocal: return Layout.tallWindowHeight
+        default: return Layout.standardWindowHeight
         }
     }
 }
@@ -224,7 +248,8 @@ public struct RenderRequest: Equatable {
 
 public enum Layout {
     public static let windowWidth: Double = 520
-    public static let sizeWindowHeight: Double = 440
+    public static let tallWindowHeight: Double = 440
+    public static let whereWindowHeight: Double = 500
     public static let standardWindowHeight: Double = 344
     public static let detailsExtraHeight: Double = 160
     public static let bandHeight: Double = 96
@@ -239,13 +264,13 @@ public enum Layout {
     public static let headingSize: Double = 17
     public static let bodySize: Double = 13
     public static let helpSize: Double = 11
-    public static let sliderWidth: Double = 130
-    public static let valueWidth: Double = 36
     public static let buttonHeight: Double = 28
     public static let buttonMinWidth: Double = 84
     public static let buttonGap: Double = 10
     public static let rowMinHeight: Double = 40
     public static let confirmFieldWidth: Double = 220
+    public static let welcomeColumnWidth: Double = 118
+    public static let cardTextLeft: Double = 38
     public static let menuBarIconHeight: Double = 18
     public static let menuBarBadgeSize: Double = 11
 }
@@ -272,9 +297,12 @@ public enum BrandColors {
 public enum Copy {
     public static let appTitle = "Karakos"
 
-    public static func heading(for state: AppState) -> String {
+    public static func heading(for state: AppState, kind: InstallKind = .vm) -> String {
         switch state {
-        case .size: return "Install Karakos on this Mac"
+        case .welcome: return "Karakos is a household assistant of your own"
+        case .whereToLive: return "Where should Karakos live?"
+        case .size: return "How much of this Mac may it use?"
+        case .foldersLocal: return "Your files, with Local Install"
         case .progress: return "Installing Karakos"
         case .browser: return "Go on in your browser"
         case .done: return "Karakos is running"
@@ -286,22 +314,38 @@ public enum Copy {
         }
     }
 
-    public static func body(for state: AppState, macOSVersion: String = "12.7") -> String {
+    public static func body(
+        for state: AppState,
+        kind: InstallKind = .vm,
+        macOSVersion: String = "12.7",
+        accountName: String = ""
+    ) -> String {
         switch state {
+        case .welcome:
+            return "It is a small team of AI agents that lives on this Mac and thinks with Claude."
+        case .whereToLive:
+            return "Both run in your own account, \(accountName)."
         case .size:
-            return "Karakos runs in a private Linux machine of its own, apart from your files. Choose how much of this Mac it may use."
+            return "The standard sizes suit most homes. You can leave them."
+        case .foldersLocal:
+            return "Karakos runs as you, so there is no list of folders to keep. macOS guards these three itself and asks you once for each. Let it ask now, while you are here."
         case .progress:
             return "Keep this Mac awake and online. When this part is done, your browser opens for the questions."
         case .browser:
-            return "Setup is open in your browser. Give Karakos a name, sign in to Claude and connect Discord there. This window waits for you."
+            return "Setup is open there. Tell Karakos about yourself, sign in to Claude and connect Discord. This window waits for you."
         case .done:
             return "It starts by itself when you log in. Find it in the menu bar at the top of the screen."
         case .failed:
-            return "The Ubuntu download did not finish. Check the internet connection, then try again. Finished steps are kept."
+            return "A step did not finish. Check the internet connection, then try again. Finished steps are kept."
         case .unsupported:
             return "Karakos needs macOS 13 or later. This Mac has macOS \(macOSVersion). Update macOS in System Settings, then open Karakos again."
         case .uninstall:
-            return "This deletes the Karakos machine with its settings, its memory and its conversations. It cannot be undone. Your Discord messages and your other files stay."
+            switch kind {
+            case .vm:
+                return "This deletes the virtual machine with its settings, its memory and its conversations. It cannot be undone. Your Discord messages and your other files stay."
+            case .local:
+                return "This deletes Karakos with its settings, memory and conversations. It cannot be undone. Your other files, also those that Karakos changed, and your Discord messages stay."
+            }
         case .removing:
             return "This takes a minute. Keep this window open."
         case .gone:
@@ -309,12 +353,44 @@ public enum Copy {
         }
     }
 
+    public static func accountName(full: String, short: String) -> String {
+        full.trimmingCharacters(in: .whitespaces).isEmpty ? short : full
+    }
+
+    public static let welcomeRows: [(title: String, text: String)] = [
+        ("What it does", "Answers questions, keeps plans and lists, and works on longer jobs. It reads your mail and calendar if you connect them, and remembers what you tell it."),
+        ("Where you talk", "In Discord, or in the dashboard in your browser."),
+        ("What it needs", "A paid Claude plan and a free Discord account. It works while this Mac is on and awake."),
+    ]
+
+    public static func cardTitle(for kind: InstallKind) -> String {
+        kind == .vm ? "Virtual Machine" : "Local Install"
+    }
+    public static let recommended = "Recommended"
+    public static func cardText(for kind: InstallKind) -> String {
+        switch kind {
+        case .vm: return "A separate computer inside this Mac. Karakos opens only the folders you share with it."
+        case .local: return "Directly on this Mac, as you. Karakos can open, change and delete any file that you can."
+        }
+    }
+    public static func sizeLine(memory: Int, disk: Int) -> String {
+        "Uses \(memory) GB of memory and up to \(disk) GB of disk."
+    }
+    public static let changeLink = "Change…"
+    public static let somewhereElseLink = "Install it somewhere else…"
+    public static let foldersEverythingElse = "Everything else in your home folder is open to Karakos without a question."
+    public static let foldersProgramName = "In its question, macOS calls the program python3.12."
+
     public static let cancelHeading = "Stop installing?"
     public static let cancelBody = "What is already downloaded stays, so the next try starts from here."
     public static let cancelStop = "Stop"
     public static let cancelKeep = "Keep installing"
 
     public static let installButton = "Install"
+    public static let continueButton = "Continue"
+    public static let backButton = "Back"
+    public static let doneButton = "Done"
+    public static let standardSizesButton = "Use standard sizes"
     public static let showDetailsButton = "Show details"
     public static let hideDetailsButton = "Hide details"
     public static let cancelButton = "Cancel"
@@ -328,12 +404,14 @@ public enum Copy {
     public static let uninstallButton = "Uninstall"
 
     public static let browserWait = "Waiting for setup to finish"
-    public static let removingWait = "Deleting the Karakos machine"
+    public static func removingWait(for kind: InstallKind) -> String {
+        kind == .vm ? "Deleting the virtual machine" : "Deleting Karakos"
+    }
     public static let confirmLabel = "Type karakos to confirm"
 
     public static let memoryLabel = "Memory"
     public static func memoryHelp(hostMemory: Int) -> String {
-        "This Mac has \(hostMemory) GB. More memory lets more agents work at once."
+        "This Mac has \(hostMemory) GB. More lets more agents work at once."
     }
     public static let diskLabel = "Disk"
     public static func diskHelp(hostDiskFree: Int) -> String {
@@ -343,8 +421,8 @@ public enum Copy {
     public static func cpusHelp(hostCPUs: Int) -> String {
         "This Mac has \(hostCPUs)."
     }
-    public static let lanLabel = "Reach Karakos from other devices at home"
-    public static let lanHelp = "Other devices on your network can open the dashboard. They still need its password."
+    public static let lanLabel = "Open the dashboard from other devices at home"
+    public static let lanHelp = "They still need its password."
 
     public static func menuStatusLine(for state: MenuBarState) -> String {
         switch state {
@@ -371,11 +449,15 @@ public enum Copy {
     public static let menuUninstall = "Uninstall…"
     public static let menuQuitIcon = "Quit menu bar icon"
 
-    public static let exampleProgressSteps: [StepLine] = [
-        StepLine(step: "files", text: "Karakos files downloaded and checked", status: .done),
-        StepLine(step: "vm", text: "Private Linux machine made", status: .done),
-        StepLine(step: "bootstrap", text: "Installing the parts Karakos needs", status: .running),
-    ]
+    public static func exampleProgressSteps(for kind: InstallKind) -> [StepLine] {
+        [
+            StepLine(step: "files", text: "Karakos files downloaded and checked", status: .done),
+            kind == .vm
+                ? StepLine(step: "vm", text: "Virtual machine made", status: .done)
+                : StepLine(step: "folder-questions", text: "macOS has asked about your folders", status: .done),
+            StepLine(step: "bootstrap", text: "Installing the parts Karakos needs", status: .running),
+        ]
+    }
     public static let noStatus = "Karakos could not look at this Mac. Try again."
     public static let setupPageMissing = "The setup page does not answer. Try again: the installation goes on where it stopped."
     public static let uninstallFailed = "Karakos could not be removed completely. Try again."

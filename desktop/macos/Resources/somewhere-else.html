@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Install Karakos somewhere else</title>
+<style>
+  :root { color-scheme: light dark; --ground: #faf7f2; --text: #1d1612; --dim: #6b5f55; --line: #e2d8ca; --code: #f0e9de; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ground: #1d1612; --text: #f2e3d1; --dim: #b9a793; --line: #44362a; --code: #2a201a; }
+  }
+  body { margin: 0; padding: 32px 20px 56px; background: var(--ground); color: var(--text);
+         font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 620px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  h2 { font-size: 17px; margin: 32px 0 6px; padding-top: 20px; border-top: 1px solid var(--line); }
+  p, li { margin: 6px 0; }
+  .lead { color: var(--dim); }
+  code { background: var(--code); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+  pre { background: var(--code); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Install Karakos somewhere else</h1>
+<p class="lead">Karakos can live in another account or on another computer. The installer creates no
+accounts: you make the account yourself, then run the installer inside it.</p>
+
+<h2>Another account on this Mac</h2>
+<ol>
+  <li>Open System Settings, then Users &amp; Groups, and add a standard user.</li>
+  <li>Sign in to that account.</li>
+  <li>Open Karakos.app there and follow its windows.</li>
+</ol>
+<p>That account must stay signed in for Karakos to run. Switching to your own account is fine;
+logging the other one out stops Karakos. After a restart, sign in to it again.</p>
+
+<h2>Another account on a Windows PC</h2>
+<ol>
+  <li>Open Settings, then Accounts, and add the user.</li>
+  <li>Sign in to that account.</li>
+  <li>Open <code>KarakosSetup.exe</code> there.</li>
+</ol>
+<p>The Linux system that Karakos runs in on Windows (WSL) belongs to each account, so the new account
+gets its own.</p>
+
+<h2>A Linux user</h2>
+<ol>
+  <li>Create the user with <code>useradd</code> or <code>adduser</code>.</li>
+  <li>Let its services run without a login: <code>sudo loginctl enable-linger &lt;user&gt;</code></li>
+  <li>Open a real session with <code>sudo machinectl shell &lt;user&gt;@</code> or
+      <code>ssh &lt;user&gt;@localhost</code>. A plain <code>su</code> is not enough.</li>
+  <li>Check that <code>systemctl --user show-environment</code> answers.</li>
+  <li>In that session, get the Karakos files and run <code>bash install.sh --native</code>.</li>
+</ol>
+
+<h2>Another computer</h2>
+<p>Install Karakos there, with the installer for that computer. On a Mac, copy Karakos.app to it and
+open it. On Windows, open <code>KarakosSetup.exe</code>. On Linux, run
+<code>bash install.sh --native</code> from the Karakos files. The project's
+<code>docs/</code> folder has the steps and what each computer needs.</p>
+</main>
+</body>
+</html>
