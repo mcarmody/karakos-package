@@ -337,9 +337,26 @@ exit 0
     return ws, plist_dir, log, state_dir, env
 
 
-@pytest.mark.parametrize("gui_ok, expected_domain_prefix", [(True, "gui/"), (False, "user/")])
-def test_native_service_darwin_verbs_and_domains(tmp_path, gui_ok, expected_domain_prefix):
-    ws, plist_dir, log, _state_dir, env = _setup_fake_darwin(tmp_path, gui_ok=gui_ok, running=True)
+@pytest.mark.parametrize("verb", ["start", "restart"])
+def test_native_service_without_a_screen_session_says_to_sign_in(tmp_path, verb):
+    """launchd refuses a LaunchAgent in an account that is only reached by SSH."""
+    ws, plist_dir, log, _state_dir, env = _setup_fake_darwin(tmp_path, gui_ok=False)
+    svc = str(ws / "bin" / "native-service.sh")
+    assert subprocess.run(["bash", svc, "install"], env=env, capture_output=True).returncode == 0
+
+    r = subprocess.run(["bash", svc, verb], env=env, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "not signed in at this Mac's screen" in r.stderr
+    assert "bootstrap" not in log.read_text()
+
+    r = subprocess.run(["bash", svc, "uninstall"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not list(plist_dir.glob("*.plist"))
+
+
+def test_native_service_darwin_verbs(tmp_path):
+    expected_domain_prefix = "gui/"
+    ws, plist_dir, log, _state_dir, env = _setup_fake_darwin(tmp_path, running=True)
     svc = str(ws / "bin" / "native-service.sh")
 
     r = subprocess.run(["bash", svc, "install"], env=env, capture_output=True, text=True)
