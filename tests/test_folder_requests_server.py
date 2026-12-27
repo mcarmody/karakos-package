@@ -318,6 +318,8 @@ def test_stop_sharing_stays_until_the_folder_is_gone(workspace, tmp_path):
 
         missing = await h.client.post("/folders/stops", headers=headers, json={"mount": "nope"})
         assert missing.status == 404
+        odd = await h.client.post("/folders/stops", headers=headers, json={"mount": ["Recipes"]})
+        assert odd.status == 404
         for _ in range(2):
             made = await h.client.post("/folders/stops", headers=headers,
                                        json={"mount": "Recipes"})

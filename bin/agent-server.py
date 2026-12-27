@@ -5965,7 +5965,8 @@ async def handle_folder_stop_create(request):
     data = await _folder_body(request)
     shared = folder_requests.read_shared(WORKSPACE_ROOT)
     mount = (data or {}).get("mount")
-    if shared is None or mount not in {f["mount"] for f in shared["folders"]}:
+    if shared is None or not isinstance(mount, str) \
+            or mount not in {f["mount"] for f in shared["folders"]}:
         return web.json_response({"error": "That folder is not shared"}, status=404)
     stop_id = await _folders_db(folder_requests.add_stop, mount, time.time())
     return web.json_response({"status": "ok", "id": stop_id})

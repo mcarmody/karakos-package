@@ -61,7 +61,8 @@ when the server restarts in between.
   once for 7 days, from any agent. Case and spaces at the ends do not count, and
   a request without a name counts as a name of its own. The owner lifts it by
   bringing it up: in a turn that the owner's own message started, the agent may
-  ask again. The server reads this from the turn, never from the agent.
+  ask again. The server reads this from the turn, never from the agent. It knows
+  the owner by `OWNER_DISCORD_ID`; without that setting the 7 days always apply.
 - **Limits.** At most 3 requests wait at a time, and 1 for each agent. The same
   request again returns the one that waits.
 

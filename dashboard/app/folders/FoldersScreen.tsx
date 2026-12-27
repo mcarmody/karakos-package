@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { announceWaitingFolders } from "@/app/components/useFolderNav";
 import type { FolderLevel, FoldersView, SharedFolder } from "@/lib/foldersView";
 
 const REFRESH_MS = 10000;
@@ -77,7 +78,9 @@ export default function FoldersScreen({ assistantName = "" }: { assistantName?: 
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setView((await res.json()) as FoldersView);
+      const next = (await res.json()) as FoldersView;
+      setView(next);
+      announceWaitingFolders(next.requests.length);
       setFailed("");
     } catch {
       setFailed("error");

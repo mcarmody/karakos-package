@@ -27,6 +27,8 @@
 .folders-note p { color: var(--soft); max-width: 62ch; }
 .folders-blank { margin-top: 24px; padding: 26px 0; border-block: 1px solid var(--hair); display: grid; gap: 4px; }
 .folders-blank span { color: var(--soft); }
+/* A child of .folders-page too: without max-width: none it shades only the left 46rem. */
+.folders-page > .folders-scrim { max-width: none; }
 .folders-scrim { position: fixed; inset: 0; background: rgba(20, 12, 6, 0.5); z-index: 30; }
 .folders-sheet { position: fixed; z-index: 31; left: 50%; top: 50%; translate: -50% -50%; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); background: var(--elevated); border-radius: 16px; padding: 22px; display: grid; gap: 12px; }
 .folders-sheet h2 { font-size: 20px; overflow-wrap: anywhere; }
