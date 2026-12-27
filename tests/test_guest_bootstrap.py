@@ -461,6 +461,7 @@ def test_native_install_skips_stamped_venv_and_dashboard(tmp_path):
     ws = tmp_path / "ws"
     (ws / "bin" / "lib").mkdir(parents=True)
     shutil.copy(NATIVE_INSTALL, ws / "bin" / "native-install.sh")
+    shutil.copy(ROOT / "bin" / "native-service.sh", ws / "bin" / "native-service.sh")
     shutil.copy(ROOT / "bin" / "lib" / "paths.sh", ws / "bin" / "lib" / "paths.sh")
     (ws / "bin" / "native-bootstrap.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
     (ws / "lib").mkdir()

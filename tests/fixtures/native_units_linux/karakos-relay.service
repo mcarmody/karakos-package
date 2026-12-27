@@ -7,7 +7,7 @@ PartOf=karakos.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/karakos
-Environment=HOME=/home/example
+Environment=HOME=/opt/example-home
 # EnvironmentFile= wins over Environment=, so ExecStart sets the root through env(1) too.
 Environment=WORKSPACE_ROOT=/opt/karakos
 Environment=KARAKOS_HOME=/opt/karakos

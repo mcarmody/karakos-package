@@ -33,9 +33,9 @@ export AGENT_SERVER_TOKEN
 export AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-18791}"
 unit="karakos-self-reload-$(date +%s)"
 if [[ "$(uname -s)" == Darwin* ]]; then
-    WS="${KARAKOS_HOME:-${WORKSPACE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}"
-    mkdir -p "$WS/logs/native"
-    python3 - "$AGENT" "$WS/logs/native/${unit}.log" <<'PYEOF'
+    source "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+    mkdir -p "$WORKSPACE_ROOT/logs/native"
+    python3 - "$AGENT" "$WORKSPACE_ROOT/logs/native/${unit}.log" <<'PYEOF'
 import os, subprocess, sys
 agent, log_path = sys.argv[1], sys.argv[2]
 with open(log_path, "ab") as log_f:

@@ -27,7 +27,7 @@ FIXTURE_DIR = ROOT / "tests" / "fixtures" / "native_units_linux"
 # ---- Linux fixture regression -----------------------------------------------
 
 def test_linux_units_match_pre_change_fixture(monkeypatch):
-    monkeypatch.setenv("HOME", "/home/example")
+    monkeypatch.setenv("HOME", "/opt/example-home")
     units = native_units.render(
         "/opt/karakos",
         "/opt/karakos/.venv/bin/python",
