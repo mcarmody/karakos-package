@@ -141,6 +141,16 @@ final class ScriptRunner {
         }
     }
 
+    /// To the script alone, not to what it started.
+    func signal(_ number: Int32) {
+        lock.lock()
+        let proc = activeProcess
+        lock.unlock()
+        if let proc = proc, proc.isRunning {
+            _ = kill(proc.processIdentifier, number)
+        }
+    }
+
     func cancel() {
         lock.lock()
         cancelled = true

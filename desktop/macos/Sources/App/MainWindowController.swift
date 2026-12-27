@@ -21,6 +21,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var selectedCPUs: Int = 2
     private var selectedLAN: Bool = false
     private var selectedFolders = Set(GuardedFolder.all.filter(\.checked).map(\.name))
+    /// The list of the "folders" window and of "manage". The app sets it.
+    private(set) var folderRows: [FolderRow] = []
+    private var homePath = NSHomeDirectory()
+    private var restartChange: FolderChange = .add([])
+    private var restartSteps: [StepLine] = []
+    private var restartWaiting = false
+    private var folderList: FolderListView?
 
     private var steps: [StepLine] = []
     private var progressPercent: Int? = nil
@@ -32,7 +39,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     // Interactive controls kept for updates
     private var vmCard: ChoiceCard?
     private var localCard: ChoiceCard?
-    private var whereMainButton: NSButton?
     private var sizeSheet: SheetPanel?
     private var memoryField: NSTextField?
     private var memoryStepper: NSStepper?
@@ -47,7 +53,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var uninstallButton: NSButton?
 
     // Action callbacks
-    var onInstall: ((InstallKind, Int, Int, Int, Bool, [String]) -> Void)?
+    var onInstall: ((InstallKind, Int, Int, Int, Bool, [String], [FolderRow]) -> Void)?
+    var onShowFolders: (() -> Void)?
+    var onAddFolders: (() -> Void)?
+    var onRemoveFolder: ((Int) -> Void)?
+    var onFolderLevel: ((Int, FolderLevel) -> Void)?
+    var onRestartNow: (() -> Void)?
     var onSomewhereElse: (() -> Void)?
     var onCancelInstall: (() -> Void)?
     var onOpenSetupAgain: (() -> Void)?
@@ -156,6 +167,61 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         showState(.progress, animate: true)
     }
 
+    // MARK: - Shared folders
+
+    func setFolderRows(_ rows: [FolderRow]) {
+        folderRows = rows
+        if currentState == .folders || currentState == .manage {
+            rebuildBody()
+        }
+    }
+
+    /// The "restarting" window for a change that starts now.
+    func beginRestart(_ change: FolderChange) {
+        restartChange = change
+        restartWaiting = false
+        restartSteps = KarakosLogic.restartSteps(for: change)
+        showState(.restarting, animate: true)
+    }
+
+    func handleRestartEvent(_ event: ProgressEvent) {
+        guard event.step == "idle" || event.step == "restart" else { return }
+        KarakosLogic.applyProgressEvent(event, to: &restartSteps)
+        if event.step == "idle" {
+            restartWaiting = event.status == .running
+        }
+        if currentState == .restarting {
+            rebuildBody()
+        }
+    }
+
+    /// A sheet with two buttons. `then` gets true for `confirm`.
+    func ask(_ heading: String, text: String, confirm: String, cancel: String,
+             destructive: Bool = false, then: @escaping (Bool) -> Void) {
+        guard let win = window else { return }
+        let alert = NSAlert()
+        alert.messageText = heading
+        alert.informativeText = text
+        let yes = alert.addButton(withTitle: confirm)
+        let no = alert.addButton(withTitle: cancel)
+        if destructive {
+            yes.hasDestructiveAction = true
+            yes.keyEquivalent = ""
+        }
+        no.keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: win) { response in
+            then(response == .alertFirstButtonReturn)
+        }
+    }
+
+    func showNotice(_ heading: String, text: String = "") {
+        guard let win = window else { return }
+        let alert = NSAlert()
+        alert.messageText = heading
+        alert.informativeText = text
+        alert.beginSheetModal(for: win)
+    }
+
     func appendRawLine(_ line: String) {
         rawLines.append(line)
         if rawLines.count > 2000 {
@@ -233,7 +299,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         detailsScroll.isHidden = true
         vmCard = nil
         localCard = nil
-        whereMainButton = nil
+        folderList = nil
         progressBar = nil
         stepsContainer = nil
         detailsToggleButton = nil
@@ -247,7 +313,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let bodyH = bodyContainer.bounds.height
 
         let override = currentState == .failed ? failureBodyOverride : nil
-        let body = addHeading(to: bodyContainer, state: currentState, override: override)
+        let title = currentState == .restarting ? Copy.restartingHeading(for: restartChange) : nil
+        let body = addHeading(to: bodyContainer, state: currentState, override: override, title: title)
 
         let buttonsY = bodyH - CGFloat(Layout.contentBottom) - CGFloat(Layout.buttonHeight)
 
@@ -264,12 +331,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .whereToLive:
             buildWhere(left: left, top: body.frame.maxY + 10, width: contentW)
-            whereMainButton = addButtons(
+            addButtons(
                 to: bodyContainer,
                 rightEdge: rightEdge,
                 y: buttonsY,
                 secondary: (Copy.backButton, #selector(backClicked)),
-                primary: (kind == .vm ? Copy.installButton : Copy.continueButton, #selector(whereMainClicked), false, true)
+                primary: (Copy.continueButton, #selector(continueClicked), false, true)
             )
             let elsewhere = makeLink(Copy.somewhereElseLink, action: #selector(somewhereElseClicked))
             elsewhere.frame.origin = NSPoint(x: left, y: buttonsY + (CGFloat(Layout.buttonHeight) - elsewhere.frame.height) / 2.0)
@@ -277,6 +344,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .size:
             break   // a sheet: makeSizeContent()
+
+        case .folders:
+            buildFolderList(left: left, top: body.frame.maxY + 12, width: contentW)
+            addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: (Copy.backButton, #selector(backClicked)),
+                primary: (Copy.installButton, #selector(installClicked), false, true)
+            )
+
+        case .manage:
+            buildFolderList(left: left, top: body.frame.maxY + 12, width: contentW)
+            addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: nil,
+                primary: (Copy.closeButton, #selector(closeClicked), false, true)
+            )
+
+        case .restarting:
+            let list = FlippedView(frame: NSRect(x: left, y: body.frame.maxY + 16, width: contentW, height: 60))
+            bodyContainer.addSubview(list)
+            addStepRows(restartSteps, to: list)
+            addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: restartWaiting ? (Copy.restartNowButton, #selector(restartNowClicked)) : nil,
+                primary: (Copy.closeButton, #selector(closeClicked), false, false)
+            )
 
         case .foldersLocal:
             buildFolders(left: left, top: body.frame.maxY + 12, width: contentW)
@@ -415,14 +514,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if let card = kind == .vm ? vmCard : localCard {
             window?.makeFirstResponder(card)
         }
+        if let list = folderList, !folderRows.isEmpty {
+            window?.makeFirstResponder(list.keyView)
+        }
+    }
+
+    private func buildFolderList(left: CGFloat, top: CGFloat, width: CGFloat) {
+        let list = FolderListView(
+            frame: NSRect(x: left, y: top, width: width, height: CGFloat(Layout.folderTableHeight)),
+            rows: folderRows,
+            home: homePath
+        )
+        list.onAdd = { [weak self] in self?.onAddFolders?() }
+        list.onRemove = { [weak self] row in self?.onRemoveFolder?(row) }
+        list.onLevel = { [weak self] row, level in self?.onFolderLevel?(row, level) }
+        bodyContainer.addSubview(list)
+        folderList = list
     }
 
     /// The heading and the sentence under it. Returns the sentence.
-    private func addHeading(to container: NSView, state: AppState, override: String? = nil) -> NSTextField {
+    private func addHeading(to container: NSView, state: AppState, override: String? = nil, title: String? = nil) -> NSTextField {
         let left = CGFloat(Layout.contentLeft)
         let width = CGFloat(Layout.windowWidth) - left - CGFloat(Layout.contentRight)
         let heading = makeLabel(
-            Copy.heading(for: state, kind: kind),
+            title ?? Copy.heading(for: state, kind: kind),
             font: .systemFont(ofSize: CGFloat(Layout.headingSize), weight: .semibold),
             color: .labelColor,
             width: width
@@ -530,8 +645,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         kind = place
         vmCard?.selected = place == .vm
         localCard?.selected = place == .local
-        whereMainButton?.title = place == .vm ? Copy.installButton : Copy.continueButton
-        whereMainButton?.setAccessibilityLabel(whereMainButton?.title)
     }
 
     private func buildFolders(left: CGFloat, top: CGFloat, width: CGFloat) {
@@ -683,7 +796,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private func rebuildStepRows() {
         guard let list = stepsContainer else { return }
         list.subviews.forEach { $0.removeFromSuperview() }
-        let shown = KarakosLogic.visibleSteps(from: steps, maxCount: 3)
+        addStepRows(KarakosLogic.visibleSteps(from: steps, maxCount: 3), to: list)
+    }
+
+    private func addStepRows(_ shown: [StepLine], to list: NSView) {
         var y: CGFloat = 0
         for item in shown {
             if item.status == .done {
@@ -866,6 +982,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     @objc private func continueClicked() {
         if let next = KarakosLogic.nextState(after: currentState, kind: kind) {
             showState(next)
+            if next == .folders {
+                onShowFolders?()
+            }
         }
     }
 
@@ -875,13 +994,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         }
     }
 
-    /// "Install" for the virtual machine, which has no folder window yet; else "Continue".
-    @objc private func whereMainClicked() {
-        if KarakosLogic.nextState(after: .whereToLive, kind: kind) == .progress {
-            installClicked()
-        } else {
-            continueClicked()
-        }
+    @objc private func restartNowClicked() {
+        restartWaiting = false
+        rebuildBody()
+        onRestartNow?()
     }
 
     @objc private func somewhereElseClicked() {
@@ -890,7 +1006,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
     @objc private func installClicked() {
         let folders = GuardedFolder.all.map(\.name).filter { selectedFolders.contains($0) }
-        onInstall?(kind, selectedMemory, selectedDisk, selectedCPUs, selectedLAN, folders)
+        onInstall?(kind, selectedMemory, selectedDisk, selectedCPUs, selectedLAN, folders, folderRows)
     }
 
     @objc private func toggleDetailsClicked() {
@@ -990,13 +1106,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     }
 
     private func renderPicture(_ name: String, kind place: InstallKind, to path: String) -> Bool {
+        // Invented folders of an invented person; nothing here reads this Mac.
+        homePath = "/Users/maya"
+        let recipes = FolderRow(id: "1", name: "Recipes", path: "/Users/maya/Documents/Recipes", level: .change)
+        let photos = FolderRow(id: "2", name: "Family photos", path: "/Users/maya/Pictures/Family photos",
+                               missing: name == "manage-missing")
+        folderRows = name == "folders-empty" ? [] : [recipes, photos]
+        let change = FolderChange.add([photos.name])
+
         if name == "cancel" {
-            return renderCancelCard(to: path)
+            return renderAlert(Copy.cancelHeading, text: Copy.cancelBody,
+                               left: Copy.cancelStop, right: Copy.cancelKeep, to: path)
+        }
+        if name == "blocked" {
+            return renderAlert(Copy.blockedHeading, text: Copy.blockedBody,
+                               left: Copy.cancelButton, right: Copy.chooseAnotherButton, to: path)
+        }
+        if name == "remove" {
+            return renderAlert(Copy.removeHeading(recipes.name), text: Copy.removeBody,
+                               left: Copy.keepButton, right: Copy.stopSharingButton, destructive: true, to: path)
+        }
+        if name == "folders-restart" {
+            return renderAlert(Copy.restartHeading, text: Copy.restartBody,
+                               left: Copy.cancelButton, right: Copy.restartButton, to: path)
         }
         if name.hasPrefix("menu-"), let mbState = MenuBarState(rawValue: String(name.dropFirst(5))) {
-            return renderMenuPreview(mbState, to: path)
+            return renderMenuPreview(mbState, kind: place, restart: mbState == .restarting ? change : nil, to: path)
         }
-        guard let state = AppState(rawValue: name) else {
+        let stateName: String
+        switch name {
+        case "folders-empty": stateName = "folders"
+        case "manage-missing": stateName = "manage"
+        case "restarting-waiting": stateName = "restarting"
+        default: stateName = name
+        }
+        guard let state = AppState(rawValue: stateName) else {
             fputs("Unknown state: \(name)\n", stderr)
             return false
         }
@@ -1012,7 +1156,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if state == .size {
             return writeSnapshot(of: makeSizeContent(), to: path)
         }
+        if state == .restarting {
+            beginRestart(change)
+            if name == "restarting-waiting" {
+                handleRestartEvent(ProgressEvent(step: "idle", status: .running, text: Copy.waitingStep))
+            } else {
+                handleRestartEvent(ProgressEvent(step: "idle", status: .done, text: Copy.finishedWorkStep))
+                handleRestartEvent(ProgressEvent(step: "restart", status: .running, text: Copy.restartStep))
+            }
+        }
         showState(state, animate: false)
+        if state == .manage {
+            folderList?.select(0)
+        }
         guard let content = window?.contentView else { return false }
         return writeSnapshot(of: content, to: path)
     }
@@ -1033,54 +1189,86 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return writePNG(rep, to: path)
     }
 
-    private func renderCancelCard(to path: String) -> Bool {
-        let size = NSSize(width: 280, height: 196)
-        let card = FlippedView(frame: NSRect(origin: .zero, size: size))
+    /// An alert as a picture: NSAlert itself cannot be drawn without a screen.
+    private func renderAlert(_ heading: String, text: String, left: String, right: String,
+                             destructive: Bool = false, to path: String) -> Bool {
+        let width = CGFloat(Layout.alertWidth)
+        let card = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 200))
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 
-        let mark = MarkView(frame: NSRect(x: (size.width - 48) / 2.0, y: 18, width: 48, height: 48))
+        let mark = MarkView(frame: NSRect(x: (width - 48) / 2.0, y: 18, width: 48, height: 48))
         mark.wantsLayer = true
         mark.layer?.backgroundColor = BrandMarkDrawing.color(BrandColors.bandGround).cgColor
         mark.layer?.cornerRadius = 10
         mark.litRays = 6
         card.addSubview(mark)
 
-        let title = makeLabel(Copy.cancelHeading, font: .systemFont(ofSize: 13.5, weight: .bold), color: .labelColor, width: size.width - 36)
+        let title = makeWrappingLabel(heading, font: .systemFont(ofSize: 13.5, weight: .bold), color: .labelColor, width: width - 36)
         title.alignment = .center
-        title.frame = NSRect(x: 18, y: 78, width: size.width - 36, height: 18)
+        title.frame.origin = NSPoint(x: 18, y: 78)
         card.addSubview(title)
 
-        let body = makeWrappingLabel(Copy.cancelBody, font: .systemFont(ofSize: 11.5, weight: .regular), color: .secondaryLabelColor, width: size.width - 36)
+        let body = makeWrappingLabel(text, font: .systemFont(ofSize: 11.5, weight: .regular), color: .secondaryLabelColor, width: width - 36)
         body.alignment = .center
-        body.frame.origin = NSPoint(x: 18, y: 102)
+        body.frame.origin = NSPoint(x: 18, y: title.frame.maxY + 6)
         card.addSubview(body)
 
-        let stopBtn = NSButton(title: Copy.cancelStop, target: nil, action: nil)
-        stopBtn.bezelStyle = .rounded
-        stopBtn.frame = NSRect(x: 20, y: 152, width: 115, height: 28)
-        card.addSubview(stopBtn)
+        let buttonsY = body.frame.maxY + 16
+        let half = (width - 50) / 2.0
+        let leftButton = NSButton(title: left, target: nil, action: nil)
+        leftButton.bezelStyle = .rounded
+        leftButton.frame = NSRect(x: 20, y: buttonsY, width: half, height: 28)
+        card.addSubview(leftButton)
 
-        let keepBtn = NSButton(title: Copy.cancelKeep, target: nil, action: nil)
-        keepBtn.bezelStyle = .rounded
-        keepBtn.keyEquivalent = "\r"
-        keepBtn.frame = NSRect(x: 145, y: 152, width: 115, height: 28)
-        card.addSubview(keepBtn)
+        let rightButton = NSButton(title: right, target: nil, action: nil)
+        rightButton.bezelStyle = .rounded
+        if destructive {
+            rightButton.hasDestructiveAction = true
+            rightButton.bezelColor = .systemRed
+        } else {
+            rightButton.keyEquivalent = "\r"
+        }
+        rightButton.frame = NSRect(x: 30 + half, y: buttonsY, width: half, height: 28)
+        card.addSubview(rightButton)
 
-        guard let rep = card.bitmapImageRepForCachingDisplay(in: card.bounds) else { return false }
-        card.cacheDisplay(in: card.bounds, to: rep)
-        return writePNG(rep, to: path)
+        card.frame.size.height = buttonsY + 44
+        return writeSnapshot(of: card, to: path)
     }
 
-    private func renderMenuPreview(_ state: MenuBarState, to path: String) -> Bool {
+    private func renderMenuPreview(_ state: MenuBarState, kind place: InstallKind, restart: FolderChange?, to path: String) -> Bool {
         let width: CGFloat = 240
         let itemH: CGFloat = 24
-        let hasPrimary = Copy.menuPrimaryAction(for: state) != nil
-        let menuH: CGFloat = hasPrimary ? 132 : 112
         let stripH: CGFloat = 28
-        let totalH = stripH + menuH + 10
 
-        let canvas = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
+        let card = FlippedView(frame: NSRect(x: 6, y: stripH + 4, width: width - 12, height: 100))
+        var y: CGFloat = 8
+        for entry in KarakosLogic.menuEntries(state: state, kind: place, restart: restart) {
+            switch entry {
+            case .status(let text):
+                let line = makeWrappingLabel(text, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, width: card.bounds.width - 24)
+                line.frame.origin = NSPoint(x: 12, y: y)
+                card.addSubview(line)
+                y = line.frame.maxY + 6
+            case .separator:
+                card.addSubview(LineView(frame: NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 1)))
+                y += 7
+            case .item(let title, let action, let enabled):
+                let label = NSTextField(labelWithString: title)
+                label.font = .systemFont(ofSize: 13, weight: action == .primary ? .medium : .regular)
+                label.textColor = enabled ? .labelColor : .tertiaryLabelColor
+                label.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
+                card.addSubview(label)
+                y += itemH
+            }
+        }
+        card.frame.size.height = y + 4
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let canvas = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: card.frame.maxY + 6))
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
 
@@ -1096,48 +1284,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         clock.frame = NSRect(x: width - 58, y: 6, width: 52, height: 16)
         strip.addSubview(clock)
         canvas.addSubview(strip)
-
-        let card = FlippedView(frame: NSRect(x: 6, y: stripH + 4, width: width - 12, height: menuH))
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        card.layer?.cornerRadius = 8
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
-        var y: CGFloat = 8
-
-        let statusLine = NSTextField(labelWithString: Copy.menuStatusLine(for: state))
-        statusLine.font = .systemFont(ofSize: 12, weight: .regular)
-        statusLine.textColor = .secondaryLabelColor
-        statusLine.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
-        card.addSubview(statusLine)
-        y += itemH
-
-        if let primary = Copy.menuPrimaryAction(for: state) {
-            let pLab = NSTextField(labelWithString: primary)
-            pLab.font = .systemFont(ofSize: 13, weight: .medium)
-            pLab.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
-            card.addSubview(pLab)
-            y += itemH
-        }
-
-        let actionTitle = (state == .stopped) ? Copy.menuStart : Copy.menuStop
-        let aLab = NSTextField(labelWithString: actionTitle)
-        aLab.font = .systemFont(ofSize: 13, weight: .regular)
-        aLab.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
-        card.addSubview(aLab)
-        y += itemH + 6
-
-        let uninstallLab = NSTextField(labelWithString: Copy.menuUninstall)
-        uninstallLab.font = .systemFont(ofSize: 13, weight: .regular)
-        uninstallLab.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
-        card.addSubview(uninstallLab)
-        y += itemH
-
-        let quitLab = NSTextField(labelWithString: Copy.menuQuitIcon)
-        quitLab.font = .systemFont(ofSize: 13, weight: .regular)
-        quitLab.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
-        card.addSubview(quitLab)
-
         canvas.addSubview(card)
 
         guard let rep = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds) else { return false }

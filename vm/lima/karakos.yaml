@@ -35,7 +35,8 @@ user:
   name: "karakos"
   home: "/home/{{.User}}"
 
-# No host directories are mounted into the guest.
+# No folder of the host is mounted. karakos-vm.sh writes the folders that the
+# person chose into the instance's copy, and nothing else.
 mounts: []
 
 # Karakos runs natively inside the guest VM; containerd is not needed.

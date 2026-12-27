@@ -275,10 +275,14 @@ do {
         }
         return states
     }
-    checkEqual(order(.vm), [.welcome, .whereToLive, .progress, .browser, .done], "vm order")
+    checkEqual(order(.vm), [.welcome, .whereToLive, .folders, .progress, .browser, .done], "vm order")
     checkEqual(order(.local), [.welcome, .whereToLive, .foldersLocal, .progress, .browser, .done], "local order")
     checkEqual(KarakosLogic.previousState(before: .whereToLive), .welcome, "back from where")
     checkEqual(KarakosLogic.previousState(before: .foldersLocal), .whereToLive, "back from folders")
+    checkEqual(KarakosLogic.previousState(before: .folders), .whereToLive, "back from the shared folders")
+    checkEqual(AppState.folders.windowHeight, 440, "shared folders height")
+    checkEqual(AppState.manage.windowHeight, 440, "manage height")
+    checkEqual(AppState.restarting.windowHeight, 344, "restarting height")
     checkEqual(AppState.welcome.windowHeight, 440, "welcome height")
     checkEqual(AppState.whereToLive.windowHeight, 500, "where height")
     checkEqual(AppState.foldersLocal.windowHeight, 440, "folders height")
@@ -321,6 +325,103 @@ do {
     for name in ["welcome", "where", "folders-local", "size", "progress"] {
         check(AppState(rawValue: KarakosLogic.renderTarget(name).state) != nil, "\(name) is a state")
     }
+}
+
+// 19. arguments for the shared folders
+do {
+    let rows = [
+        FolderRow(name: "Recipes", path: "/Users/maya/Documents/Recipes", level: .change),
+        FolderRow(id: "0a1b2c3d", name: "Music", path: "/Users/maya/Music"),
+        FolderRow(name: "a: b", path: "/Users/maya/a: b"),
+    ]
+    checkEqual(
+        KarakosLogic.buildCreateArguments(memory: 4, disk: 30, cpus: 2, lan: false, folders: rows),
+        ["create", "--memory", "4", "--disk", "30", "--cpus", "2", "--progress-json",
+         "--folder", "change:/Users/maya/Documents/Recipes", "--folder", "look:/Users/maya/a: b"],
+        "create takes the chosen folders that are not listed yet"
+    )
+    checkEqual(FolderRow(name: "x", path: "/x").level, .look, "a new row starts with look only")
+    checkEqual(KarakosLogic.folderListArguments(), ["folders", "list", "--json"], "list args")
+    checkEqual(KarakosLogic.folderCheckArguments(path: "/a", others: []), ["folders", "check", "/a"], "check args")
+    checkEqual(KarakosLogic.folderCheckArguments(path: "/a", others: ["/b", "/c"]),
+               ["folders", "check", "/a", "--with", "/b", "--with", "/c"], "check args with others")
+    checkEqual(KarakosLogic.folderAddArguments(path: "/a", level: .look), ["folders", "add", "/a", "--level", "look"], "add args")
+    checkEqual(KarakosLogic.folderSetArguments(id: "0a1b2c3d", level: .change),
+               ["folders", "set", "0a1b2c3d", "--level", "change"], "set args")
+    checkEqual(KarakosLogic.folderRemoveArguments(id: "0a1b2c3d"), ["folders", "remove", "0a1b2c3d"], "remove args")
+    for change in [FolderChange.add(["Recipes"]), .raise("Recipes")] {
+        checkEqual(KarakosLogic.folderApplyArguments(for: change),
+                   ["folders", "apply", "--progress-json", "--when-idle"], "more access waits: \(change)")
+    }
+    for change in [FolderChange.lower("Recipes"), .remove("Recipes")] {
+        checkEqual(KarakosLogic.folderApplyArguments(for: change),
+                   ["folders", "apply", "--progress-json"], "less access does not wait: \(change)")
+    }
+    checkEqual(KarakosLogic.restartSteps(for: .add(["Recipes"])).map(\.step), ["idle"], "a change that waits shows no restart yet")
+    checkEqual(KarakosLogic.restartSteps(for: .remove("Recipes")).map(\.step), ["restart"], "a removal restarts at once")
+    checkEqual(KarakosLogic.stateFromExitCode(7, setupDone: false), .browser, "a folder that failed does not stop the installation")
+    checkEqual(KarakosLogic.stateFromExitCode(3, setupDone: false), .failed, "a refused folder stops it")
+}
+
+// 20. reading `folders list --json`
+do {
+    let raw = #"[{"id":"0a1b2c3d","level":"change","name":"Recipes","path":"/Users/maya/Documents/Recipes","mount":"Recipes","since":"2026-05-01","state":"ok"},{"id":"11112222","level":"look","name":"Old \"one\"","path":"/Volumes/Disk/Old \"one\"","mount":"Old--one-","since":"2026-05-02","state":"missing"}]"#
+    let list = KarakosLogic.parseFolderList(raw)
+    checkEqual(list?.count, 2, "two folders")
+    checkEqual(list?.first?.level, .change, "level")
+    checkEqual(list?.last?.name, "Old \"one\"", "quotes in a name")
+    checkEqual(list.map { $0.map(FolderRow.init).map(\.missing) }, [false, true], "missing rows")
+    checkEqual(list.map { $0.map(FolderRow.init).map(\.id) }, ["0a1b2c3d", "11112222"], "rows keep the id")
+    checkEqual(KarakosLogic.parseFolderList("[]")?.count, 0, "empty list")
+    check(KarakosLogic.parseFolderList("Error: x") == nil, "not a list")
+    check(KarakosLogic.parseFolderList(#"[{"id":"1","level":"write","name":"","path":"","mount":"","since":"","state":"ok"}]"#) == nil, "unknown level")
+}
+
+// 21. a status with and without the number of folders
+do {
+    let base = #""state":"running","setup_done":true,"dashboard_url":"","version":"1","defaults":{"memory":4,"disk":30,"cpus":2},"host":{"memory":16,"disk_free":212,"cpus":8}"#
+    checkEqual(KarakosLogic.parseStatusJSON("{\(base)}")?.state, "running", "status without folders")
+    check(KarakosLogic.parseStatusJSON("{\(base)}")?.folders == nil, "no number")
+    checkEqual(KarakosLogic.parseStatusJSON("{\(base),\"folders\":2}")?.folders, 2, "status with folders")
+}
+
+// 22. paths and refusals
+do {
+    checkEqual(KarakosLogic.tildePath("/Users/maya/Documents", home: "/Users/maya"), "~/Documents", "tilde")
+    checkEqual(KarakosLogic.tildePath("/Users/maya", home: "/Users/maya"), "~", "the home folder")
+    checkEqual(KarakosLogic.tildePath("/Users/mayadoe/x", home: "/Users/maya"), "/Users/mayadoe/x", "another account")
+    checkEqual(KarakosLogic.refusalText(Copy.protectedSentence + "\n"), Copy.blockedBody, "protected place")
+    checkEqual(KarakosLogic.refusalText("This folder overlaps Recipes, which is shared already.\n"),
+               "This folder overlaps Recipes, which is shared already.", "overlap sentence")
+    checkEqual(KarakosLogic.refusalText(""), Copy.blockedBody, "no sentence")
+}
+
+// 23. the menu
+do {
+    typealias Entry = KarakosLogic.MenuEntry
+    func titles(_ entries: [Entry]) -> [String] {
+        entries.map {
+            switch $0 {
+            case .status(let text): return text
+            case .separator: return "-"
+            case .item(let title, _, let enabled): return enabled ? title : "(\(title))"
+            }
+        }
+    }
+    checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .vm)),
+               ["Karakos is running", "Open dashboard", "Shared folders…", "-", "Stop", "-", "Uninstall…", "Quit menu bar icon"],
+               "running menu")
+    checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .vm, restart: .add(["Family photos"]))),
+               ["Restarting to add Family photos…", "-", "Shared folders…", "-", "(Stop)", "(Uninstall…)", "Quit menu bar icon"],
+               "restarting menu")
+    checkEqual(titles(KarakosLogic.menuEntries(state: .stopped, kind: .vm, restart: .remove("Recipes")))[0],
+               "Restarting the virtual machine…", "a removal adds nothing")
+    for state in MenuBarState.allCases {
+        check(!titles(KarakosLogic.menuEntries(state: state, kind: .local)).contains(Copy.menuSharedFolders),
+              "no shared folders with Local Install (\(state.rawValue))")
+    }
+    checkEqual(Copy.restartingHeading(for: .add(["Family photos"])), "Adding Family photos", "adding heading")
+    checkEqual(Copy.restartingHeading(for: .add(["a", "b"])), "Adding 2 folders", "two folders")
 }
 
 print("Tests: \(passed) passed, \(failed) failed")

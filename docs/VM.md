@@ -37,6 +37,7 @@ without that marker, `create` and `uninstall` refuse to touch it and exit `4`.
 | `~/Library/Application Support/Karakos/vm/` | Default `LIMA_HOME` (VM disk and state) |
 | `~/.karakos-vm/` | Fallback `LIMA_HOME` when the longer path would exceed macOS's 103-byte Unix socket path limit (40 bytes reserved) |
 | `~/Library/LaunchAgents/io.karakos.vm.plist` | LaunchAgent that runs `karakos-vm.sh start` at login |
+| `~/Library/Application Support/Karakos/shared-folders.tsv` | The [shared folders](#shared-folders), readable by your account only |
 
 Override defaults with `KARAKOS_APP_SUPPORT`, `KARAKOS_LIMA_HOME`,
 `KARAKOS_LIMA_TEMPLATE`, or `KARAKOS_LAUNCH_AGENTS_DIR`.
@@ -53,6 +54,99 @@ Override defaults with `KARAKOS_APP_SUPPORT`, `KARAKOS_LIMA_HOME`,
 | Task Scheduler: `Karakos VM` | At-logon task that keeps the WSL distribution running |
 | `HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce\KarakosSetupResume` | One-time resume entry after a WSL-install restart |
 | `%USERPROFILE%\.wslconfig` | Global WSL2 settings (only edited if you approve it) |
+
+## Shared folders
+
+On a Mac, the virtual machine opens only the folders of the computer that you
+choose. It starts with none. Choose them in the app during the installation, or
+later under **Shared folders…** in the menu bar. Windows has no shared folders
+yet, and a [Local Install](NATIVE.md#local-install-on-a-mac) has no list,
+because Karakos runs there as you.
+
+### What can and cannot be shared
+
+Any folder that your account can read, on this disk, on another disk under
+`/Volumes`, in iCloud Drive or in another cloud folder. At most 20, and no
+folder that is the same as, inside, or around one that is shared already.
+
+These are refused, also when they are reached through a link:
+
+- the whole disk, your home folder, and any folder that holds your home folder;
+- a folder that is, holds, or lies inside `/System`, `/Library`,
+  `/Applications`, `/usr`, `/bin`, `/sbin`, `/private`, `/opt`, `/dev`,
+  `/cores`, `~/Library`, Karakos's own folders (also `~/karakos` and
+  `~/.karakos-local`), or the Karakos app itself;
+- `/Volumes` itself;
+- a hidden folder of your home folder (a name that starts with a dot), and
+  everything inside one;
+- a name with a control character or with `{{`.
+
+Two parts of `~/Library` are allowed: a folder inside iCloud Drive
+(`~/Library/Mobile Documents/com~apple~CloudDocs`), and a folder two or more
+levels inside `~/Library/CloudStorage`.
+
+The list is kept on the Mac. Nothing that the virtual machine says can add a
+folder or raise a level.
+
+### The two levels
+
+| Level | What an agent may do |
+|---|---|
+| **Look only** (`look`, the default) | Open and read. The folder is mounted read-only |
+| **Look and change** (`change`) | Also add, edit and **delete** |
+
+After each start, Karakos checks that every folder can be listed, and that a
+**Look only** folder refuses a new file. If such a folder accepts one, the
+virtual machine stops and the folder is no longer shared.
+
+### The restart
+
+A change to the folders restarts the virtual machine. To add a folder or raise a
+level, Karakos first waits until the agents have finished their current work
+(**Restart now** skips the wait). Removing a folder or lowering a level does not
+wait.
+
+If the machine does not start with a new folder, or cannot list it, it starts as
+it was before, without that folder. A removal or a lower level is never undone:
+the machine stays stopped instead.
+
+A folder that is moved, deleted or replaced by a link is left out at the next
+start. It stays in the list as **Not found** and is mounted again when it is
+back.
+
+Stopping to share a folder does not take back what an agent already copied or
+remembers.
+
+### Where they appear
+
+Each folder is at `~karakos/shared/<name>` in the virtual machine, where
+`<name>` is the folder's own name with other characters than letters, digits,
+`.`, `_` and `-` replaced by `-`, and `-2`, `-3` for a name that is in use.
+The agents find the names, without the paths on your Mac, in
+`data/shared-folders.json` of the checkout inside the machine.
+
+### Commands
+
+```bash
+vm="$HOME/Library/Application Support/Karakos/bin/karakos-vm.sh"
+bash "$vm" folders list
+bash "$vm" folders check "$HOME/Documents/Recipes"
+bash "$vm" folders add "$HOME/Documents/Recipes" --level look
+bash "$vm" folders apply --when-idle
+```
+
+| Verb | What it does |
+|---|---|
+| `folders list [--json]` | The list, each with `ok`, `missing` or `pending` (not mounted like this yet) |
+| `folders check PATH` | Exit `0` if the folder may be shared, else exit `3` with the reason. `--with OTHER` also counts a folder that is chosen and not listed yet |
+| `folders add PATH [--level look\|change]` | Adds to the list |
+| `folders set ID --level look\|change` | Changes a level |
+| `folders remove ID` | Removes from the list |
+| `folders apply [--when-idle] [--progress-json]` | Makes the machine match the list, with a restart if something differs |
+
+`add`, `set` and `remove` change the list only; run `folders apply` after them.
+`create` also takes `--folder look:PATH` and `--folder change:PATH`, any number
+of times. It checks all of them before it downloads anything.
 
 ## Sizes and how to change them
 
@@ -83,6 +177,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Karakos\bin\karakos-
 | `--disk GiB` | `-Disk GiB` / `--disk GiB` | Disk size in GiB |
 | `--cpus N` | `-Cpus N` / `--cpus N` | Virtual CPU count |
 | `--lan` | `-Lan` / `--lan` | Allow other devices on your network to reach the dashboard |
+| `--folder look:PATH`, `--folder change:PATH` | not yet | [Share a folder](#shared-folders); may be repeated |
 | `--branch REF` | `-Branch REF` / `--branch REF` | Git branch or tag to install (default `main`) |
 | `--cli` | `-Cli` / `--cli` | Run the terminal setup wizard (`bin/setup-cli.py`) after create |
 | `--gui` | `-Gui` / `--gui` | Open the browser setup wizard after create |
@@ -110,7 +205,7 @@ If you do pass one of those options and `.wslconfig` needs changes:
 ## Control script verbs
 
 Both `bin/vm/karakos-vm.sh` and `bin/vm/karakos-vm.ps1` support the same eleven
-verbs:
+verbs. `karakos-vm.sh` also has `folders` (see [Shared folders](#shared-folders)):
 
 | Verb | Options | What it does |
 |---|---|---|
@@ -234,6 +329,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Karakos\bin\karakos-
 | `0` | Done | Nothing else needed |
 | `1` | General failure | Read the error line (or run `logs`). On setup failure, re-running `create` resumes from completed steps |
 | `2` | Usage error | Check the verb and option names (`--help` on macOS, or the verb list above) |
-| `3` | Restart required (Windows) | Save your work and restart the PC. After sign-in, setup resumes from where it stopped |
+| `3` | Restart required (Windows), or a folder that cannot be shared (macOS) | Windows: save your work and restart the PC; setup resumes after sign-in. macOS: the message says why |
 | `4` | Not supported, or name taken | macOS requires macOS 13+; Windows requires build 19041+ with virtualization enabled in firmware. On Windows, exit `4` also means a non-Karakos WSL distro named `karakos` already exists |
+| `7` | A folder could not be added (macOS) | Karakos runs without it. Add it again under **Shared folders…** |
 | `5` | Download or checksum failure | Check your internet connection and retry `create`. Finished downloads and steps are kept |
