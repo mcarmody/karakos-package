@@ -20,10 +20,73 @@ public struct GuardedFolder: Equatable {
     ]
 }
 
+/// What an agent in the virtual machine may do with a shared folder.
+public enum FolderLevel: String, Codable, CaseIterable {
+    case look
+    case change
+
+    public var title: String {
+        self == .look ? "Look only" : "Look and change"
+    }
+}
+
+/// One line of `folders list --json`. `state` is ok, missing or pending.
+public struct SharedFolder: Codable, Equatable {
+    public let id: String
+    public let level: FolderLevel
+    public let name: String
+    public let path: String
+    public let mount: String
+    public let since: String
+    public let state: String
+}
+
+/// One row of the folder list in a window. `id` is nil while the folder is only
+/// chosen and not yet in the list of the Mac.
+public struct FolderRow: Equatable {
+    public let id: String?
+    public let name: String
+    public let path: String
+    public var level: FolderLevel
+    public let missing: Bool
+
+    public init(id: String? = nil, name: String, path: String, level: FolderLevel = .look, missing: Bool = false) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.level = level
+        self.missing = missing
+    }
+
+    public init(_ folder: SharedFolder) {
+        self.init(id: folder.id, name: folder.name, path: folder.path,
+                  level: folder.level, missing: folder.state == "missing")
+    }
+}
+
+/// A change to the shared folders of a machine that is there.
+public enum FolderChange: Equatable {
+    case add([String])
+    case raise(String)
+    case lower(String)
+    case remove(String)
+
+    /// More access waits for the current work; less access does not.
+    public var waitsForWork: Bool {
+        switch self {
+        case .add, .raise: return true
+        case .lower, .remove: return false
+        }
+    }
+}
+
 public enum AppState: String, CaseIterable {
     case welcome
     case whereToLive = "where"
     case size
+    case folders
+    case manage
+    case restarting
     case foldersLocal = "folders-local"
     case progress
     case browser
@@ -36,17 +99,18 @@ public enum AppState: String, CaseIterable {
 
     public var litRays: Int {
         switch self {
-        case .welcome, .whereToLive, .size, .foldersLocal: return 0
+        case .welcome, .whereToLive, .size, .folders, .foldersLocal: return 0
         case .progress, .failed: return 2
         case .browser: return 3
-        case .done, .uninstall: return 6
+        case .restarting: return 5
+        case .done, .uninstall, .manage: return 6
         case .unsupported, .removing, .gone: return 0
         }
     }
 
     public var isBusyRay: Bool {
         switch self {
-        case .progress, .browser: return true
+        case .progress, .browser, .restarting: return true
         default: return false
         }
     }
@@ -54,7 +118,7 @@ public enum AppState: String, CaseIterable {
     public var windowHeight: Double {
         switch self {
         case .whereToLive: return Layout.whereWindowHeight
-        case .welcome, .size, .foldersLocal: return Layout.tallWindowHeight
+        case .welcome, .size, .folders, .manage, .foldersLocal: return Layout.tallWindowHeight
         default: return Layout.standardWindowHeight
         }
     }
@@ -66,6 +130,7 @@ public enum MenuBarState: String, CaseIterable {
     case starting
     case setup
     case trouble
+    case restarting
 
     public var showsRays: Bool {
         self == .running
@@ -137,6 +202,8 @@ public struct VMStatus: Codable, Equatable {
     public let version: String
     public let defaults: VMResources
     public let host: VMHost
+    /// The number of shared folders; nil from a script that does not say.
+    public let folders: Int?
 
     enum CodingKeys: String, CodingKey {
         case state
@@ -145,6 +212,7 @@ public struct VMStatus: Codable, Equatable {
         case version
         case defaults
         case host
+        case folders
     }
 
     public init(
@@ -153,7 +221,8 @@ public struct VMStatus: Codable, Equatable {
         dashboardURL: String,
         version: String,
         defaults: VMResources,
-        host: VMHost
+        host: VMHost,
+        folders: Int? = nil
     ) {
         self.state = state
         self.setupDone = setupDone
@@ -161,6 +230,7 @@ public struct VMStatus: Codable, Equatable {
         self.version = version
         self.defaults = defaults
         self.host = host
+        self.folders = folders
     }
 
     public static let example = VMStatus(
@@ -268,6 +338,11 @@ public enum Layout {
     public static let buttonMinWidth: Double = 84
     public static let buttonGap: Double = 10
     public static let rowMinHeight: Double = 40
+    public static let folderTableHeight: Double = 148
+    public static let folderRowHeight: Double = 42
+    public static let folderToolsHeight: Double = 26
+    public static let folderPopUpWidth: Double = 150
+    public static let alertWidth: Double = 300
     public static let confirmFieldWidth: Double = 220
     public static let welcomeColumnWidth: Double = 118
     public static let cardTextLeft: Double = 38
@@ -302,6 +377,9 @@ public enum Copy {
         case .welcome: return "Karakos is a household assistant of your own"
         case .whereToLive: return "Where should Karakos live?"
         case .size: return "How much of this Mac may it use?"
+        case .folders: return "Share folders with Karakos"
+        case .manage: return "Shared folders"
+        case .restarting: return "Restarting the virtual machine"
         case .foldersLocal: return "Your files, with Local Install"
         case .progress: return "Installing Karakos"
         case .browser: return "Go on in your browser"
@@ -327,6 +405,12 @@ public enum Copy {
             return "Both run in your own account, \(accountName)."
         case .size:
             return "The standard sizes suit most homes. You can leave them."
+        case .folders:
+            return "It can open only the folders in this list. You can change the list later, and Karakos can ask you for a folder when it needs one."
+        case .manage:
+            return "Karakos can open only the folders in this list."
+        case .restarting:
+            return "Karakos does not answer during the restart. Messages you send meanwhile wait for it."
         case .foldersLocal:
             return "Karakos runs as you, so there is no list of folders to keep. macOS guards these three itself and asks you once for each. Let it ask now, while you are here."
         case .progress:
@@ -342,7 +426,7 @@ public enum Copy {
         case .uninstall:
             switch kind {
             case .vm:
-                return "This deletes the virtual machine with its settings, its memory and its conversations. It cannot be undone. Your Discord messages and your other files stay."
+                return "This deletes the virtual machine with its settings, memory and conversations. It cannot be undone. Your shared folders, your other files and your Discord messages stay."
             case .local:
                 return "This deletes Karakos with its settings, memory and conversations. It cannot be undone. Your other files, also those that Karakos changed, and your Discord messages stay."
             }
@@ -431,6 +515,7 @@ public enum Copy {
         case .starting: return "Karakos is starting…"
         case .setup: return "Setup is not finished"
         case .trouble: return "Karakos is not answering"
+        case .restarting: return "Restarting the virtual machine…"
         }
     }
 
@@ -441,7 +526,60 @@ public enum Copy {
         case .starting: return nil
         case .setup: return "Open setup"
         case .trouble: return "Try again"
+        case .restarting: return nil
         }
+    }
+
+    public static let menuSharedFolders = "Shared folders…"
+    public static let folderFailed = "The folder could not be added. Karakos runs without it."
+
+    // MARK: Shared folders
+
+    /// The name of the assistant comes later.
+    public static let assistant = "Karakos"
+    public static let noFoldersTitle = "No folders shared"
+    public static let noFoldersText = "That is fine to start with. Karakos keeps its own files in the virtual machine."
+    public static let changeIncludesDeleting = "“Look and change” includes deleting."
+    public static let folderNotFound = "Not found"
+    public static let addFolderLabel = "Add a folder"
+    public static let removeFolderLabel = "Stop sharing the selected folder"
+    public static func folderAccessLabel(_ name: String) -> String {
+        "Access to \(name)"
+    }
+
+    /// The sentence of the script for a place that no list may hold.
+    public static let protectedSentence = "This folder cannot be shared. It holds macOS's or Karakos's own files. Choose a folder inside it instead."
+    public static let blockedHeading = "This folder cannot be shared"
+    public static let blockedBody = "It holds macOS's or Karakos's own files. With them, an agent could change its own limits. Choose a folder inside it instead."
+    public static let chooseAnotherButton = "Choose another"
+
+    public static func removeHeading(_ name: String) -> String {
+        "Stop sharing \(name)?"
+    }
+    public static let removeBody = "\(assistant) loses it now: the virtual machine restarts and its current work stops. Your files stay where they are. What \(assistant) already copied or remembers stays with \(assistant)."
+    public static let keepButton = "Keep"
+    public static let stopSharingButton = "Stop sharing"
+
+    public static let restartHeading = "Restart the virtual machine?"
+    public static let restartBody = "To change the folders, the virtual machine restarts. Karakos waits until \(assistant) has finished its current work."
+    public static let lowerBody = "\(assistant) may still look, but no longer change."
+    public static let restartButton = "Restart"
+    public static let restartNowButton = "Restart now"
+
+    /// The steps of the "restarting" window before the script has said anything.
+    public static let finishedWorkStep = "\(assistant) finished what it was doing"
+    public static let restartStep = "Restarting the virtual machine"
+
+    private static func added(_ names: [String]) -> String {
+        names.count == 1 ? names[0] : "\(names.count) folders"
+    }
+    public static func restartingHeading(for change: FolderChange) -> String {
+        if case .add(let names) = change { return "Adding \(added(names))" }
+        return heading(for: .restarting)
+    }
+    public static func menuRestartingLine(for change: FolderChange) -> String {
+        if case .add(let names) = change { return "Restarting to add \(added(names))…" }
+        return menuStatusLine(for: .restarting)
     }
 
     public static let menuStart = "Start"

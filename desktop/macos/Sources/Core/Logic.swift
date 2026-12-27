@@ -54,12 +54,12 @@ public enum KarakosLogic {
         }
     }
 
-    /// The window after this one. The virtual machine has no folder window yet.
+    /// The window after this one.
     public static func nextState(after state: AppState, kind: InstallKind) -> AppState? {
         switch state {
         case .welcome: return .whereToLive
-        case .whereToLive: return kind == .local ? .foldersLocal : .progress
-        case .foldersLocal: return .progress
+        case .whereToLive: return kind == .local ? .foldersLocal : .folders
+        case .folders, .foldersLocal: return .progress
         case .progress: return .browser
         case .browser: return .done
         default: return nil
@@ -70,7 +70,7 @@ public enum KarakosLogic {
     public static func previousState(before state: AppState) -> AppState? {
         switch state {
         case .whereToLive: return .welcome
-        case .foldersLocal: return .whereToLive
+        case .folders, .foldersLocal: return .whereToLive
         default: return nil
         }
     }
@@ -107,7 +107,7 @@ public enum KarakosLogic {
 
     public static func stateFromExitCode(_ code: Int32, setupDone: Bool) -> AppState {
         switch code {
-        case 0:
+        case 0, 7:   // 7: installed, without a folder that could not be added
             return setupDone ? .done : .browser
         case 4:
             return .unsupported
@@ -205,7 +205,7 @@ public enum KarakosLogic {
         min(max(value, limits.cpusMin), limits.cpusMax)
     }
 
-    public static func buildCreateArguments(memory: Int, disk: Int, cpus: Int, lan: Bool) -> [String] {
+    public static func buildCreateArguments(memory: Int, disk: Int, cpus: Int, lan: Bool, folders: [FolderRow] = []) -> [String] {
         var args = [
             "create",
             "--memory", String(memory),
@@ -216,7 +216,106 @@ public enum KarakosLogic {
         if lan {
             args.append("--lan")
         }
+        // A folder that is in the list already is kept by the script.
+        for folder in folders where folder.id == nil {
+            args += ["--folder", "\(folder.level.rawValue):\(folder.path)"]
+        }
         return args
+    }
+
+    // MARK: Shared folders. The script holds the rules; these only call it.
+
+    public static func folderListArguments() -> [String] {
+        ["folders", "list", "--json"]
+    }
+
+    /// `others` are folders chosen in the same window that are not listed yet.
+    public static func folderCheckArguments(path: String, others: [String]) -> [String] {
+        ["folders", "check", path] + others.flatMap { ["--with", $0] }
+    }
+
+    public static func folderAddArguments(path: String, level: FolderLevel) -> [String] {
+        ["folders", "add", path, "--level", level.rawValue]
+    }
+
+    public static func folderSetArguments(id: String, level: FolderLevel) -> [String] {
+        ["folders", "set", id, "--level", level.rawValue]
+    }
+
+    public static func folderRemoveArguments(id: String) -> [String] {
+        ["folders", "remove", id]
+    }
+
+    public static func folderApplyArguments(for change: FolderChange) -> [String] {
+        var args = ["folders", "apply", "--progress-json"]
+        if change.waitsForWork {
+            args.append("--when-idle")
+        }
+        return args
+    }
+
+    public static func parseFolderList(_ string: String) -> [SharedFolder]? {
+        guard let data = string.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode([SharedFolder].self, from: data)
+    }
+
+    /// "~" for the home folder, as Finder shows it.
+    public static func tildePath(_ path: String, home: String) -> String {
+        if path == home { return "~" }
+        if !home.isEmpty && path.hasPrefix(home + "/") {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    /// The text under "This folder cannot be shared" for what `folders check` said.
+    public static func refusalText(_ stderr: String) -> String {
+        let sentence = stderr.split(separator: "\n").map(String.init).last?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        if sentence.isEmpty || sentence == Copy.protectedSentence {
+            return Copy.blockedBody
+        }
+        return sentence
+    }
+
+    // MARK: The menu
+
+    public enum MenuAction: Equatable {
+        case primary, sharedFolders, start, stop, uninstall, quit
+    }
+
+    public enum MenuEntry: Equatable {
+        case status(String)
+        case separator
+        case item(title: String, action: MenuAction, enabled: Bool)
+    }
+
+    /// The menu bar menu. `restart` is set while the folders are being changed.
+    public static func menuEntries(state: MenuBarState, kind: InstallKind, restart: FolderChange? = nil) -> [MenuEntry] {
+        let shown: MenuBarState = restart == nil ? state : .restarting
+        var entries: [MenuEntry] = [
+            .status(restart.map(Copy.menuRestartingLine(for:)) ?? Copy.menuStatusLine(for: shown)),
+        ]
+        if let primary = Copy.menuPrimaryAction(for: shown) {
+            entries.append(.item(title: primary, action: .primary, enabled: true))
+        }
+        if kind == .vm {
+            if shown == .restarting { entries.append(.separator) }
+            entries.append(.item(title: Copy.menuSharedFolders, action: .sharedFolders, enabled: true))
+        }
+        entries.append(.separator)
+        if shown == .stopped {
+            entries.append(.item(title: Copy.menuStart, action: .start, enabled: true))
+        } else {
+            entries.append(.item(title: Copy.menuStop, action: .stop, enabled: restart == nil))
+        }
+        // The design keeps one group while it restarts.
+        if shown != .restarting { entries.append(.separator) }
+        entries.append(.item(title: Copy.menuUninstall, action: .uninstall, enabled: restart == nil))
+        entries.append(.item(title: Copy.menuQuitIcon, action: .quit, enabled: true))
+        return entries
     }
 
     public static func buildUninstallArguments() -> [String] {
