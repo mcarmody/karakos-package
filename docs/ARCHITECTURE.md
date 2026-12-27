@@ -147,9 +147,10 @@ not wait. A duplicate `message_id` also returns 202, so a retry is safe. Then
 `process_agent_queue` takes the agent's lock, drains up to 20 queued messages
 into one turn, writes a single line of stream-json to the subprocess's stdin,
 and reads events back off stdout: assistant text accumulates into the queue
-row as it arrives, tool events drive the dashboard activity pill and throttled
-Discord tool lines (at most 12 a turn, ≥5s apart), and a `result` event closes
-the turn with cost and token counts. The reply is posted, the row is marked
+row as it arrives, tool events drive the dashboard activity pill and one
+Discord checklist card per turn (`lib/turn_card.py`, Components V2, edited in
+place at most every 5 seconds and immediately for final states), and a `result` event closes
+the turn with cost and token counts. The reply is posted after the card, the row is marked
 complete, and the queue is re-checked before the lock is released.
 
 ## Agent server (`bin/agent-server.py`)

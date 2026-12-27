@@ -100,15 +100,18 @@ def result_event(text="done"):
 
 
 def drive(ags, lines, *, channel_id=CHANNEL, config=None):
-    """Run one turn's stream through read_agent_response, capturing posts."""
+    """Run one turn's stream through read_agent_response, capturing card posts."""
     posted = []
 
-    async def fake_post(agent, cid, content, reply_to=None, dead_letter=False, queue_message_id=None):
-        posted.append({"channel_id": cid, "content": content,
-                       "dead_letter": dead_letter})
-        return f"discord-{len(posted)}"
+    async def fake_post(agent, cid, payload):
+        posted.append({"channel_id": cid, "payload": payload})
+        return f"card-{len(posted)}", 200, None
 
-    ags.post_to_discord = fake_post
+    async def fake_edit(agent, cid, mid, payload):
+        return 200, None
+
+    ags.post_discord_card = fake_post
+    ags.edit_discord_card = fake_edit
     if config is not None:
         ags.agent_config = {"amos": config}
     ags.agent_processes["amos"] = FakeProc(FakeStdout(lines))
@@ -183,7 +186,8 @@ def test_tool_lines_are_on_by_default(ags):
     this repo set it, so the branch was unreachable on every install."""
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()])
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Bash — npm test" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_tool_lines_can_still_be_turned_off(ags):
@@ -211,7 +215,8 @@ def test_channel_override_true_streams_for_an_agent_that_is_silent(ags):
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()],
                    config={"model": "sonnet", "tool_streaming": False})
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Bash — npm test" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_unset_channel_override_inherits_the_agent_setting(ags):
@@ -231,23 +236,21 @@ def test_silent_mode_posts_nothing(ags):
 
 
 def test_tool_lines_are_not_dead_lettered(ags):
-    """A liveness signal is worthless once the turn has ended; replaying it
-    from the dead-letter queue later would be noise."""
+    """Cards post directly via the Components V2 endpoint, never dead-lettered."""
     posted = drive(ags, [assistant_event(("Bash", {"command": "npm test"})),
                          result_event()])
-    assert posted and all(p["dead_letter"] is False for p in posted)
+    assert len(posted) == 1
+    assert posted[0]["payload"]["flags"] == (1 << 15)
 
 
 def test_lines_land_before_the_final_reply(ags):
-    """The acceptance test's ordering: the channel sees activity while the
-    turn is running, not batched at the end."""
+    """The card is posted during the turn before the final reply."""
     posted = drive(ags, [
         assistant_event(("Bash", {"command": "npm test"})),
         result_event("all green"),
     ])
-    # read_agent_response returns the reply for the caller to post, so
-    # anything it posted itself necessarily preceded that.
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — npm test"]
+    assert len(posted) == 1
+    assert "Bash — npm test" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 # --------------------------------------------------------------------------
@@ -255,15 +258,12 @@ def test_lines_land_before_the_final_reply(ags):
 # --------------------------------------------------------------------------
 
 def test_a_burst_of_tool_calls_does_not_post_one_message_each(ags):
-    """A turn can make dozens of tool calls in seconds. Posting each one
-    would rate-limit the bot and bury the channel it is meant to reassure —
-    the throttle is what makes default-on safe."""
+    """A burst of tool calls creates ONE card message, not fifty."""
     burst = assistant_event(*[("Bash", {"command": f"step {i}"}) for i in range(50)])
     posted = drive(ags, [burst, result_event()])
 
-    assert len(posted) == 1, [p["content"] for p in posted]
-    # The one that got through is the first, so the channel hears quickly.
-    assert posted[0]["content"] == "-# ⚙ Bash — step 0"
+    assert len(posted) == 1
+    assert "Bash — step 0" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_the_first_call_is_never_throttled(ags):
@@ -272,7 +272,8 @@ def test_the_first_call_is_never_throttled(ags):
     ags.TOOL_EVENT_MIN_INTERVAL = 3600
     posted = drive(ags, [assistant_event(("Bash", {"command": "first"})),
                          result_event()])
-    assert [p["content"] for p in posted] == ["-# ⚙ Bash — first"]
+    assert len(posted) == 1
+    assert "Bash — first" in json.dumps(posted[0]["payload"], ensure_ascii=False)
 
 
 def test_first_line_is_not_throttled_on_a_freshly_booted_host(ags):
@@ -313,12 +314,11 @@ def test_the_cap_beats_the_interval(ags):
 
 
 def test_a_long_turn_is_capped_even_when_calls_are_spread_out(ags):
-    """With the interval satisfied every time, only the per-turn ceiling
-    stops an hour-long turn from posting hundreds of lines."""
+    """Even across 40 tool calls, only one card message is posted per turn."""
     ags.TOOL_EVENT_MIN_INTERVAL = 0
     events = [assistant_event(("Bash", {"command": f"step {i}"})) for i in range(40)]
     posted = drive(ags, events + [result_event()])
-    assert len(posted) == ags.TOOL_EVENT_MAX_PER_TURN
+    assert len(posted) == 1
 
 
 def test_the_throttle_resets_between_turns(ags):
@@ -331,5 +331,5 @@ def test_the_throttle_resets_between_turns(ags):
     second = drive(ags, [assistant_event(("Bash", {"command": "turn two"})),
                          result_event()])
 
-    assert [p["content"] for p in first] == ["-# ⚙ Bash — turn one"]
-    assert [p["content"] for p in second] == ["-# ⚙ Bash — turn two"]
+    assert len(first) == 1 and "turn one" in json.dumps(first[0]["payload"])
+    assert len(second) == 1 and "turn two" in json.dumps(second[0]["payload"])

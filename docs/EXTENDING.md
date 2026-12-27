@@ -627,15 +627,11 @@ document the variables your tool reads so operators can add them.
 While a turn is running, the agent posts a subtext line naming each tool
 call and what it is working on:
 
-```
--# ⚙ Bash — npm test
--# ⚙ Read — /srv/app/main.py
-```
-
-This exists so a four-minute turn is distinguishable from a hung one — the
-typing indicator alone cannot tell you the difference. **It is on by
-default.** To silence it for an agent, set `tool_streaming` in that agent's
-`config/agents.yaml` entry:
+One Discord Components V2 checklist card is posted on the first tool call of
+each turn and edited in place as the turn progresses (`lib/turn_card.py`). Agents
+update it with the `checklist` tool (`title`, `steps`, `start`, `done`, `failed`,
+`add`). **It is on by default.** To silence it for an agent, set `tool_streaming`
+in that agent's `config/agents.yaml` entry:
 
 ```yaml
 agents:
@@ -650,14 +646,13 @@ A channel can override this for itself: `ux.tool_streaming` in its `channels.jso
 entry wins over the agent setting, and unset inherits it (see
 [DISCORD_SETUP.md](DISCORD_SETUP.md#optional-behaviours)).
 
-The lines are throttled, and the throttle is what makes on-by-default safe:
-the first tool call of a turn always posts, then at most one line every
-`TOOL_EVENT_MIN_INTERVAL` seconds, with a hard ceiling of
-`TOOL_EVENT_MAX_PER_TURN` lines per turn (both in `bin/agent-server.py`). A
-turn making fifty rapid tool calls posts one line, not fifty. These are a
-liveness signal rather than an audit log — for a complete record of tool
-calls, read the agent's log or the `tool_calls` table in
-`data/mcp-tools-audit.db`.
+Updates are throttled to at most one edit every `TOOL_EVENT_MIN_INTERVAL` seconds
+(default 5), coalescing intermediate changes, with an immediate edit for final
+states (`Done`, `Finished with one item open`, or `Stopped`). HTTP 429
+`retry_after` responses are honoured without dropping updates. The card carries
+a `Stop` button restricted to `OWNER_DISCORD_ID` that interrupts only the turn
+the card belongs to. For a complete record of tool calls, read the agent's log
+or the `tool_calls` table in `data/mcp-tools-audit.db`.
 
 Only a known argument is shown (`command`, `file_path`, `pattern`, `url`,
 and a few more); an unrecognised tool gets its bare name. Tool inputs carry

@@ -217,8 +217,9 @@ def test_harness_turn_surfaces_masked_and_loop_unchanged(harness):
     rows, queue = asyncio.run(scenario())
     assert rows and all("q" * 30 not in r["content"] and GH not in r["content"] for r in rows)
     assert any("Bash" in r["content"] for r in rows)
-    tool_lines = [d["content"] for d in h.discord if "⚙ Bash" in d["content"]]
-    assert tool_lines and all("q" * 30 not in t for t in tool_lines)
+    card_payloads = [json.dumps(c["payload"], ensure_ascii=False) for c in h.card_posts + h.card_edits]
+    assert card_payloads and all("q" * 30 not in p and GH not in p for p in card_payloads)
+    assert any("Bash" in p for p in card_payloads)
     # the loop acted on the unredacted event: the recorded response is untouched
     assert queue[0]["response"] and GH in queue[0]["response"]
     # and the stream log tee is masked but still one valid JSON event per line

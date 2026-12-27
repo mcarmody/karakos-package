@@ -16,6 +16,7 @@ import collections
 import inspect
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -44,8 +45,10 @@ _SERVER_NAMES = (
     "agent_last_channel", "interrupted_agents", "typing_tasks",
     "agent_wall_strikes", "agent_hold_tasks", "agent_config",
     "db", "log", "ask_registry", "ux_threads",
+    "active_turn_cards", "turn_cards_by_id",
     # collaborators
     "post_to_discord", "add_reaction", "ux_for_channel_id", "start_typing", "stop_typing", "write_agent_beacon",
+    "make_turn_card", "clear_turn_card",
     "post_cost_update", "mark_session_started", "update_session_tokens", "update_session_context",
     "hold_batch", "agent_hold_until", "schedule_hold_wake", "classify_wall",
     "wall_not_before", "format_attachments", "redact_for_log",
@@ -130,6 +133,7 @@ class TurnBatch:
     timed_out: bool = False             # a follow-on turn never began
     died: bool = False                  # the process hit EOF before any result event
     primary_entry: Any = None           # the ledger entry of this turn's own write
+    turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
 
     def __post_init__(self):
         for r in self.rows:
@@ -559,14 +563,20 @@ async def read_events(
     awaiting_start = batch.origin == "followon"
 
     # Throttle state is per-turn, not global: each turn starts with its
-    # first tool line free so a long turn says something quickly. None, not
-    # 0.0 — see state.should_post_tool_line().
+    # first tool call free so a long turn says something quickly.
     tool_lines_posted = 0
     last_tool_line_at: Optional[float] = None
+    card = None
+    try:
+        existing_card = state.active_turn_cards.get(shard)
+        if existing_card is not None and existing_card.turn_id == batch.turn_id:
+            card = existing_card
+    except Exception:
+        card = None
 
-    # Long-turn threads (6.2): None unless the switch is on for this channel,
-    # in which case the tool-line branch below takes the LongTurn path and
-    # the code for a channel without it is unchanged.
+    # Long-turn threads (6.2): None unless the switch is on for this channel.
+    # With ux.threads on, the card goes where the tool lines went (and its
+    # message id serves as the thread anchor).
     long_turn: Optional[discord_ux.LongTurn] = None
     if tool_streaming and channel_id != "0":
         try:
@@ -735,45 +745,40 @@ async def read_events(
                         state.log.info(f"{shard} called tool: {tool_name}")
                         in_empty_think_burst = False
                         event_seq += 1
+                        desc = state.describe_tool_call(tool_name, block.get("input"))
                         await state.write_turn_event(
-                            msg_ids, event_seq, "tool",
-                            state.describe_tool_call(tool_name, block.get("input")),
+                            msg_ids, event_seq, "tool", desc,
                         )
-                        if long_turn is not None:
-                            now = time.monotonic()
-                            plan = long_turn.plan(now, tool_lines_posted, last_tool_line_at)
-                            if plan == "thread":
-                                thread_id = await state.ux_create_thread(
-                                    shard, channel_id, long_turn.anchor, long_turn.name)
-                                if thread_id:
-                                    long_turn.thread_created(thread_id)
-                                else:
-                                    long_turn.thread_failed()
-                                    plan = long_turn.plan(now, tool_lines_posted,
-                                                          last_tool_line_at)
-                            if plan != "skip":
-                                tool_lines_posted += 1
-                                last_tool_line_at = now
-                                posted_id = await state.post_to_discord(
-                                    shard, long_turn.target,
-                                    state.summarize_tool_call(tool_name, block.get("input")),
+                        if tool_streaming and channel_id != "0":
+                            if long_turn is not None and card is not None and card.message_id is not None:
+                                now_m = time.monotonic()
+                                plan = long_turn.plan(now_m, tool_lines_posted, last_tool_line_at)
+                                if plan == "thread":
+                                    try:
+                                        thread_id = await state.ux_create_thread(
+                                            shard, channel_id, long_turn.anchor, long_turn.name)
+                                    except Exception:
+                                        thread_id = None
+                                    if thread_id:
+                                        long_turn.thread_created(thread_id)
+                                    else:
+                                        long_turn.thread_failed()
+                            if card is None:
+                                target_fn = (lambda: long_turn.target) if long_turn is not None else None
+                                on_first = long_turn.note_post if long_turn is not None else None
+                                card = state.make_turn_card(
+                                    shard, channel_id, batch.turn_id,
+                                    target_fn=target_fn, on_first_post=on_first,
                                 )
-                                long_turn.note_post(posted_id)
-                        elif tool_streaming and channel_id != "0":
-                            now = time.monotonic()
-                            if state.should_post_tool_line(tool_lines_posted,
-                                                     last_tool_line_at, now):
-                                tool_lines_posted += 1
-                                last_tool_line_at = now
-                                # dead_letter stays False: a tool line is a
-                                # liveness signal, worthless once the turn
-                                # has ended, and replaying it later would be
-                                # noise. post_to_discord's own docstring
-                                # already names these as an incidental.
-                                await state.post_to_discord(
-                                    shard, channel_id,
-                                    state.summarize_tool_call(tool_name, block.get("input")),
-                                )
+                            tool_lines_posted += 1
+                            last_tool_line_at = time.monotonic()
+                            base_tool = str(tool_name or "").split("__")[-1]
+                            if base_tool in ("ask_user", "ask"):
+                                inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                                q_text = str(inp.get("question") or inp.get("problem") or "")
+                                await card.set_waiting(q_text)
+                            else:
+                                await card.on_tool_call(desc)
 
                 if got_text:
                     cleaned = state.THINKING_BLOCK_RE.sub("", final_text)
@@ -859,6 +864,7 @@ async def read_events(
     # Returning it would post half a sentence to the channel and bill it as
     # the reply — so it is dropped here, at the single point every caller of
     # read_agent_response goes through.
+    was_interrupted = (shard in state.interrupted_agents) or batch.interrupting
     if eof and not metadata and shard not in state.interrupted_agents:
         batch.died = True
         state.log.error(f"{shard} subprocess ended before producing a result")
@@ -866,6 +872,35 @@ async def read_events(
         state.interrupted_agents.discard(shard)
         state.log.info(f"{shard} turn discarded (interrupted)")
         final_text, metadata = "", {}
+
+    # Finalize the turn card before returning so the card edit always lands
+    # before the answer message is posted. A card created via POST /checklist
+    # mid-turn is picked up here even if no other tool_use created `card`.
+    if card is None:
+        try:
+            cur_card = state.active_turn_cards.get(shard)
+            if cur_card is not None and cur_card.turn_id == batch.turn_id:
+                card = cur_card
+        except Exception:
+            card = None
+    if card is not None:
+        try:
+            if was_interrupted:
+                await card.finalize("stopped", stopped_by=card.state.stopped_by or "Owner")
+            elif batch.died:
+                await card.finalize(
+                    "partial" if card.state.items else "stopped",
+                    stopped_by=card.state.stopped_by or "Process ended",
+                )
+            else:
+                await card.finalize("done")
+        except Exception as e:
+            state.log.warning(f"turn card finalize failed for {shard}: {type(e).__name__}")
+        finally:
+            try:
+                state.clear_turn_card(shard, card.turn_id)
+            except Exception:
+                pass
 
     if (steering_on(state, shard) and not eof
             and (batch.saw_bg_task or (ledger is not None and ledger.entries))):
@@ -1189,6 +1224,7 @@ async def run_turn(state: ServerState, shard: str, batch: TurnBatch,
         "channel_id": channel_id,
         "author_ids": [msg["author_id"] for msg in messages if not msg["is_bot"]],
         "message_ids": message_ids,
+        "turn_id": batch.turn_id,
     }
     state.active_turns[shard] = batch
 
