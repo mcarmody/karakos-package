@@ -385,9 +385,11 @@ class Restart(BaseException):
 @pytest.mark.parametrize("order", ["echo_first", "echo_last", "restart"])
 def test_typed_once_is_one_row_one_post_one_enqueue(tmp_path, monkeypatch, order):
     async def scenario(rig):
+        early = []
         if order == "echo_first":
             async def gateway(message):
                 await rig.hear(message)
+                early.append([r["message_id"] for r in await rig.rows()])
             rig.discord.gateway = gateway
 
         body = await rig.type("hello there")
@@ -406,6 +408,8 @@ def test_typed_once_is_one_row_one_post_one_enqueue(tmp_path, monkeypatch, order
         await rig.send(advance=1.0)
         await rig.hear_all()
 
+        assert early == ([["dash-1"]] if order == "echo_first" else []), \
+            "no second row, not even before the send call returns"
         assert len(rig.discord.posts()) == 1
         (row,) = await rig.rows()
         assert row["message_id"] == "dash-1" and row["status"] == "sent"

@@ -2,6 +2,7 @@
 The flow through the server and relay is in tests/test_chat_flow.py."""
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
+import aiosqlite  # noqa: E402
 import chat_mirror  # noqa: E402
 import outbox as outbox_lib  # noqa: E402
 from connectors import discord as discord_conn  # noqa: E402
@@ -134,3 +136,23 @@ def test_manage_webhooks_in_discord_invite_permissions():
     assert discord_conn.permission_bits() & (1 << 29)
     url = discord_conn.invite_url("123456789")
     assert f"permissions={discord_conn.permission_bits()}" in url
+
+
+def test_a_row_made_for_an_echo_is_folded_into_its_owner(tmp_path):
+    """An echo that nobody recognised gets a row; the send call's id takes it back."""
+    async def scenario():
+        async with aiosqlite.connect(tmp_path / "chat.db") as db:
+            db.row_factory = aiosqlite.Row
+            chat = chat_mirror.Mirror()
+            await chat.init(db)
+            base = {"channel_id": "5001", "channel_name": "general", "author": "Sam"}
+            await chat.insert({**base, "message_id": "dash-1", "content": "hello",
+                               "source": "dashboard"})
+            await chat.record("9001", {**base, "message_id": "9001", "content": "hello"}, [])
+            await chat.react("9001", "👍", 1)
+            await chat.map_id("9001", "dash-1", "hello")
+            rows = await db.execute_fetchall("SELECT message_id, reactions FROM channel_messages")
+            assert [r["message_id"] for r in rows] == ["dash-1"]
+            assert chat_mirror.parse_reactions_json(rows[0]["reactions"]) == \
+                [{"emoji": "👍", "count": 1}]
+    asyncio.run(scenario())
