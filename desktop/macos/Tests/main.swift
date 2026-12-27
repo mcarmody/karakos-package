@@ -357,6 +357,8 @@ do {
         checkEqual(KarakosLogic.folderApplyArguments(for: change),
                    ["folders", "apply", "--progress-json"], "less access does not wait: \(change)")
     }
+    checkEqual(KarakosLogic.restartSteps(for: .add(["Recipes"])).map(\.step), ["idle"], "a change that waits shows no restart yet")
+    checkEqual(KarakosLogic.restartSteps(for: .remove("Recipes")).map(\.step), ["restart"], "a removal restarts at once")
     checkEqual(KarakosLogic.stateFromExitCode(7, setupDone: false), .browser, "a folder that failed does not stop the installation")
     checkEqual(KarakosLogic.stateFromExitCode(3, setupDone: false), .failed, "a refused folder stops it")
 }

@@ -566,9 +566,9 @@ public enum Copy {
     public static let restartButton = "Restart"
     public static let restartNowButton = "Restart now"
 
-    /// The steps of the "restarting" window before the script has said anything.
     public static let finishedWorkStep = "\(assistant) finished what it was doing"
     public static let restartStep = "Restarting the virtual machine"
+    public static let waitingStep = "Waiting until the current work is finished."
 
     private static func added(_ names: [String]) -> String {
         names.count == 1 ? names[0] : "\(names.count) folders"

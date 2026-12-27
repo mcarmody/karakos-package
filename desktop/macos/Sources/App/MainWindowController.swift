@@ -180,10 +180,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     func beginRestart(_ change: FolderChange) {
         restartChange = change
         restartWaiting = false
-        restartSteps = change.waitsForWork
-            ? [StepLine(step: "idle", text: Copy.finishedWorkStep, status: .running)]
-            : []
-        restartSteps.append(StepLine(step: "restart", text: Copy.restartStep, status: .running))
+        restartSteps = KarakosLogic.restartSteps(for: change)
         showState(.restarting, animate: true)
     }
 
@@ -1162,9 +1159,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         if state == .restarting {
             beginRestart(change)
             if name == "restarting-waiting" {
-                handleRestartEvent(ProgressEvent(step: "idle", status: .running, text: "Waiting until the current work is finished."))
+                handleRestartEvent(ProgressEvent(step: "idle", status: .running, text: Copy.waitingStep))
             } else {
                 handleRestartEvent(ProgressEvent(step: "idle", status: .done, text: Copy.finishedWorkStep))
+                handleRestartEvent(ProgressEvent(step: "restart", status: .running, text: Copy.restartStep))
             }
         }
         showState(state, animate: false)

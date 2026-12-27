@@ -143,6 +143,14 @@ public enum KarakosLogic {
         }
     }
 
+    /// The steps of the "restarting" window before the script has said anything.
+    /// A change that waits shows no restart yet: the script reports it when it starts.
+    public static func restartSteps(for change: FolderChange) -> [StepLine] {
+        change.waitsForWork
+            ? [StepLine(step: "idle", text: Copy.waitingStep, status: .running)]
+            : [StepLine(step: "restart", text: Copy.restartStep, status: .running)]
+    }
+
     public static func visibleSteps(from steps: [StepLine], maxCount: Int = 3) -> [StepLine] {
         guard maxCount > 0 else { return [] }
         if steps.count <= maxCount {
