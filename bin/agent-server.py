@@ -58,6 +58,7 @@ import shards as shards_lib  # noqa: E402
 import spawn_env as spawn_env_lib  # noqa: E402
 import tengwar  # noqa: E402
 import turn_card  # noqa: E402
+import folder_requests  # noqa: E402
 import turn_loop  # noqa: E402
 import usage_gate  # noqa: E402
 import operator_pause  # noqa: E402
@@ -470,6 +471,7 @@ async def init_db():
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_turn_cards_status ON turn_cards(status)"
     )
+    await db._execute(folder_requests.ensure_schema, db._conn)
 
     # Migrations for databases created before a column existed. CREATE TABLE
     # IF NOT EXISTS is a no-op against an existing table, so a new column in
@@ -5755,6 +5757,229 @@ async def handle_turn_card_stop(request):
     return web.json_response({"outcome": "ended", "stopped": False})
 
 
+# =============================================================================
+# Folder requests (lib/folder_requests.py): an agent asks, the app outside the
+# virtual machine answers. Nothing here gives access.
+# =============================================================================
+
+FOLDER_SWEEP_S = 60          # how often an old request is ended without a reader
+folder_cards: Optional[folder_requests.CardSender] = None
+folder_sweep_task: Optional[asyncio.Task] = None
+
+
+async def _folders_db(fn, *args, **kwargs):
+    """One store call on the database connection's own thread."""
+    return await db._execute(lambda: fn(db._conn, *args, **kwargs))
+
+
+def _folder_agent_name(agent: str) -> str:
+    """The configured name: agent_config (the legacy view) does not carry it."""
+    try:
+        return agent_registry.load_registry(WORKSPACE_ROOT).agent(agent).name or agent
+    except Exception:
+        return agent
+
+
+def _owner_started_turn(rows) -> bool:
+    """Was the running turn started by the owner's own message? Read from the
+    turn's claimed rows: never from anything the agent sends."""
+    if not OWNER_DISCORD_ID or OWNER_DISCORD_ID == "0":
+        return False
+    for row in rows:
+        row = dict(row)
+        if (not row.get("is_bot") and str(row.get("author_id")) == str(OWNER_DISCORD_ID)
+                and row.get("server") != "local"
+                and not str(row.get("message_id") or "").startswith("reaction:")):
+            return True
+    return False
+
+
+def _folder_card_sender() -> folder_requests.CardSender:
+    global folder_cards
+    if folder_cards is None:
+        folder_cards = folder_requests.CardSender(
+            load=lambda rid: _folders_db(folder_requests.get, rid, time.time()),
+            save=lambda rid, mid, shown: _folders_db(folder_requests.set_card, rid, mid, shown),
+            render=lambda row: folder_requests.render_card(
+                row, _folder_agent_name(row["agent"]),
+                os.environ.get("OWNER_NAME") or "The owner"),
+            post=lambda row, payload: post_discord_card(row["shard"], row["channel_id"], payload),
+            edit=lambda row, payload: edit_discord_card(
+                row["shard"], row["channel_id"], row["message_id"], payload),
+            log=log)
+    return folder_cards
+
+
+async def folder_sync() -> None:
+    """End old requests, wake the agents of answered ones (once each) and bring
+    the cards up to date. Runs after every change, on every read, at start and
+    once a minute."""
+    if db is None:
+        return
+    for row in await _folders_db(folder_requests.unwoken, time.time()):
+        content = folder_requests.wake_text(row)
+        if await _folders_db(folder_requests.queue_wake, row, content):
+            log.info(f"folder request {row['id']} {row['state']}: woke {row['shard']}")
+            msgqueue.notify(row["shard"])
+            turn_loop.notify_enqueued(STATE, row["shard"], row["channel_id"])
+    for request_id in await _folders_db(folder_requests.cards_to_send, time.time()):
+        _folder_card_sender().kick(request_id)
+
+
+async def _folder_sweep_loop() -> None:
+    while True:
+        await asyncio.sleep(FOLDER_SWEEP_S)
+        try:
+            await folder_sync()
+        except Exception as e:
+            log.warning(f"folder request sweep failed: {type(e).__name__}")
+
+
+async def shutdown_folder_requests() -> None:
+    """Stop the sweep and the card workers. What is not sent is sent after the
+    restart."""
+    global folder_cards, folder_sweep_task
+    if folder_sweep_task is not None:
+        folder_sweep_task.cancel()
+        try:
+            await folder_sweep_task
+        except asyncio.CancelledError:
+            pass
+        folder_sweep_task = None
+    if folder_cards is not None:
+        await folder_cards.close()
+        folder_cards = None
+
+
+async def _folder_body(request) -> Optional[Dict[str, Any]]:
+    try:
+        data = await request.json()
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+async def handle_folders(request):
+    """GET /folders - The shared folders, the requests that wait and the stops.
+    `available` is false when this installation shares no folders."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    await folder_sync()
+    shared = folder_requests.read_shared(WORKSPACE_ROOT)
+    rows = await _folders_db(folder_requests.pending, time.time())
+    stop_rows = await _folders_db(folder_requests.stops, shared)
+    stopping = {s["mount"] for s in stop_rows}
+    return web.json_response({
+        "available": shared is not None,
+        "computer": shared["computer"] if shared else None,
+        "folders": [{**f, "stopping": f["mount"] in stopping}
+                    for f in (shared["folders"] if shared else [])],
+        "requests": [folder_requests.request_view(r, _folder_agent_name(r["agent"]))
+                     for r in rows],
+    })
+
+
+async def handle_folder_requests(request):
+    """GET /folders/requests - What the app outside the machine asks for
+    (bin/vm/guest-folders.sh): the requests that wait and the stops."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    await folder_sync()
+    shared = folder_requests.read_shared(WORKSPACE_ROOT)
+    rows = await _folders_db(folder_requests.pending, time.time())
+    stop_rows = await _folders_db(folder_requests.stops, shared)
+    return web.json_response(folder_requests.app_payload(
+        [folder_requests.request_view(r, _folder_agent_name(r["agent"])) for r in rows],
+        stop_rows))
+
+
+async def handle_folder_request_create(request):
+    """POST /folders/requests - The `request_folder` tool. The agent and the
+    channel come from the running turn, as in /checklist."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    data = await _folder_body(request)
+    if data is None:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+    shared = folder_requests.read_shared(WORKSPACE_ROOT)
+    if shared is None:
+        return web.json_response({"error": folder_requests.NOT_SHARING}, status=409)
+
+    raw_agent = str(data.get("agent") or "")
+    shard = shards_lib.first_shard(effective_specs(), raw_agent) or raw_agent
+    batch = STATE.active_turns.get(shard)
+    if batch is None or (data.get("turn_id") and data["turn_id"] != batch.turn_id):
+        return web.json_response({"error": "No turn is currently running"}, status=409)
+
+    rows = [dict(r) for r in batch.rows]
+    channel = str(rows[0]["channel"]) if rows else "folders"
+    channel_id = str(batch.channel_id or "0")
+    if channel == msgqueue.INTERNAL_CHANNEL:
+        channel, channel_id = "folders", "0"
+    await folder_sync()
+    try:
+        outcome, row = await _folders_db(
+            folder_requests.create, agent=STATE.agent_of(shard), shard=shard,
+            channel=channel, channel_id=channel_id, computer=shared["computer"],
+            reason=data.get("reason"), level=data.get("level") or "look",
+            folder=data.get("folder"), owner_turn=_owner_started_turn(rows), now=time.time())
+    except folder_requests.BadRequest as e:
+        return web.json_response({"error": str(e)}, status=400)
+    if row is None:
+        return web.json_response(
+            {"status": "refused", "error": folder_requests.refusal_sentence(outcome)},
+            status=409)
+    if outcome == "created":
+        log.info(f"folder request {row['id']} from {shard}")
+        _folder_card_sender().kick(row["id"])
+    return web.json_response({"status": "asked", "id": row["id"]},
+                             status=201 if outcome == "created" else 200)
+
+
+async def handle_folder_request_settle(request):
+    """POST /folders/requests/{id}/settle - The owner's answer, from the app or
+    the dashboard's Refuse. It changes what a card says, never what is mounted."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    data = await _folder_body(request)
+    if data is None or data.get("state") not in folder_requests.SETTLE_STATES:
+        return web.json_response({"error": "state must be allowed, refused or failed"},
+                                 status=400)
+    try:
+        outcome = await _folders_db(
+            folder_requests.settle, request.match_info["id"], data["state"], time.time(),
+            name=data.get("name"), mount=data.get("mount"), level=data.get("level"))
+    except folder_requests.BadRequest as e:
+        return web.json_response({"error": str(e)}, status=400)
+    await folder_sync()
+    if outcome != "ok":
+        return web.json_response({"status": outcome},
+                                 status=404 if outcome == "unknown" else 409)
+    return web.json_response({"status": "ok"})
+
+
+async def handle_folder_stop_create(request):
+    """POST /folders/stops - "Stop sharing" one folder. The app does the rest."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    data = await _folder_body(request)
+    shared = folder_requests.read_shared(WORKSPACE_ROOT)
+    mount = (data or {}).get("mount")
+    if shared is None or mount not in {f["mount"] for f in shared["folders"]}:
+        return web.json_response({"error": "That folder is not shared"}, status=404)
+    stop_id = await _folders_db(folder_requests.add_stop, mount, time.time())
+    return web.json_response({"status": "ok", "id": stop_id})
+
+
+async def handle_folder_stop_done(request):
+    """POST /folders/stops/{id}/done - The app took the stop over."""
+    if not _bearer_ok(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    if not await _folders_db(folder_requests.finish_stop, request.match_info["id"], time.time()):
+        return web.json_response({"status": "unknown"}, status=404)
+    return web.json_response({"status": "ok"})
+
+
 async def graceful_shutdown(sig):
     """Handle SIGTERM gracefully"""
     global shutting_down
@@ -5775,6 +6000,7 @@ async def graceful_shutdown(sig):
     # model turn. Sessions persist and the next boot resumes them.
     await turn_loop.cancel_background(STATE)
     await shutdown_turn_cards()
+    await shutdown_folder_requests()
     for t in list(getattr(getattr(STATE, "operator_pause", None), "timers", {}).values()):
         t.cancel()
     # Kill subprocesses
@@ -5913,6 +6139,14 @@ async def startup(app):
 
     await drain_all_shards_at_startup()
 
+    # Folder requests: end the old ones, send what a restart left unsent.
+    global folder_sweep_task
+    try:
+        await folder_sync()
+    except Exception as e:
+        log.warning(f"folder request recovery failed: {type(e).__name__}")
+    folder_sweep_task = asyncio.create_task(_folder_sweep_loop())
+
     # First-boot greeting (once, only when setup wrote the marker).
     await maybe_send_first_greeting()
 
@@ -5931,6 +6165,7 @@ async def shutdown(app):
     # process after they are closed.
     await turn_loop.cancel_background(STATE)
     await shutdown_turn_cards()
+    await shutdown_folder_requests()
 
     # Kill all subprocesses
     for agent in list(agent_processes.keys()):
@@ -5984,6 +6219,12 @@ def create_app(with_lifecycle: bool = True) -> web.Application:
     app.router.add_delete("/agents/{name}/queue/{queue_id}", handle_agent_queue_delete)
     app.router.add_post("/checklist", handle_checklist_update)
     app.router.add_post("/turn-card/stop", handle_turn_card_stop)
+    app.router.add_get("/folders", handle_folders)
+    app.router.add_get("/folders/requests", handle_folder_requests)
+    app.router.add_post("/folders/requests", handle_folder_request_create)
+    app.router.add_post("/folders/requests/{id}/settle", handle_folder_request_settle)
+    app.router.add_post("/folders/stops", handle_folder_stop_create)
+    app.router.add_post("/folders/stops/{id}/done", handle_folder_stop_done)
     app.router.add_post("/cost", handle_cost)
     app.router.add_get("/cost", handle_cost_get_all)
     # Registered before the /cost/{agent} pattern below so "conversations"

@@ -86,7 +86,8 @@ Two parts of `~/Library` are allowed: a folder inside iCloud Drive
 levels inside `~/Library/CloudStorage`.
 
 The list is kept on the Mac. Nothing that the virtual machine says can add a
-folder or raise a level.
+folder or raise a level. An agent can [ask for a folder](SHARED_FOLDERS.md); the
+request gives no access.
 
 ### The two levels
 

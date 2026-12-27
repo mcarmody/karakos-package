@@ -218,6 +218,12 @@ All endpoints require the bearer token.
 | `/ask` | POST | Raise an `ask_user` question |
 | `/ask/{id}` | GET | Poll its state |
 | `/ask/{id}/answer` | POST | Deliver the clicked answer |
+| `/folders` | GET | Shared folders, waiting requests and stops |
+| `/folders/requests` | GET | What the app outside the virtual machine fetches |
+| `/folders/requests` | POST | An agent asks for a folder |
+| `/folders/requests/{id}/settle` | POST | Record the owner's answer |
+| `/folders/stops` | POST | "Stop sharing" one folder |
+| `/folders/stops/{id}/done` | POST | The app took the stop over |
 
 There is **no `/status` and no `/message/{id}/status`**. `GET /health` carries
 uptime and total queue depth; `GET /agents` carries the per-agent detail. A
@@ -374,6 +380,7 @@ its own children:
 | `taskboard` | Task tracking, in `data/taskboard.json` |
 | `vault` | Git-backed knowledge store |
 | `ask_user` | Put a multiple-choice question to a human and block on the answer |
+| `shared_folders`, `request_folder` | List the shared folders of the computer; ask for one |
 
 ### Asking the user a question (`bin/ask_handler.py`)
 
@@ -400,6 +407,17 @@ agent → ask_user (MCP)  ──POST /ask──▶  agent server ──▶ Disco
   which `bin/wedge-check.py` does not treat as an active turn — a person taking
   four minutes to decide is not a wedged agent. It flips back to `PROCESSING`
   the moment the question resolves or expires.
+
+### Folder requests (`lib/folder_requests.py`)
+
+An agent in the virtual machine asks for a folder of the owner's computer, and
+the app outside the machine answers. The machine never calls the host: the app
+fetches the requests with `bin/vm/guest-folders.sh`. The table
+`folder_requests` in the agent server's database holds them, each change and its
+check in one statement. The answer is queued as a message to the agent, once,
+and one Discord card is edited to show it. Nothing inside the machine gives
+access: only the app mounts a folder, and it alone writes
+`data/shared-folders.json`. Rules: [SHARED_FOLDERS.md](SHARED_FOLDERS.md).
 
 ### Skill discovery
 
@@ -807,7 +825,7 @@ data/                                  # named volume
 ├── .schema-version                    # the stamp: schema, package, migrated_from
 ├── memory/
 │   ├── agent-server.db                # message_queue, sessions, cost_events,
-│   │                                  #   rate_limit_state
+│   │                                  #   rate_limit_state, folder_requests
 │   └── graph.db                       # knowledge graph: entities, edges,
 │                                      #   observations, embeddings
 ├── mcp-tools-audit.db                 # tool_calls
@@ -826,6 +844,7 @@ data/                                  # named volume
 │   └── wedge-check-state.json
 ├── dropbox/                           # index.json, audit.log: names only, no values
 ├── taskboard.json
+├── shared-folders.json                # virtual machine only; written by the app outside it
 ├── friction-log.jsonl                 # friction sensor events (hourly scan)
 ├── friction/weekly.md                 # 7-day friction summary
 ├── friction/YYYY-MM-DD.md             # nightly review: causes and drafted issues

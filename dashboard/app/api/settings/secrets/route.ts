@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
 import { permissionsFor } from "@/lib/permissions";
+import { sameOrigin } from "@/lib/sameOrigin";
 import { listSecrets, saveSecret } from "@/lib/secretsDropbox";
 
 export const dynamic = "force-dynamic";
@@ -22,17 +23,6 @@ function gate(request: NextRequest): { user: string } | Response {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   return { user };
-}
-
-function sameOrigin(request: NextRequest): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-    return !!host && new URL(origin).host === host;
-  } catch {
-    return false;
-  }
 }
 
 export async function GET(request: NextRequest) {

@@ -1,0 +1,48 @@
+/* Shared folders, ported from docs/design/round-two/dash.css onto the dashboard's hour palette. */
+.folders-page { color: var(--ink); --soft: color-mix(in srgb, var(--ink) 74%, transparent); --hair: color-mix(in srgb, var(--ink) 14%, transparent); --edge: color-mix(in srgb, var(--ink) 30%, transparent); }
+.folders-page > * { max-width: 46rem; }
+.folders-page h1 { font-size: 28px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; margin: 0; }
+.folders-page h2 { font-size: 17px; font-weight: 640; margin: 0; }
+.folders-page p { margin: 0; }
+.folders-lead { margin-top: 8px !important; color: var(--soft); font-size: 17px; }
+.folders-problem { margin-top: 12px !important; color: var(--err); }
+.folders-req { margin-top: 24px; border-radius: 12px; background: var(--elevated); border: 1px solid var(--edge); border-left: 4px solid #d8902f; padding: 16px 18px; display: flex; gap: 16px; align-items: center; }
+.folders-req > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folders-req h2 { font-size: 18px; }
+.folders-req p { color: var(--soft); margin-top: 4px; }
+.folders-list { list-style: none; margin: 24px 0 0; padding: 0; }
+.folders-list li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: 14px; align-items: center; min-height: 72px; padding: 10px 0; border-top: 1px solid var(--hair); }
+.folders-list li:last-child { border-bottom: 1px solid var(--hair); }
+.folders-list b { font-weight: 640; overflow-wrap: anywhere; }
+.folders-list small { display: block; font-size: 15px; color: var(--soft); overflow-wrap: anywhere; }
+.folders-icon { width: 24px; height: 18px; border-radius: 3px; background: var(--accent); position: relative; }
+.folders-icon::before { content: ""; position: absolute; left: 0; top: -4px; width: 11px; height: 6px; border-radius: 2px 2px 0 0; background: inherit; }
+.folders-can { font-size: 15px; white-space: nowrap; }
+.folders-can.edit { font-weight: 600; }
+.folders-stopping { font-size: 15px; color: var(--soft); max-width: 14rem; }
+.folders-btn { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--edge); background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+.folders-btn:disabled { opacity: 0.5; cursor: default; }
+.folders-btn.danger { background: #9c3522; border-color: #9c3522; color: #fff; }
+.folders-note { margin-top: 26px; display: grid; gap: 6px; }
+.folders-note p { color: var(--soft); max-width: 62ch; }
+.folders-blank { margin-top: 24px; padding: 26px 0; border-block: 1px solid var(--hair); display: grid; gap: 4px; }
+.folders-blank span { color: var(--soft); }
+.folders-scrim { position: fixed; inset: 0; background: rgba(20, 12, 6, 0.5); z-index: 30; }
+.folders-sheet { position: fixed; z-index: 31; left: 50%; top: 50%; translate: -50% -50%; box-sizing: border-box; width: min(440px, calc(100vw - 24px)); background: var(--elevated); border-radius: 16px; padding: 22px; display: grid; gap: 12px; }
+.folders-sheet h2 { font-size: 20px; overflow-wrap: anywhere; }
+.folders-sheet p { color: var(--soft); }
+.folders-acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+
+@media (max-width: 767px) {
+  .folders-page h1 { font-size: 25px; }
+  .folders-req { flex-wrap: wrap; }
+  .folders-req > div { flex-basis: 100%; }
+  .folders-req .folders-btn { flex: 1; }
+  .folders-list li { grid-template-columns: 26px minmax(0, 1fr) auto; row-gap: 0; }
+  .folders-list .folders-icon { grid-row: 1 / 3; }
+  .folders-list li > div { grid-column: 2; grid-row: 1; }
+  .folders-list .folders-can { grid-column: 2; grid-row: 2; }
+  .folders-list small { font-size: 14px; }
+  .folders-list .folders-btn { grid-column: 3; grid-row: 1 / 3; padding-inline: 12px; font-size: 15px; }
+  .folders-stopping { grid-column: 3; grid-row: 1 / 3; max-width: 8rem; font-size: 14px; }
+}

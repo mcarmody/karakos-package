@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Virtual machine: an agent can ask for a folder of your computer (`shared_folders`, `request_folder`), with a Discord card, a **Shared folders** page in the dashboard and `bin/vm/guest-folders.sh` for the app. A request gives no access, and the app that answers comes later (`docs/SHARED_FOLDERS.md`)
 - macOS virtual machine: you choose which folders of the Mac the machine can open (**Look only** or **Look and change**), during the installation and under **Shared folders…** in the menu; a change restarts the machine (`docs/VM.md`, "Shared folders")
 - **After upgrading, more facts come back to agents, and old notes are kept.** Recall now returns every fact that passes a relevance cut-off (ceiling 40 facts and 12,000 characters) instead of at most 6, and nothing is archived or deleted because of its age. The first nightly run brings back notes that were archived for their age; set `MEMORY_DELETE_ARCHIVED_DAYS` to have the old deletion back. `MEMORY_ARCHIVE_RETENTION_DAYS` is no longer read
 - Dashboard: `/memory` opens on a map of everything remembered, with a search that shows what an agent would recall for a message, and a "How it works" tab
