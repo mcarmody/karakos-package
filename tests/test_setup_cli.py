@@ -192,6 +192,22 @@ class PtySession:
     def sendline(self, line: str = "") -> None:
         self.send(line + "\n")
 
+    def interrupt(self, timeout: float = 8.0) -> None:
+        """Press Ctrl-C, and again each second while the program still runs."""
+        deadline = time.monotonic() + timeout
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            try:
+                self.send("\x03")
+            except OSError:
+                return
+            again = time.monotonic() + 1.0
+            while self.proc.poll() is None and time.monotonic() < again:
+                if select.select([self.master_fd], [], [], 0.05)[0]:
+                    try:
+                        self.buf += os.read(self.master_fd, 4096).decode("utf-8", errors="replace")
+                    except OSError:
+                        return
+
     def finish(self, timeout: float = 8.0) -> tuple[int, str]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -355,7 +371,7 @@ def test_back_navigation(tmp_path: Path):
         pos = len(s.buf)
         s.sendline("UTC")
         s.wait_for_new(r"Who else is at home\?[\s\S]*?Line 1", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -413,7 +429,7 @@ def test_resume_saved_progress(tmp_path: Path):
         pos = len(s.buf)
         s.sendline("")  # keep Alex
         s.wait_for_new(r"Where you live[\s\S]*?> ", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -490,7 +506,7 @@ def test_wrong_discord_token_then_fix(tmp_path: Path):
         s.sendline("fake-good-discord-token")
         s.wait_for_new("Bot found: HearthBot", pos)
         s.wait_for_new(r"Press Enter after adding the bot.*: ", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, _ = s.finish()
     finally:
         if s.proc.poll() is None:
@@ -516,7 +532,7 @@ def test_ctrl_c_keeps_progress(tmp_path: Path):
         pos = len(s.buf)
         s.sendline("Portland")
         s.wait_for_new(r"Time zone[\s\S]*?> ", pos)
-        s.send("\x03")
+        s.interrupt()
         rc, output = s.finish()
     finally:
         if s.proc.poll() is None:

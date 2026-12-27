@@ -709,7 +709,7 @@ PY
                     MARK_FLAG=(--mark-first-message)
                 fi
                 python3 "${SCRIPT_DIR}/lib/persona_files.py" "$ANSWERS_FILE" \
-                    --workspace "${SCRIPT_DIR}" --agent "${agent}" "${MARK_FLAG[@]}" \
+                    --workspace "${SCRIPT_DIR}" --agent "${agent}" ${MARK_FLAG[@]+"${MARK_FLAG[@]}"} \
                     || warn "could not write initial persona files"
             fi
         else
