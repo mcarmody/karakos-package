@@ -242,6 +242,18 @@ public enum KarakosLogic {
         ["folders", "check", path] + others.flatMap { ["--with", $0] }
     }
 
+    /// Which of these folders may be shared as far as their place goes.
+    public static func folderPlacesArguments(paths: [String]) -> [String] {
+        ["folders", "places"] + paths
+    }
+
+    /// One line, 1 or 0, for each path asked about; nil when it is anything else.
+    public static func parseFolderPlaces(_ output: String, count: Int) -> [Bool]? {
+        let lines = output.split(separator: "\n").map(String.init)
+        guard lines.count == count, lines.allSatisfy({ $0 == "0" || $0 == "1" }) else { return nil }
+        return lines.map { $0 == "1" }
+    }
+
     public static func folderAddArguments(path: String, level: FolderLevel) -> [String] {
         ["folders", "add", path, "--level", level.rawValue]
     }
