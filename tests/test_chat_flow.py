@@ -22,8 +22,8 @@ sys.path.insert(0, str(PACKAGE_ROOT / "lib"))
 discord = pytest.importorskip("discord", reason="relay.py imports discord.py")
 
 API = "https://discord.com/api/v10"
-GUILD, APP_ID, BOT_ID, OWNER_ID = 42, "900000000000000001", 111, 700000000000000007
-GENERAL, SECRET, THREAD = "555000000000000001", "555000000000000002", "555000000000000003"
+GUILD, APP_ID, BOT_ID, OWNER_ID = 42, "9001", 111, 7007
+GENERAL, SECRET, THREAD = "5001", "5002", "5003"
 TOKEN = "server-token"
 BOT_TOKEN = "bot-token-value"
 HOOK_SECRET = "hook-secret-value"
@@ -715,11 +715,11 @@ def test_a_stalled_recording_does_not_delay_routing(tmp_path, monkeypatch):
 
 def test_a_direct_message_is_never_a_channel_message(tmp_path, monkeypatch):
     async def scenario(rig):
-        raw = {"id": rig.discord.snowflake(), "channel_id": "555000000000000009",
+        raw = {"id": rig.discord.snowflake(), "channel_id": "5009",
                "content": "between us", "author": {"id": "5", "bot": False, "username": "Sam"}}
         message = GatewayMessage(raw)
         message.guild = None
-        message.channel = type("DM", (), {"id": 555000000000000009})()
+        message.channel = type("DM", (), {"id": 5009})()
         rig.adapter._record_chat_message(message, None, {})
         await rig.settle()
         (row,) = await rig.rows()
