@@ -30,18 +30,21 @@ Recall source, in order:
        - Path is a plain (non-exec) file -> its contents are read verbatim,
                                            every turn, as a static block.
   2. Otherwise the knowledge graph (lib/graph, data/memory/graph.db) is
-     queried with the prompt text: KARAKOS_RECALL_LIMIT results (default 6)
-     rendered as "- [kind] subject: text" lines, capped at
-     KARAKOS_RECALL_MAX_CHARS (default 2400). An uninitialised or broken
-     graph, an error, or a timeout (KARAKOS_RECALL_TIMEOUT_S, default 10,
-     enforced with signal.alarm) yields no block, never an error.
+     queried with lib.graph.recall.recall_for_prompt, the same function that
+     answers the dashboard's recall preview: every fact that passes its
+     relevance cut-off, best first, as "- [kind] subject: text" lines, up to
+     a safety ceiling of 40 facts and 12,000 characters
+     (KARAKOS_RECALL_LIMIT and KARAKOS_RECALL_MAX_CHARS replace them). An
+     uninitialised or broken graph, an error, or a timeout
+     (KARAKOS_RECALL_TIMEOUT_S, default 10, enforced with signal.alarm)
+     yields no block, never an error.
      Private facts are included only when the agent server says this shard's
      turn is in a private channel (GET /agents/{shard}/audience, 1 s); any
      failure to ask means shared. They render as "- [kind, private] ...".
 
 Hook cost: this is a fresh process per prompt and loading the embedding model
 costs ~6 s and ~230 MB, so the graph is queried in fast mode (no model load;
-keyword, name and importance signals only). KARAKOS_RECALL_HOOK_MODE=full
+words and names decide what passes). KARAKOS_RECALL_HOOK_MODE=full
 tries the model within a 6 s budget and falls back to fast. The warm `memory`
 tool stays hybrid.
 
@@ -96,18 +99,6 @@ RECALL_SOURCE = Path(_ENV_SOURCE or str(DEFAULT_RECALL_SOURCE))
 HAS_OVERRIDE = bool(_ENV_SOURCE) or DEFAULT_RECALL_SOURCE.exists()
 
 
-def _int_env(name: str, default: int) -> int:
-    try:
-        return max(1, int(os.environ.get(name, default)))
-    except ValueError:
-        return default
-
-
-RECALL_LIMIT = _int_env("KARAKOS_RECALL_LIMIT", 6)
-RECALL_MAX_CHARS = _int_env("KARAKOS_RECALL_MAX_CHARS", 2400)
-HOOK_MODE = os.environ.get("KARAKOS_RECALL_HOOK_MODE", "fast").strip().lower()
-FULL_MODE_EMBED_BUDGET_S = "6"
-
 # A recall source that hangs must never hang the user's turn. Overridable
 # (KARAKOS_RECALL_TIMEOUT_S) for a slow-but-legitimate recall script, or a
 # tight bound in tests.
@@ -155,24 +146,6 @@ def _on_alarm(signum, frame):
     raise _Timeout()
 
 
-def _render(results, max_chars: int) -> str:
-    lines = []
-    total = 0
-    for r in results:
-        text = " ".join(str(r.get("content") or "").split())
-        subject = r.get("subject") or r.get("subkind") or r.get("domain") or "note"
-        tag = f"{r.get('kind')}, private" if r.get("private") else r.get("kind")
-        line = f"- [{tag}] {subject}: {text}"
-        if total + len(line) + 1 > max_chars:
-            room = max_chars - total - 1
-            if room > 40 and not lines:
-                lines.append(line[:room].rstrip())
-            break
-        lines.append(line)
-        total += len(line) + 1
-    return "\n".join(lines)
-
-
 def _turn_is_private() -> bool:
     """Ask the agent server about this shard's turn. Any problem means shared."""
     try:
@@ -198,30 +171,11 @@ def _graph_query(prompt_text: str) -> str:
     for root in (Path(__file__).resolve().parents[2], WORKSPACE_ROOT):
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
-    from lib.graph.recall import recall
+    from lib.graph.recall import recall_for_prompt
     from lib.graph.store import open_graph
     store = open_graph(WORKSPACE_ROOT / "data", create=False)
-    if HOOK_MODE == "full":
-        os.environ["KARAKOS_RECALL_EMBED_BUDGET"] = FULL_MODE_EMBED_BUDGET_S
-        mode = "auto"
-    else:
-        mode = "keyword"
-    res = recall(store, prompt_text, limit=RECALL_LIMIT, mode=mode,
-                 include_private=_turn_is_private())
-    return _render(_with_subjects(store, res.get("results", [])), RECALL_MAX_CHARS)
-
-
-def _with_subjects(store, results):
-    """Attach the owning entity's name as `subject` (one read, no model)."""
-    ids = {r["entity_id"] for r in results if r.get("entity_id") is not None}
-    names = {}
-    if ids:
-        with store.read() as conn:
-            for row in conn.execute(
-                    f"SELECT id, name FROM entities WHERE id IN ({','.join('?' * len(ids))})",
-                    list(ids)):
-                names[row["id"]] = row["name"]
-    return [{**r, "subject": names.get(r.get("entity_id"))} for r in results]
+    return recall_for_prompt(store, prompt_text,
+                             include_private=_turn_is_private())["rendered"]
 
 
 def load_graph_recall(prompt_text: str) -> str:

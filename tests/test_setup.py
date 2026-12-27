@@ -224,7 +224,8 @@ def test_setup_checks_the_chosen_ports():
     text = SETUP_SCRIPT.read_text()
     assert 'port_in_use "$dash_port"' in text and 'port_in_use "$agent_port"' in text
     assert "get_state dashboard_port" in text and "get_state agent_server_port" in text
-    assert "\nDASHBOARD_BIND=127.0.0.1\n" in text
+    assert "local dashboard_bind=127.0.0.1\n" in text
+    assert "\nDASHBOARD_BIND=$dashboard_bind\n" in text
 
 
 def test_last_lines_name_the_chosen_dashboard_port(tmp_path):

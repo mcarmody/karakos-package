@@ -99,6 +99,7 @@ def test_launchd_plists_structure_mode_and_no_secrets(tmp_path, monkeypatch):
     (home / "config" / ".env").write_text(f"AGENT_SERVER_TOKEN={secret_val}\nDASHBOARD_PASSWORD=pw-{secret_val}\n")
 
     out = tmp_path / "LaunchAgents"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(native_launchd.shutil, "which", lambda n: "/opt/bin/claude" if n == "claude" else None)
     rc = native_launchd.main(["--home", str(home), "--python", "/venv/bin/python", "--out", str(out)])
     assert rc == 0
@@ -133,6 +134,15 @@ def test_launchd_plists_structure_mode_and_no_secrets(tmp_path, monkeypatch):
         assert data["Umask"] == 63
         assert data["StandardOutPath"] == f"{resolved_home}/logs/native/{prog}.log"
         assert data["StandardErrorPath"] == f"{resolved_home}/logs/native/{prog}.log"
+
+
+def test_launchd_plists_carry_the_claude_config_dir_only_when_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/opt/state/claude")
+    for raw in native_launchd.render(str(tmp_path), "/venv/bin/python", path="/usr/bin").values():
+        assert plistlib.loads(raw)["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] == "/opt/state/claude"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    for raw in native_launchd.render(str(tmp_path), "/venv/bin/python", path="/usr/bin").values():
+        assert "CLAUDE_CONFIG_DIR" not in plistlib.loads(raw)["EnvironmentVariables"]
 
 
 def test_launchd_fails_without_claude(tmp_path, monkeypatch, capsys):

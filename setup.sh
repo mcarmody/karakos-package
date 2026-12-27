@@ -93,6 +93,36 @@ sys.exit(1)
 PY_EOF
 }
 
+# python3 + PyYAML: setup writes config/agents.yaml through lib/registry.py. Reading an answers
+# file needs them too, so main() calls this before load_answers.
+ensure_python_yaml() {
+    if ! command -v python3 &> /dev/null; then
+        error "python3 not found. Install Python 3.9 or newer and re-run setup."
+        exit 1
+    fi
+    if ! python3 -c 'import yaml' &> /dev/null; then
+        log "PyYAML not found — installing..."
+        if command -v apt-get &> /dev/null; then
+            sudo apt-get install -y python3-yaml || true
+        elif command -v brew &> /dev/null; then
+            python3 -m pip install --user pyyaml || true
+        elif command -v dnf &> /dev/null; then
+            sudo dnf install -y python3-pyyaml || true
+        elif command -v pacman &> /dev/null; then
+            sudo pacman -S --noconfirm python-yaml || true
+        else
+            python3 -m pip install --user pyyaml || true
+        fi
+
+        if ! python3 -c 'import yaml' &> /dev/null; then
+            error "PyYAML installation failed. Install it, then re-run setup. An account without sudo needs an"
+            error "administrator for this: sudo apt-get install python3-yaml (Debian or Ubuntu), or python3 -m pip install pyyaml."
+            exit 1
+        fi
+        log "PyYAML installed"
+    fi
+}
+
 # Prerequisites check
 check_prerequisites() {
     log "Checking prerequisites..."
@@ -191,31 +221,7 @@ check_prerequisites() {
         log "jq installed"
     fi
 
-    # python3 + PyYAML: setup writes config/agents.yaml through lib/registry.py.
-    if ! command -v python3 &> /dev/null; then
-        error "python3 not found. Install Python 3.9 or newer and re-run setup."
-        exit 1
-    fi
-    if ! python3 -c 'import yaml' &> /dev/null; then
-        log "PyYAML not found — installing..."
-        if command -v apt-get &> /dev/null; then
-            sudo apt-get install -y python3-yaml
-        elif command -v brew &> /dev/null; then
-            python3 -m pip install --user pyyaml
-        elif command -v dnf &> /dev/null; then
-            sudo dnf install -y python3-pyyaml
-        elif command -v pacman &> /dev/null; then
-            sudo pacman -S --noconfirm python-yaml
-        else
-            python3 -m pip install --user pyyaml || true
-        fi
-
-        if ! python3 -c 'import yaml' &> /dev/null; then
-            error "PyYAML installation failed. Install it (python3 -m pip install pyyaml) and re-run setup."
-            exit 1
-        fi
-        log "PyYAML installed"
-    fi
+    ensure_python_yaml
 
     # Check ports: the chosen ones, when an answers file sets them.
     local dash_port agent_port
@@ -326,9 +332,12 @@ authenticate_claude_unattended() {
     CLAUDE_OAUTH_TOKEN=$(get_state claude_oauth_token)
     if [ -n "$CLAUDE_OAUTH_TOKEN" ]; then
         log "Using claude_oauth_token from the answers file"
-        # docker-compose.yml bind-mounts these; a missing file would become a directory
-        mkdir -p "$HOME/.claude"
-        [ -e "$HOME/.claude.json" ] || echo '{}' > "$HOME/.claude.json"
+        # docker-compose.yml bind-mounts these; a missing file would become a directory.
+        # A Mac without Docker mounts nothing, and the account's own Claude files stay as they are.
+        if [ "$NATIVE" != 1 ] || [ "$(uname -s)" != "Darwin" ]; then
+            mkdir -p "$HOME/.claude"
+            [ -e "$HOME/.claude.json" ] || echo '{}' > "$HOME/.claude.json"
+        fi
     elif [ -d "$HOME/.claude" ] && [ -e "$HOME/.claude.json" ]; then
         log "Using the existing claude login in $HOME/.claude"
     else
@@ -351,6 +360,7 @@ main() {
     fi
 
     if [ -n "$ANSWERS_FILE" ]; then
+        ensure_python_yaml
         load_answers
     fi
 
@@ -512,6 +522,13 @@ main() {
     SESSION_SECRET=$(openssl rand -hex 32)
     DASHBOARD_PASSWORD=$(openssl rand -base64 16)
 
+    # An installer that was asked to open the dashboard to the home network says
+    # so here. Anything but these two values keeps it on this computer.
+    local dashboard_bind=127.0.0.1
+    case "${KARAKOS_DASHBOARD_BIND:-}" in
+        0.0.0.0|127.0.0.1) dashboard_bind="$KARAKOS_DASHBOARD_BIND" ;;
+    esac
+
     # Create .env file
     log "Generating configuration files..."
 
@@ -550,7 +567,7 @@ WORKSPACE_ROOT=/workspace
 
 # Network
 DASHBOARD_PORT=3000
-DASHBOARD_BIND=127.0.0.1
+DASHBOARD_BIND=$dashboard_bind
 AGENT_SERVER_PORT=18791
 TZ=UTC
 
@@ -606,13 +623,18 @@ EOF
             --channel general
     fi
 
-    # Fresh install only: create the graph memory schema (and stamp the empty
-    # data dir first). An existing data dir is left alone; the migrator owns it.
-    # Before anything below writes into data/: a folder with files and no stamp
-    # reads as Karakos 1.x data, and then nothing starts.
+    # Fresh install only: stamp the empty data dir, then create the graph memory schema. An
+    # existing data dir is left alone; the migrator owns it. Before anything below writes into
+    # data/: a folder with files and no stamp reads as Karakos 1.x data, and then nothing starts.
+    # The stamp needs only the standard library. The graph needs numpy, which a clean host does not
+    # have yet; the first boot (bin/native-bootstrap.sh) creates it then.
     if [ ! -e "${SCRIPT_DIR}/data" ] || [ -z "$(ls -A "${SCRIPT_DIR}/data" 2>/dev/null)" ]; then
-        (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
-            || warn "graph init failed; run: python3 -m lib.graph init"
+        python3 "${SCRIPT_DIR}/lib/migrate/guard.py" stamp --fresh "${SCRIPT_DIR}/data" \
+            || { error "could not stamp ${SCRIPT_DIR}/data"; exit 1; }
+        if python3 -c 'import numpy' &> /dev/null; then
+            (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
+                || warn "graph init failed; run: python3 -m lib.graph init"
+        fi
     fi
 
     # Create channels.json
@@ -831,6 +853,12 @@ for _a in "$@"; do
     if [ "$_a" = "--native" ]; then NATIVE=1; else _args+=("$_a"); fi
 done
 set -- ${_args[@]+"${_args[@]}"}
+
+# A Mac's own python3 lacks the libraries that setup needs, and nothing here may
+# depend on Homebrew for them: use the environment that is already prepared.
+if [ "$NATIVE" = 1 ] && [ "$(uname -s)" = "Darwin" ] && [ -x "${SCRIPT_DIR}/.venv/bin/python3" ]; then
+    export PATH="${SCRIPT_DIR}/.venv/bin:${PATH}"
+fi
 
 # Handle --answers FILE / --answers=FILE (KARAKOS_ANSWERS is the env spelling)
 case "${1:-}" in

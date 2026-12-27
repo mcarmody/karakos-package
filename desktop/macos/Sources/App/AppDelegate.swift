@@ -5,6 +5,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
     private var statusItem: NSStatusItem?
     private let runner = ScriptRunner()
+    /// Which installation every script call below is about.
+    private var kind: InstallKind = .vm
+    private static let kindKey = "installKind"
+    private static let localArgumentsKey = "localCreateArguments"
 
     private var setupPollTimer: Timer?
     private var menuPollTimer: Timer?
@@ -109,14 +113,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func wireCallbacks(_ wc: MainWindowController) {
-        wc.onInstall = { [weak self] memory, disk, cpus, lan in
-            self?.startInstall(memory: memory, disk: disk, cpus: cpus, lan: lan)
+        wc.onInstall = { [weak self] kind, memory, disk, cpus, lan, folders in
+            self?.startInstall(kind: kind, memory: memory, disk: disk, cpus: cpus, lan: lan, folders: folders)
+        }
+        wc.onSomewhereElse = {
+            if let page = Bundle.main.url(forResource: "somewhere-else", withExtension: "html") {
+                NSWorkspace.shared.open(page)
+            }
         }
         wc.onCancelInstall = { [weak self] in
             guard let self = self else { return }
             self.cancelledByUser = true
             self.runner.cancel()
-            wc.showState(.size, animate: true)
+            wc.showState(.whereToLive, animate: true)
         }
         wc.onOpenSetupAgain = { [weak self] in
             self?.openSetupURL()
@@ -149,20 +158,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshStatusAndRoute(macOSVersion: String, quiet: Bool = false) {
+        let stored = UserDefaults.standard.string(forKey: Self.kindKey).flatMap(InstallKind.init(rawValue:))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = ScriptRunner.runSync(arguments: ["status", "--json"])
-            let answer = KarakosLogic.parseStatusJSON(res.stdout)
+            let vmResult = ScriptRunner.runSync(kind: .vm, arguments: ["status", "--json"])
+            let localResult = ScriptRunner.runSync(kind: .local, arguments: ["status", "--json"])
+            let vm = KarakosLogic.parseStatusJSON(vmResult.stdout)
+            let local = KarakosLogic.parseStatusJSON(localResult.stdout)
             DispatchQueue.main.async {
                 guard let self = self, let wc = self.windowController else { return }
+                let found = KarakosLogic.installedKind(vm: vm, local: local, stored: stored)
+                // Nothing found counts only when both scripts answered.
+                let answer: VMStatus?
+                if let found = found {
+                    answer = found == .vm ? vm : local
+                } else {
+                    answer = (vm != nil && local != nil) ? vm : nil
+                }
                 guard let parsed = answer else {
                     if quiet { return }
+                    let failed = vm == nil ? vmResult : localResult
                     wc.clearRawLines()
-                    wc.appendRawLine(res.stderr.isEmpty ? "status: code \(res.code)" : res.stderr)
+                    wc.appendRawLine(failed.stderr.isEmpty ? "status: code \(failed.code)" : failed.stderr)
                     self.fail(Copy.noStatus) { [weak self] in
                         self?.refreshStatusAndRoute(macOSVersion: macOSVersion)
                     }
                     return
                 }
+                let chosen = found ?? .vm
+                if chosen != self.kind {
+                    self.lastCreateArguments = nil
+                }
+                self.kind = chosen
+                wc.kind = chosen
                 self.lastStatus = parsed
                 if quiet {
                     // Opened by the login: the machine starts by itself, and the icon shows it.
@@ -200,13 +227,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startInstall(memory: Int, disk: Int, cpus: Int, lan: Bool) {
-        runCreate(KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan))
+    private func startInstall(kind: InstallKind, memory: Int, disk: Int, cpus: Int, lan: Bool, folders: [String]) {
+        self.kind = kind
+        UserDefaults.standard.set(kind.rawValue, forKey: Self.kindKey)
+        switch kind {
+        case .vm:
+            runCreate(KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan))
+        case .local:
+            let args = KarakosLogic.buildLocalCreateArguments(lan: lan, folders: folders)
+            // Kept, so that a try after the app was closed asks for the same.
+            UserDefaults.standard.set(args, forKey: Self.localArgumentsKey)
+            runCreate(args)
+        }
     }
 
     /// Goes on where an earlier run stopped: the script skips what is finished.
     private func resumeInstall() {
-        runCreate(lastCreateArguments ?? ["create", "--progress-json"])
+        let kept = kind == .local ? UserDefaults.standard.stringArray(forKey: Self.localArgumentsKey) : nil
+        runCreate(lastCreateArguments ?? kept ?? ["create", "--progress-json"])
     }
 
     private func runCreate(_ args: [String]) {
@@ -214,11 +252,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastCreateArguments = args
         cancelledByUser = false
         setupPollTimer?.invalidate()
+        wc.kind = kind
         wc.beginProgress()
 
         var lastErrorText: String?
 
         runner.run(
+            kind: kind,
             arguments: args,
             onLine: { [weak wc] line in
                 guard let wc = wc else { return }
@@ -254,9 +294,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let wc = windowController else { return }
         setupPollTimer?.invalidate()
         wc.clearRawLines()
+        wc.kind = kind
         wc.showState(.removing, animate: true)
         setLoginItem(false)
         runner.run(
+            kind: kind,
             arguments: KarakosLogic.buildUninstallArguments(),
             onLine: { [weak wc] line in
                 wc?.appendRawLine(line)
@@ -264,6 +306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onExit: { [weak self] code in
                 guard let self = self, let wc = self.windowController else { return }
                 if code == 0 {
+                    UserDefaults.standard.removeObject(forKey: Self.kindKey)
+                    UserDefaults.standard.removeObject(forKey: Self.localArgumentsKey)
                     self.statusItem?.isVisible = false
                     wc.showState(.gone, animate: true)
                 } else {
@@ -277,8 +321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupPollTimer?.invalidate()
         setupPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
+            let kind = self.kind
             DispatchQueue.global(qos: .utility).async {
-                let res = ScriptRunner.runSync(arguments: ["status", "--json"])
+                let res = ScriptRunner.runSync(kind: kind, arguments: ["status", "--json"])
                 guard let st = KarakosLogic.parseStatusJSON(res.stdout) else { return }
                 DispatchQueue.main.async {
                     self.lastStatus = st
@@ -296,8 +341,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startVMInBackground(then done: @escaping () -> Void) {
+        let kind = self.kind
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = ScriptRunner.runSync(arguments: ["start"], timeout: 180)
+            let res = ScriptRunner.runSync(kind: kind, arguments: ["start"], timeout: 180)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 if res.code == 0 {
@@ -306,6 +352,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.windowController?.clearRawLines()
                 self.windowController?.appendRawLine(res.stderr)
+                if kind == .local && !self.lastStatus.setupDone {
+                    // An installation that stopped before its setup page: finish it.
+                    self.setupPollTimer?.invalidate()
+                    self.fail(Copy.setupPageMissing) { [weak self] in self?.resumeInstall() }
+                    return
+                }
                 self.fail(Copy.startFailed) { [weak self] in
                     self?.windowController?.window?.close()
                     self?.startVMInBackground(then: done)
@@ -315,8 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openSetupURL() {
+        let kind = self.kind
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = ScriptRunner.runSync(arguments: ["setup-url"], timeout: 30)
+            let res = ScriptRunner.runSync(kind: kind, arguments: ["setup-url"], timeout: 30)
             let urlStr = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = KarakosLogic.safeWebURL(from: urlStr)
             DispatchQueue.main.async { [weak self] in
@@ -339,8 +392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(url)
             return
         }
+        let kind = self.kind
         DispatchQueue.global(qos: .userInitiated).async {
-            let res = ScriptRunner.runSync(arguments: ["url"], timeout: 15)
+            let res = ScriptRunner.runSync(kind: kind, arguments: ["url"], timeout: 15)
             guard let url = KarakosLogic.safeWebURL(from: res.stdout) else { return }
             DispatchQueue.main.async {
                 NSWorkspace.shared.open(url)
@@ -365,9 +419,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pollMenuStatus() {
+        let kind = self.kind
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
-            let res = ScriptRunner.runSync(arguments: ["status", "--json"], timeout: 10)
+            let res = ScriptRunner.runSync(kind: kind, arguments: ["status", "--json"], timeout: 10)
             guard let st = KarakosLogic.parseStatusJSON(res.stdout) else { return }
 
             var reachable = true
@@ -483,8 +538,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuStopClicked() {
+        let kind = self.kind
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            _ = ScriptRunner.runSync(arguments: ["stop"], timeout: 60)
+            _ = ScriptRunner.runSync(kind: kind, arguments: ["stop"], timeout: 60)
             DispatchQueue.main.async {
                 self?.pollMenuStatus()
             }
@@ -493,6 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuUninstallClicked() {
         guard let wc = windowController else { return }
+        wc.kind = kind
         wc.showState(.uninstall, animate: false)
         present()
     }

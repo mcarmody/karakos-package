@@ -194,3 +194,29 @@ def test_migrate_move_aside_renames_existing_target(tmp_path):
     moved = [p for p in ws.iterdir() if p.name.startswith("data.pre-native.")]
     assert len(moved) == 1 and (moved[0] / "build-queue.db").read_text() == "stale"
     assert not (ws / "data" / "build-queue.db").exists()
+
+
+@pytest.mark.parametrize("linger,asks,warns", [("yes", False, False), ("no", True, True)])
+def test_linger_is_not_asked_for_again_when_it_is_already_on(tmp_path, linger, asks, warns):
+    """docs/NATIVE.md has an administrator enable lingering for a second account. That account has no right
+    to do it itself, so asking again printed a false "units stop at logout"."""
+    ws, stub, log = tmp_path / "ws", tmp_path / "stub", tmp_path / "loginctl.log"
+    (ws / "bin").mkdir(parents=True)
+    stub.mkdir()
+    shutil.copy(ROOT / "bin" / "native-service.sh", ws / "bin")
+    shutil.copytree(ROOT / "bin" / "lib", ws / "bin" / "lib")
+    shutil.copytree(ROOT / "lib", ws / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    for name, body in {
+        "uname": "echo Linux",
+        "systemctl": "exit 0",
+        "claude": "exit 0",
+        "loginctl": f'echo "$*" >> {log}; case "$1" in show-user) echo {linger};; *) exit 1;; esac',
+    }.items():
+        (stub / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stub / name).chmod(0o755)
+    r = subprocess.run(["bash", str(ws / "bin" / "native-service.sh"), "install"], capture_output=True, text=True,
+                       env={"PATH": f"{stub}:/usr/bin:/bin", "KARAKOS_HOME": str(ws), "HOME": str(tmp_path),
+                            "USER": "second"}, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("enable-linger" in log.read_text()) is asks
+    assert ("could not enable linger" in r.stderr) is warns

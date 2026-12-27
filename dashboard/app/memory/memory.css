@@ -1,0 +1,819 @@
+/* Memory page and map styles, ported from docs/design/round-two/vendor/mnemosyne.css and dash.css. */
+
+.mem {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: #0f0d0c;
+  color: #f2e3d1;
+}
+
+.mem [hidden],
+.mnem [hidden] {
+  display: none !important;
+}
+
+.mem-panel {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.mem .bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  min-height: 60px;
+  border-bottom: 1px solid rgba(242, 227, 209, 0.12);
+}
+
+.mem .bar h1 {
+  font-size: 20px;
+  font-weight: 640;
+  margin: 0;
+  color: #f2e3d1;
+}
+
+.mem-tabs {
+  display: flex;
+  border: 1px solid rgba(242, 227, 209, 0.3);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mem-tab {
+  min-height: 44px;
+  padding: 0 16px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  color: #f2e3d1;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mem-tab + .mem-tab {
+  border-left: 1px solid rgba(242, 227, 209, 0.3);
+}
+
+.mem-tab.on,
+.mem-tab[aria-selected="true"] {
+  background: #f2e3d1;
+  color: #1d1612;
+  font-weight: 640;
+}
+
+.mem .sum {
+  margin-left: auto;
+  color: #cbb8a2;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mem-list-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 32px;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+/* Map stage */
+.mnem {
+  /* this page keeps one dark palette whatever the hour */
+  --mnem-bg: #0f0d0c;
+  --mnem-ink: #f2e3d1;
+  --mnem-quiet: #cbb8a2;
+  --mnem-panel: #17120f;
+  --mnem-control: #1c1713;
+  --mnem-line: rgba(242, 227, 209, 0.16);
+  --mnem-accent: #ffb454;
+
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--mnem-bg);
+  color: var(--mnem-ink);
+  font-family: inherit;
+}
+
+.mnem :focus-visible {
+  outline: 2px solid var(--mnem-ink);
+  outline-offset: 2px;
+}
+
+.mnem-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mnem-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: var(--mnem-quiet);
+  z-index: 4;
+}
+
+.mnem-retry-btn {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(242, 227, 209, 0.4);
+  background: var(--mnem-control);
+  color: var(--mnem-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mnem-retry-btn:hover {
+  border-color: var(--mnem-ink);
+}
+
+/* Search box */
+.mnem-search-wrap {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  width: 360px;
+  max-width: calc(100% - 32px);
+  z-index: 10;
+}
+
+.mnem-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  background: var(--mnem-control);
+  border: 1px solid var(--mnem-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mnem-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px;
+  background: transparent;
+  border: 0;
+  color: var(--mnem-ink);
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.mnem-search-input::placeholder {
+  color: var(--mnem-quiet);
+}
+
+.mnem-search-input:focus-visible {
+  outline: none;
+}
+
+.mnem-search-box:focus-within {
+  border-color: rgba(242, 227, 209, 0.55);
+  box-shadow: 0 0 0 2px rgba(242, 227, 209, 0.18);
+}
+
+.mnem-clear-btn {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: var(--mnem-quiet);
+  cursor: pointer;
+  font-size: 18px;
+}
+
+.mnem-clear-btn:hover {
+  color: var(--mnem-ink);
+}
+
+.mnem-menu {
+  margin: 6px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--mnem-panel);
+  border: 1px solid var(--mnem-line);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.mnem-menu-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--mnem-ink);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mnem-menu-item[aria-selected="true"],
+.mnem-menu-item:hover {
+  background: var(--mnem-control);
+}
+
+.mnem-menu-read {
+  font-weight: 600;
+}
+
+.mnem-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mnem-menu-count {
+  flex-shrink: 0;
+  color: var(--mnem-quiet);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mnem-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.mnem-dot--people { background: #e66f9b; }
+.mnem-dot--work { background: #3987e5; }
+.mnem-dot--things { background: #137a55; }
+.mnem-dot--places { background: #9a9284; }
+
+.mnem-progress {
+  position: relative;
+  height: 2px;
+  margin-top: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(255, 180, 84, 0.22);
+}
+
+.mnem-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -35%;
+  width: 35%;
+  background: var(--mnem-accent);
+  animation: mnem-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes mnem-slide {
+  0% { left: -35%; }
+  100% { left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mnem-progress-bar {
+    left: 0;
+    width: 100%;
+    animation: none;
+  }
+}
+
+/* Bottom-left hint and group filter pills */
+.mnem-bottom-left {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 6;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+
+.mnem-hint {
+  margin: 0;
+  font-size: 14px;
+  color: var(--mnem-quiet);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+.mnem-groups-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.mnem-groups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mnem-groups::-webkit-scrollbar {
+  display: none;
+}
+
+.mnem-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mnem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--mnem-control);
+  border: 1px solid var(--mnem-line);
+  border-radius: 999px;
+  color: var(--mnem-ink);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.mnem-pill-wrap[aria-pressed="true"] .mnem-pill {
+  background: #2b231d;
+  border-color: rgba(242, 227, 209, 0.65);
+}
+
+/* Zoom controls */
+.mnem-zoom {
+  position: absolute;
+  bottom: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 6;
+}
+
+.mnem-zoom--shifted {
+  right: 396px;
+}
+
+.mnem-ctrl-btn {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mnem-control);
+  border: 1px solid var(--mnem-line);
+  border-radius: 8px;
+  color: var(--mnem-ink);
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mnem-ctrl-btn:hover {
+  border-color: rgba(242, 227, 209, 0.45);
+}
+
+/* Side panel */
+.mnem-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 380px;
+  background: var(--mnem-panel);
+  border-left: 1px solid var(--mnem-line);
+  display: flex;
+  flex-direction: column;
+  z-index: 12;
+  overflow: hidden;
+}
+
+.mnem-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 12px 10px 18px;
+  border-bottom: 1px solid var(--mnem-line);
+  flex-shrink: 0;
+}
+
+.mnem-panel-head-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.mnem-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 640;
+  line-height: 1.2;
+  color: var(--mnem-ink);
+  word-break: break-word;
+}
+
+.mnem-subtitle {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: #dfd0bd;
+}
+
+.mnem-close-btn {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  margin: -6px -4px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--mnem-quiet);
+  font-size: 22px;
+  cursor: pointer;
+}
+
+.mnem-close-btn:hover {
+  color: var(--mnem-ink);
+  background: var(--mnem-control);
+}
+
+.mnem-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overscroll-behavior: contain;
+}
+
+.mnem-section-label {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--mnem-quiet);
+}
+
+.mnem-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.mnem-link-row {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.mnem-rel {
+  color: var(--mnem-quiet);
+}
+
+.mnem-link-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  color: var(--mnem-ink);
+  text-decoration: underline;
+  text-decoration-color: rgba(242, 227, 209, 0.35);
+  text-underline-offset: 2px;
+  font-size: 15px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mnem-fact {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid rgba(242, 227, 209, 0.12);
+  background: none;
+  color: var(--mnem-ink);
+  font-size: 15px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.mnem-fact small {
+  display: block;
+  color: #dfd0bd;
+  font-size: 13px;
+  margin-top: 2px;
+}
+
+.mnem-fact .w {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--mnem-accent);
+  margin-bottom: 6px;
+}
+
+.mnem-fact--marked {
+  border-left: 2px solid var(--mnem-ink);
+  padding-left: 10px;
+}
+
+/* Hover card (mouse only) */
+.mnem-hover {
+  position: absolute;
+  max-width: 280px;
+  padding: 8px 10px;
+  background: var(--mnem-panel);
+  border: 1px solid var(--mnem-line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  z-index: 15;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.mnem-hover-title {
+  font-weight: 600;
+  color: var(--mnem-ink);
+  word-break: break-word;
+}
+
+.mnem-hover-sub {
+  color: var(--mnem-quiet);
+  margin-top: 2px;
+}
+
+/* How it works tab */
+.how {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 28px 32px 40px;
+}
+
+.how > div {
+  max-width: 62rem;
+  display: grid;
+  grid-template-columns: minmax(0, 34rem) minmax(0, 1fr);
+  gap: 56px;
+}
+
+.how h2 {
+  font-size: 19px;
+  line-height: 1.3;
+  margin: 0 0 8px;
+  color: #f2e3d1;
+}
+
+.how .lead {
+  font-size: 18px;
+  color: #f2e3d1;
+  margin: 0;
+}
+
+.how p {
+  color: #dccab5;
+  margin: 0;
+}
+
+.how .path {
+  margin: 22px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+}
+
+.how .path li {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 18px;
+  padding: 15px 0;
+  border-top: 1px solid rgba(242, 227, 209, 0.14);
+}
+
+.how .path b {
+  font-weight: 640;
+  color: #f2e3d1;
+}
+
+.how .stat {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 16px;
+  padding: 8px 0;
+  border-top: 1px solid rgba(242, 227, 209, 0.14);
+  color: #dccab5;
+}
+
+.how .stat b {
+  color: #f2e3d1;
+  font-variant-numeric: tabular-nums;
+}
+
+.how .side section + section {
+  margin-top: 30px;
+}
+
+.how .side p + p {
+  margin-top: 6px;
+}
+
+/* The map as a list of names: off screen until the keyboard is in it. */
+.mnem-names {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.mnem-names:focus-within {
+  left: 16px;
+  top: 76px;
+  bottom: 96px;
+  width: 320px;
+  height: auto;
+  max-width: calc(100% - 32px);
+  clip-path: none;
+  overflow: auto;
+  z-index: 11;
+  padding: 8px;
+  background: var(--mnem-panel);
+  border: 1px solid var(--mnem-line);
+  border-radius: 10px;
+}
+
+.mnem-names p {
+  margin: 0 4px 6px;
+  font-size: 13px;
+  color: var(--mnem-quiet);
+}
+
+.mnem-names ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mnem-names button {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--mnem-ink);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* focused from script so a screen reader starts here; it is not a control */
+.mnem .mnem-title:focus,
+.mnem .mnem-title:focus-visible {
+  outline: none;
+}
+
+/* the page's own heading already says Memory above the tabs */
+.mem-list-wrap h1 {
+  display: none;
+}
+
+.mnem-progress--center {
+  width: 180px;
+}
+
+.mnem-fact:disabled {
+  cursor: default;
+}
+
+/* Mobile layout */
+@media (max-width: 1023px) {
+  .mem .bar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 8px 12px;
+  }
+  .mem .sum {
+    font-size: 14px;
+    margin-left: 0;
+  }
+  .mem-tabs {
+    width: 100%;
+  }
+  .mem-tab {
+    flex: 1;
+    padding: 0 8px;
+  }
+  .mnem-search-wrap {
+    left: 12px;
+    top: 12px;
+    max-width: calc(100% - 24px);
+    width: calc(100% - 24px);
+  }
+  .mnem-bottom-left {
+    left: 12px;
+    bottom: 12px;
+    max-width: calc(100% - 24px);
+  }
+  .mem {
+    /* the tab shelf floats over the bottom of the page */
+    padding-bottom: calc(70px + env(safe-area-inset-bottom));
+  }
+  .mem .bar {
+    padding-top: calc(8px + env(safe-area-inset-top));
+  }
+  .mnem-zoom {
+    right: 12px;
+    bottom: 64px;
+  }
+  .mnem-hint {
+    /* leaves "Whole map" its corner */
+    padding-right: 120px;
+  }
+  .mnem-zoom-step,
+  .mnem--open .mnem-zoom,
+  .mnem--open .mnem-bottom-left {
+    display: none;
+  }
+  .mnem-names:focus-within {
+    left: 12px;
+    top: 68px;
+  }
+  .mnem-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 56%;
+    border-left: 0;
+    border-top: 1px solid rgba(242, 227, 209, 0.24);
+    border-radius: 16px 16px 0 0;
+  }
+  .how {
+    padding: 20px 16px 28px;
+  }
+  .how > div {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+  .how .path li {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
