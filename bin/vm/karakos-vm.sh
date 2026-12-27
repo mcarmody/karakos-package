@@ -25,6 +25,7 @@
 #   karakos-vm.sh folders requests --json
 #   karakos-vm.sh folders settle REQUEST_ID allowed FOLDER_ID [--later] | refused | failed
 #   karakos-vm.sh folders stops [--progress-json]
+#   karakos-vm.sh folders approve-address ADDRESS|none
 #
 # Exit codes:
 #   0  done
@@ -1751,6 +1752,41 @@ folders_settle() {
     [ "$later" = 1 ] || send_answers "$id" now
 }
 
+# "https://host" or "https://host:port" in lower case and nothing else: no path,
+# user name, query or space, and a name, never an IP address.
+valid_approve_address() {
+    local LC_ALL=C rest host port label IFS
+    case "$1" in https://*) ;; *) return 1 ;; esac
+    rest="${1#https://}"
+    case "$rest" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789.:-]*) return 1 ;; esac
+    host="${rest%%:*}"
+    if [ "$rest" != "$host" ]; then
+        port="${rest#*:}"
+        case "$port" in ''|0*|*[!0123456789]*) return 1 ;; esac
+        [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || return 1
+    fi
+    [ -n "$host" ] && [ "${#host}" -le 253 ] || return 1
+    # No empty label, and no label that begins or ends with "-".
+    case ".${host}." in *..*|*.-*|*-.*) return 1 ;; esac
+    case "${host##*.}" in *[!0123456789]*) ;; *) return 1 ;; esac
+    IFS=.
+    for label in $host; do
+        [ "${#label}" -le 63 ] || return 1
+    done
+}
+
+# Where a request can be answered from another device, for the link on the card
+# in Discord. The app says it after a change and after each start of the
+# machine; "none" takes the link away.
+folders_approve_address() {
+    [ $# -eq 1 ] || die 2 "folders approve-address needs an address or none." "args"
+    [ "$1" = none ] || valid_approve_address "$1" \
+        || die 2 "This is not an address: give https://host, or none." "args"
+    [ "$(vm_lima_status)" = Running ] || die 1 "The virtual machine is not running." "folders"
+    run_bounded "$MACHINE_SECONDS" guest_folders_quietly address "$1" \
+        || die 1 "The virtual machine did not take the address." "folders"
+}
+
 # "Stop sharing" from the dashboard. The person confirmed it there and it gives
 # less access, so nothing is asked here. The machine can ask for this without
 # the person: the result is less access and one restart, and the list has at
@@ -1810,7 +1846,8 @@ cmd_folders() {
         requests) folders_requests "$@" ;;
         settle) folders_settle "$@" ;;
         stops)  folders_stops "$@" ;;
-        *) die 2 "folders needs one of: list, check, add, set, remove, apply, requests, settle, stops." "args" ;;
+        approve-address) folders_approve_address "$@" ;;
+        *) die 2 "folders needs one of: list, check, add, set, remove, apply, requests, settle, stops, approve-address." "args" ;;
     esac
 }
 

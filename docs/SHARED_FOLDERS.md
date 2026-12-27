@@ -8,8 +8,9 @@ outside the virtual machine, and only that app can mount a folder. The part
 inside the machine only asks, and shows what is shared.
 
 The Karakos app on the Mac fetches the requests about every 30 seconds while the
-virtual machine runs. The person answers in the app. It does not come to the
-front and shows no notification of its own.
+virtual machine runs. The person answers in the app, or on
+[another device](APPROVE_ELSEWHERE.md) once that is set up. The app does not come
+to the front and shows no notification of its own.
 
 ## What an agent can ask
 
@@ -39,20 +40,26 @@ damaged one), both tools say so.
   machine after the current work. A folder that is shared already with enough
   access needs no restart. **Refuse** takes one press.
 - **Discord:** one card in the channel of the turn, edited in place. It has no
-  button. A turn without a Discord channel (the dashboard chat, a silent task)
-  has no card.
+  button that a press sends to the bot: a press in Discord never approves. When
+  answering from another device is set up and a device is added, a waiting card
+  has one link, **Answer with passkey**, to your address; cards that already wait
+  get it too. A finished card has no link. A turn without a Discord channel (the
+  dashboard chat, a silent task) has no card.
 - **Dashboard:** **Shared folders** under System, for accounts that may open
   Settings. It lists the folders, shows a waiting request with **Refuse** (there
   is no **Allow**: more access is given at the computer), and has **Stop
   sharing**. A stopped folder stays in the list, marked, until the app has taken
   it out of the virtual machine.
+- **Another device:** a phone or another computer with a passkey, on a page that
+  the app serves. The owner chooses the folder and the level there, as at the
+  Mac. See [Answering from another device](APPROVE_ELSEWHERE.md).
 
 ## How a request ends
 
 | State | How | The agent is told |
 |---|---|---|
-| `allowed` | The app answered | The path and the level |
-| `refused` | The app, or **Refuse** in the dashboard | That the owner refused, and not to ask for this folder again for 7 days |
+| `allowed` | The app, or an added device through the app | The path and the level |
+| `refused` | The app or an added device, or **Refuse** in the dashboard | That the owner refused, and not to ask for this folder again for 7 days |
 | `failed` | The folder could not be added | That the virtual machine runs without it |
 | `expired` | No answer in 24 hours | That nobody answered |
 | `withdrawn` | Reserved; nothing sets it yet | Nothing |
@@ -108,6 +115,8 @@ bash bin/vm/guest-folders.sh settle 0123456789 allowed --name Recipes --mount Re
 bash bin/vm/guest-folders.sh settle 0123456789 refused
 bash bin/vm/guest-folders.sh settle 0123456789 failed
 bash bin/vm/guest-folders.sh stopped 0123456789
+bash bin/vm/guest-folders.sh address https://approve.example
+bash bin/vm/guest-folders.sh address none
 ```
 
 `requests --json` prints one line, at most 32 kB:
@@ -118,6 +127,13 @@ bash bin/vm/guest-folders.sh stopped 0123456789
 
 `folder` is `null` when the agent does not know the name. `stopped` says that
 the app took a **Stop sharing** over.
+
+`address` says where the owner can answer from another device, for the link on
+the card; `none` takes the link away. The app calls
+`karakos-vm.sh folders approve-address` after a change and after each start of
+the machine. Only `https://` with a host name (and a port) is accepted. An agent
+can set another address too. That gives nothing: a passkey works only for its own
+host, and the page that the app serves shows the request itself.
 
 Exit `0` for done, `3` for an unknown or finished request, `1` otherwise. An
 agent can run this script too. That changes only what a card says, never what is

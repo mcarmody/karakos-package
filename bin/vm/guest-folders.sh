@@ -7,6 +7,7 @@
 #   settle ID refused
 #   settle ID failed
 #   stopped STOP_ID          the app took a "Stop sharing" over
+#   address ADDRESS|none     where a request can be answered from another device
 #
 # Exit: 0 done, 3 unknown or finished request (or stop), 1 anything else.
 #
@@ -36,7 +37,7 @@ import urllib.request
 
 USAGE = ("usage: guest-folders.sh requests --json | settle ID allowed --name NAME "
          "--mount MOUNT --level look|change | settle ID refused | settle ID failed "
-         "| stopped STOP_ID")
+         "| stopped STOP_ID | address ADDRESS|none")
 
 
 def fail(message, code=1):
@@ -50,6 +51,9 @@ def parse(args):
         return "GET", "/folders/requests", None
     if len(args) == 2 and args[0] == "stopped":
         return "POST", "/folders/stops/%s/done" % ident(args[1]), {}
+    if len(args) == 2 and args[0] == "address":
+        # The server checks the address.
+        return "POST", "/folders/address", {"address": None if args[1] == "none" else args[1]}
     if len(args) >= 3 and args[0] == "settle":
         state, rest = args[2], args[3:]
         body = {"state": state}

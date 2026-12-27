@@ -266,7 +266,13 @@ def row_in(db, state, folder="Family photos", level="look"):
 
 
 def card_text(payload):
-    return "\n".join(c["content"] for c in payload["components"][0]["components"])
+    return "\n".join(c["content"] for c in payload["components"][0]["components"]
+                     if c["type"] == 10)
+
+
+def card_buttons(payload):
+    return [b for c in payload["components"][0]["components"] if c["type"] == 1
+            for b in c["components"]]
 
 
 CARDS = {
@@ -351,6 +357,60 @@ def test_the_apps_list_is_at_most_32_kb():
     assert payload["requests"] == requests and 0 < len(payload["stops"]) < 400
 
 
+# -- the card with an address to answer at ------------------------------------
+
+ADDRESS = "https://approve.example"
+LINK = {"type": 2, "style": 5, "label": "Answer with passkey", "url": ADDRESS + "/"}
+
+
+def test_a_waiting_card_has_one_link_once_an_address_is_set(db):
+    _, row = ask(db, reason="To pick the school photos.")
+    without = fr.render_card(fr.get(db, row["id"], T0 + 1), "Hearth", "Maya")
+    assert card_buttons(without) == []
+    assert "To answer, open Karakos on Studio computer." in card_text(without)
+
+    fr.set_address(db, ADDRESS)
+    payload = fr.render_card(fr.get(db, row["id"], T0 + 1), "Hearth", "Maya")
+    assert [c["type"] for c in payload["components"][0]["components"]] == [10, 10, 1, 10]
+    assert card_buttons(payload) == [LINK]
+    # Nothing that a press would send to the bot.
+    assert "custom_id" not in json.dumps(payload)
+    assert card_text(payload).endswith("-# The request ends in 24 hours.")
+    assert "open Karakos" not in card_text(payload)
+
+
+@pytest.mark.parametrize("state", [s for s in CARDS if s != "pending"])
+def test_a_finished_card_has_no_button_with_an_address(db, state):
+    fr.set_address(db, ADDRESS)
+    payload = fr.render_card(row_in(db, state), "Hearth", "Maya")
+    assert {c["type"] for c in payload["components"][0]["components"]} == {10}
+    assert ADDRESS not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("value", [
+    "http://approve.example", "https://approve.example/", "https://approve.example/path",
+    "https://user@approve.example", "https://approve.example?n=1", "https://approve.example#a",
+    "javascript:alert(1)", "https://approve .example", " https://approve.example",
+    "https://approve.example\n", "HTTPS://approve.example", "https://192.0.2.5",
+    "https://[2001:db8::1]", "https://", "https://-a.example", "https://a..example",
+    "https://approve.example:0", "https://approve.example:65536",
+    "https://" + "a." * 124 + "example", "", 7, ["https://approve.example"],
+], ids=repr)
+def test_a_bad_address_is_refused_and_the_old_one_stays(db, value):
+    fr.set_address(db, ADDRESS)
+    with pytest.raises(fr.BadRequest):
+        fr.set_address(db, value)
+    _, row = ask(db)
+    assert fr.get(db, row["id"], T0 + 1)["approve_address"] == ADDRESS
+
+
+def test_the_longest_address_is_accepted():
+    host = "a." * 122 + "example.a"     # 253 characters
+    assert len(host) == 253
+    for value in ("https://" + host, "https://approve.example:8443", None):
+        assert fr.clean_address(value) == value
+
+
 # -- the card worker ----------------------------------------------------------
 
 class Discord:
@@ -400,6 +460,50 @@ def test_the_card_is_posted_once_and_the_same_message_is_edited(db):
     assert (len(discord.posts), len(discord.edits)) == (1, 1)
     assert discord.posts[0]["enforce_nonce"] is True
     assert fr.get(db, row["id"], T0 + 2)["card_shown"] == "refused"
+    assert fr.cards_to_send(db, T0 + 2) == []
+
+
+def test_a_waiting_card_is_edited_when_the_address_comes_and_goes(db):
+    _, row = ask(db)
+
+    async def go():
+        discord = Discord(db)
+        await discord.run(row["id"])
+        assert card_buttons(discord.posts[0]) == []
+        for address, edits in ((ADDRESS, 1), (ADDRESS, 1), ("https://other.example", 2),
+                               (None, 3), (ADDRESS, 4)):
+            fr.set_address(db, address)
+            listed = fr.cards_to_send(db, T0 + 2)
+            assert listed == ([row["id"]] if edits > len(discord.edits) else []), address
+            await discord.run(row["id"])
+            assert len(discord.edits) == edits, address
+            assert fr.cards_to_send(db, T0 + 2) == [], address
+            want = [address + "/"] if address else []
+            assert [b["url"] for b in card_buttons(discord.edits[-1])] == want
+
+        fr.settle(db, row["id"], "refused", T0 + 1)
+        await discord.run(row["id"])
+        assert card_buttons(discord.edits[-1]) == []
+        fr.set_address(db, None)
+        assert fr.cards_to_send(db, T0 + 3) == [], "a finished card does not change again"
+        return discord
+
+    discord = asyncio.run(go())
+    assert (len(discord.posts), len(discord.edits)) == (1, 5)
+
+
+def test_a_name_without_a_dot_is_not_linked_and_not_sent_again(db):
+    fr.set_address(db, "https://studio")
+    _, row = ask(db)
+
+    async def go():
+        discord = Discord(db)
+        await discord.run(row["id"])
+        await discord.run(row["id"])
+        return discord
+
+    discord = asyncio.run(go())
+    assert card_buttons(discord.posts[0]) == [] and discord.edits == []
     assert fr.cards_to_send(db, T0 + 2) == []
 
 

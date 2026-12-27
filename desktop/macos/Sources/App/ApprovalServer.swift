@@ -3,7 +3,7 @@ import Network
 
 // The web server of the approval page: the listener with its limits, and what
 // the page can do, on top of the script that the app runs for its own buttons.
-// Nothing starts it yet except the tests; the windows that set it up follow.
+// ApprovalSetup starts and stops it.
 //
 // It listens on 127.0.0.1 only, in plain HTTP. A program on this Mac that the
 // owner sets up gives it an HTTPS address and passes requests on, so HTTPS ends
@@ -183,10 +183,12 @@ final class ApprovalServer {
     }
 
     /// Listens on the port of last time, or the next free one, and keeps it.
-    /// A damaged store never gets here: ApprovalStore throws.
+    /// A damaged store never gets here: ApprovalStore throws. Without an address
+    /// it listens only for the window that sets one (`settingUp`): then the
+    /// service answers the check of an address and refuses everything else.
     @discardableResult
-    func start() throws -> UInt16 {
-        guard store.address != nil else { throw ApprovalServerFailure.noAddress }
+    func start(settingUp: Bool = false) throws -> UInt16 {
+        guard settingUp || store.address != nil else { throw ApprovalServerFailure.noAddress }
         let kept = store.port.flatMap { UInt16(exactly: $0) }.flatMap { Self.ports.contains($0) ? $0 : nil }
         for port in (kept.map { [$0] } ?? []) + Self.ports.filter({ $0 != kept }) {
             guard let made = listen(on: port) else { continue }

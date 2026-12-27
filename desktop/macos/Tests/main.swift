@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(CoreImage)
+import CoreImage
+#endif
 
 var passed = 0
 var failed = 0
@@ -410,7 +413,8 @@ do {
         }
     }
     checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .vm)),
-               ["Karakos is running", "Open dashboard", "Shared folders…", "-", "Stop", "-", "Uninstall…", "Quit menu bar icon"],
+               ["Karakos is running", "Open dashboard", "Shared folders…", "Answer from another device…", "-", "Stop", "-",
+                "Uninstall…", "Quit menu bar icon"],
                "running menu")
     checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .vm, restart: .add(["Family photos"]))),
                ["Restarting to add Family photos…", "-", "Shared folders…", "-", "(Stop)", "(Uninstall…)", "Quit menu bar icon"],
@@ -420,6 +424,8 @@ do {
     for state in MenuBarState.allCases {
         check(!titles(KarakosLogic.menuEntries(state: state, kind: .local)).contains(Copy.menuSharedFolders),
               "no shared folders with Local Install (\(state.rawValue))")
+        check(!titles(KarakosLogic.menuEntries(state: state, kind: .local)).contains(Copy.menuAnswerElsewhere),
+              "nothing from another device with Local Install (\(state.rawValue))")
     }
     checkEqual(Copy.restartingHeading(for: .add(["Family photos"])), "Adding Family photos", "adding heading")
     checkEqual(Copy.restartingHeading(for: .add(["a", "b"])), "Adding 2 folders", "two folders")
@@ -510,8 +516,8 @@ do {
     }
     let asking = KarakosLogic.menuEntries(state: .running, kind: .vm, asking: "Hearth")
     checkEqual(titles(asking),
-               ["Hearth asks for a folder", "Answer…", "-", "Open dashboard", "Shared folders…", "-", "Stop", "-",
-                "Uninstall…", "Quit menu bar icon"], "menu with a request")
+               ["Hearth asks for a folder", "Answer…", "-", "Open dashboard", "Shared folders…",
+                "Answer from another device…", "-", "Stop", "-", "Uninstall…", "Quit menu bar icon"], "menu with a request")
     checkEqual(asking[1], .item(title: "Answer…", action: .answer, enabled: true), "answer first")
     checkEqual(asking[3], .item(title: "Open dashboard", action: .dashboard, enabled: true), "dashboard after it")
     checkEqual(KarakosLogic.menuShown(state: .running, kind: .vm, asking: "Hearth"), .asks, "the icon asks")
@@ -1236,12 +1242,12 @@ do {
     checkEqual(bench.folders.refusedIDs.count, 0, "nothing was answered by these")
 
     let nonce = ApprovalStore.secureRandom(32)
-    let proof = bench.send("GET", "/api/check", query: ["n": b64(nonce)], host: "127.0.0.1:18796")
+    let proof = bench.send("GET", "/.well-known/karakos-approve", query: ["n": b64(nonce)], host: "127.0.0.1:18796")
     checkEqual(proof.status, 200, "the check route answers for any Host")
     checkEqual(bench.object(proof)["proof"] as? String,
                b64(ApprovalService.checkProof(key: bench.store.checkKey, nonce: nonce)), "the proof")
     checkEqual(bench.object(proof).count, 1, "and nothing else")
-    checkEqual(bench.send("GET", "/api/check", query: ["n": "short"]).status, 404, "a short nonce")
+    checkEqual(bench.send("GET", "/.well-known/karakos-approve", query: ["n": "short"]).status, 404, "a short nonce")
 
     let other = bench.signIn(passkey)!
     let token = bench.folder(["Documents"], cookie: cookie)
@@ -1505,6 +1511,208 @@ do {
     check(KarakosLogic.parseFolderPlaces("1\nyes\n", count: 2) == nil, "an answer that is not one")
 }
 
+// MARK: - Setting up approval from another device
+
+// 40. the address field
+do {
+    func read(_ text: String) -> AddressInput { KarakosLogic.readAddressField(text) }
+    let good: [(String, String)] = [
+        ("approve.example", "https://approve.example"),
+        ("https://approve.example", "https://approve.example"),
+        ("  HTTPS://Approve.Example/ \n", "https://approve.example"),
+        ("approve.example:443", "https://approve.example"),
+        ("https://approve.example:8443", "https://approve.example:8443"),
+        ("mac-mini.tail0000.example", "https://mac-mini.tail0000.example"),
+    ]
+    for (typed, address) in good {
+        checkEqual(read(typed), .address(address), "taken: \(typed)")
+    }
+    let bad: [(String, AddressProblem)] = [
+        ("http://approve.example", .http),
+        ("HTTP://approve.example", .http),
+        ("approve.example/approve", .path),
+        ("https://approve.example/add#x", .path),
+        ("approve.example?a=1", .path),
+        ("approve.example#top", .path),
+        ("approve.example//", .path),
+        ("maya@approve.example", .userName),
+        ("https://maya:secret@approve.example", .userName),
+        ("192.0.2.1", .ipAddress),
+        ("https://203.0.113.7:8443", .ipAddress),
+        ("[2001:db8::1]", .ipAddress),
+        ("https://[2001:db8::1]:443", .ipAddress),
+        ("2001:db8::1", .ipAddress),
+        ("ftp://approve.example", .invalid),
+        ("approve .example", .invalid),
+        ("approve.example:0", .invalid),
+        ("approve.example:99999", .invalid),
+        ("-approve.example", .invalid),
+        ("approve..example", .invalid),
+        ("https://", .invalid),
+        ("javascript:alert(1)", .invalid),
+    ]
+    for (typed, problem) in bad {
+        checkEqual(read(typed), .problem(problem), "refused: \(typed)")
+    }
+    checkEqual(read("   "), .empty, "nothing typed")
+    checkEqual(Set(AddressProblem.allCases.map(\.sentence)).count, AddressProblem.allCases.count,
+               "one sentence for each")
+    for problem in AddressProblem.allCases {
+        check(problem.sentence.hasSuffix("."), "a sentence: \(problem.sentence)")
+    }
+}
+
+// 41. the check of an address: four results
+do {
+    let key = Data(repeating: 7, count: 32)
+    let nonce = Data(repeating: 9, count: 32)
+    func body(_ proof: Data) -> Data { Data("{\"proof\":\"\(b64(proof))\"}".utf8) }
+    let right = body(ApprovalService.checkProof(key: key, nonce: nonce))
+    func result(_ status: Int?, _ body: Data? = nil, error: Int? = nil) -> AddressCheck {
+        KarakosLogic.addressCheck(status: status, body: body, error: error, key: key, nonce: nonce)
+    }
+    checkEqual(result(200, right), .reaches, "the right proof")
+    checkEqual(result(200, body(ApprovalService.checkProof(key: Data(repeating: 8, count: 32), nonce: nonce))),
+               .elsewhere, "a wrong HMAC: another key")
+    checkEqual(result(200, body(ApprovalService.checkProof(key: key, nonce: Data(repeating: 1, count: 32)))),
+               .elsewhere, "a wrong HMAC: another nonce")
+    checkEqual(result(200, body(Data(HMAC<SHA256>.authenticationCode(for: Data("x".utf8), using: SymmetricKey(data: key))))),
+               .elsewhere, "a wrong HMAC: another message")
+    checkEqual(result(200, Data("<html>router</html>".utf8)), .elsewhere, "another program")
+    checkEqual(result(200, Data("{\"proof\":4}".utf8)), .elsewhere, "no text")
+    checkEqual(result(404, right), .elsewhere, "not found")
+    checkEqual(result(301), .elsewhere, "a redirect is not followed")
+    for status in [502, 503, 504] {
+        checkEqual(result(status), .noAnswer, "nothing behind the proxy (\(status))")
+    }
+    for code in [-1001, -1003, -1004, -1005, -1009] {
+        checkEqual(result(nil, error: code), .noAnswer, "no answer (\(code))")
+    }
+    for code in [-1200, -1201, -1202, -1203, -1204, -1205, -1206, -1022] {
+        checkEqual(result(nil, error: code), .noHTTPS, "HTTPS does not work (\(code))")
+    }
+    checkEqual(result(nil, error: -1017), .elsewhere, "not HTTP")
+    checkEqual(AddressCheck.allCases.map(\.sentence),
+               ["The address reaches this Mac, and HTTPS works", "The address does not answer",
+                "HTTPS does not work at this address", "The address leads to another computer or program"],
+               "the four sentences")
+    checkEqual(KarakosLogic.checkURL(address: "https://approve.example", nonce: nonce)?.absoluteString,
+               "https://approve.example/.well-known/karakos-approve?n=" + b64(nonce), "the address of the check")
+}
+
+// 42. "Continue" is off until the address that stands there reached this Mac
+do {
+    var form = ApprovalForm()
+    check(!form.canCheck && !form.canContinue, "an empty field")
+    form.edit("approve.example")
+    check(form.canCheck && !form.canContinue, "not checked yet")
+    guard let run = form.startCheck() else { fatalError("no check") }
+    checkEqual(run.address, "https://approve.example", "the address that is checked")
+    check(!form.canCheck && !form.canContinue, "while it checks")
+    for result in AddressCheck.allCases {
+        var other = form
+        other.finishCheck(result, of: run.address, run: run.run)
+        checkEqual(other.canContinue, result == .reaches, "Continue after \(result)")
+        check(other.canCheck, "Check again after \(result)")
+        other.edit("approve.example2")
+        check(!other.canContinue && other.state == .none && other.checked == nil, "an edit takes the result away")
+    }
+    var late = form
+    late.edit("other.example")
+    _ = late.startCheck()
+    late.finishCheck(.reaches, of: run.address, run: run.run)
+    check(!late.canContinue, "a late result of another address is ignored")
+    var reopened = ApprovalForm()
+    reopened.edit("other.example")
+    _ = reopened.startCheck()
+    reopened.finishCheck(.reaches, of: run.address, run: run.run)
+    check(!reopened.canContinue, "also in a window that was opened again")
+    form.edit("http://approve.example")
+    check(form.startCheck() == nil, "nothing to check")
+    checkEqual(form.state, .problem(.http), "the sentence is shown")
+}
+
+// 43. which window the menu item opens, and when the server listens
+do {
+    let cases: [(Bool, Int, Bool, AppState)] = [
+        (false, 0, false, .phone),
+        (true, 0, false, .qr),
+        (true, 1, false, .devices),
+        (true, 10, false, .devices),
+        (true, 0, true, .devices),
+        (true, 2, true, .devices),
+        (false, 0, true, .phone),
+    ]
+    for (address, devices, failed, window) in cases {
+        checkEqual(KarakosLogic.approvalWindow(hasAddress: address, devices: devices, portFailed: failed), window,
+                   "address \(address), \(devices) devices, port failed \(failed)")
+    }
+    func wanted(_ kind: InstallKind, _ machine: String, _ address: Bool, _ setting: Bool) -> Bool {
+        KarakosLogic.approvalServerWanted(kind: kind, machine: machine, hasAddress: address, settingUp: setting)
+    }
+    check(wanted(.vm, "running", true, false), "an address: it listens")
+    check(wanted(.vm, "stopped", true, false), "also while the machine is stopped")
+    check(wanted(.vm, "running", false, true), "while an address is set up")
+    check(!wanted(.vm, "running", false, false), "no address: nothing listens")
+    check(!wanted(.local, "running", true, true), "never with Local Install")
+    check(!wanted(.vm, "absent", true, true), "never without a machine")
+
+    checkEqual(KarakosLogic.cardAddress("https://approve.example", devices: 1), "https://approve.example", "a link")
+    check(KarakosLogic.cardAddress("https://approve.example", devices: 0) == nil, "no device, no link")
+    check(KarakosLogic.cardAddress(nil, devices: 3) == nil, "no address, no link")
+    checkEqual(KarakosLogic.folderApproveAddressArguments("https://approve.example"),
+               ["folders", "approve-address", "https://approve.example"], "the address for the machine")
+    checkEqual(KarakosLogic.folderApproveAddressArguments(nil), ["folders", "approve-address", "none"], "or none")
+    checkEqual(Copy.changeAddressBody(1), "A passkey works only for its own address. Changing it removes 1 device.", "one")
+    checkEqual(Copy.changeAddressBody(2), "A passkey works only for its own address. Changing it removes 2 devices.", "two")
+    checkEqual(DeviceRow(id: "1", name: "Phone", added: "Jan 5, 2026").detail, "Added Jan 5, 2026 · Not used yet", "new")
+    checkEqual(DeviceRow(id: "1", name: "Phone", added: "Jan 5, 2026", used: "yesterday").detail,
+               "Added Jan 5, 2026 · Last used yesterday", "used")
+    var full = ApprovalForm()
+    full.devices = (1...10).map { DeviceRow(id: String($0), name: "Phone", added: "today") }
+    check(!full.canAddDevice, "no eleventh device")
+    full.devices.removeLast()
+    check(full.canAddDevice, "room again")
+    full.portFailed = true
+    check(!full.canAddDevice, "no port, no code")
+}
+
+#if canImport(CoreImage)
+// 44. the QR code
+do {
+    let link = "https://approve.example/add#" + String(repeating: "Ab3dEf7hIj9", count: 4)
+    guard let modules = QRCode.modules(for: link) else { fatalError("no code") }
+    let count = modules.count
+    check(count >= 21 && (count - 21) % 4 == 0 && modules.allSatisfy { $0.count == count }, "a square symbol (\(count))")
+    // A finder pattern: a dark ring, a light ring, a dark middle of 3 by 3.
+    func finder(_ top: Int, _ left: Int) -> Bool {
+        (0..<7).allSatisfy { row in
+            (0..<7).allSatisfy { column in
+                let ring = max(abs(row - 3), abs(column - 3))
+                return modules[top + row][left + column] == (ring != 2)
+            }
+        }
+    }
+    check(finder(0, 0) && finder(0, count - 7) && finder(count - 7, 0), "finder patterns where a camera looks for them")
+    check(!finder(count - 7, count - 7), "not mirrored")
+
+    // The picture of it reads back as the link.
+    let cell = 6, margin = 4, side = (count + 2 * margin) * cell
+    var pixels = [UInt8](repeating: 255, count: side * side)
+    for y in 0..<(count * cell) {
+        for x in 0..<(count * cell) where modules[y / cell][x / cell] {
+            pixels[(y + margin * cell) * side + x + margin * cell] = 0
+        }
+    }
+    let image = CIImage(bitmapData: Data(pixels), bytesPerRow: side, size: CGSize(width: side, height: side),
+                        format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+    let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                              options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+    let found = detector?.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+    checkEqual(found ?? [], [link], "the code holds the link")
+}
+#endif
+
 #if canImport(Network)
 // 39. the listener and its limits
 do {
@@ -1587,6 +1795,60 @@ do {
     var refused: Error?
     do { try ApprovalServer(store: nowhere, actions: bench.folders, page: page).start() } catch { refused = error }
     check(refused != nil, "no address: no server")
+
+    // While an address is set up it listens, and answers the check only.
+    let setting = ApprovalServer(store: nowhere, actions: bench.folders, page: page)
+    let open = (try? setting.start(settingUp: true)) ?? 0
+    check(ApprovalServer.ports.contains(open), "it listens for the window that sets an address")
+    check(ask(open, "GET / HTTP/1.1\r\nHost: mac.example\r\n\r\n").hasPrefix("HTTP/1.1 403"), "and serves no page")
+
+    func checked(_ url: String, key: Data) -> AddressCheck? {
+        let nonce = ApprovalStore.secureRandom(32)
+        let done = DispatchSemaphore(value: 0)
+        var found: AddressCheck?
+        AddressChecker().check(url: URL(string: url + KarakosLogic.checkPath + "?n=" + b64(nonce))!,
+                               key: key, nonce: nonce) {
+            found = $0
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 15)
+        return found
+    }
+    checkEqual(checked("http://127.0.0.1:\(open)", key: nowhere.checkKey), .reaches, "the check over a socket")
+    checkEqual(checked("http://127.0.0.1:\(open)", key: Data(repeating: 1, count: 32)), .elsewhere, "another Mac's key")
+    checkEqual(checked("https://127.0.0.1:\(open)", key: nowhere.checkKey), .noHTTPS, "no HTTPS there")
+
+    // A program that sends the check on to this app is not this app.
+    let listening = socket(AF_INET, SOCK_STREAM, 0)
+    var here = sockaddr_in()
+    here.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    here.sin_family = sa_family_t(AF_INET)
+    here.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &here) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            _ = bind(listening, $0, length)
+            _ = listen(listening, 4)
+            return getsockname(listening, $0, &length)
+        }
+    }
+    let redirecting = UInt16(bigEndian: here.sin_port)
+    let target = open
+    Thread.detachNewThread {
+        let client = accept(listening, nil, nil)
+        guard client >= 0 else { return }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let read = recv(client, &buffer, buffer.count, 0)
+        let line = String(decoding: buffer.prefix(max(0, read)).prefix { $0 != 13 }, as: UTF8.self)
+        let path = line.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+        say(client, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(target)\(path)\r\n"
+            + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+        close(client)
+    }
+    checkEqual(checked("http://127.0.0.1:\(redirecting)", key: nowhere.checkKey), .elsewhere, "no redirect is followed")
+    close(listening)
+    setting.stop()
+    checkEqual(checked("http://127.0.0.1:\(open)", key: nowhere.checkKey), .noAnswer, "nothing listens")
 }
 #endif
 

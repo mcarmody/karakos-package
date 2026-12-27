@@ -5,7 +5,8 @@ app outside the machine, and only that app can mount a folder. Nothing here
 gives access: the worst a wrong row can do is change what a card says.
 
 This module holds the file the app writes (read only, never written here), the
-store (`folder_requests` and `folder_stops` in the agent server's database),
+store (`folder_requests`, `folder_stops` and `folder_settings` in the agent
+server's database),
 the words of the Discord card and of the message that wakes the agent, and the
 worker that sends the card. Every store function takes a `sqlite3.Connection`
 and commits or rolls back by itself; each change and its check are one
@@ -39,6 +40,10 @@ MAX_REASON_CHARS = 300
 MAX_NAME_CHARS = 80
 MAX_REQUESTS_JSON_BYTES = 32 * 1024
 MAX_SHARED_FILE_BYTES = 256 * 1024
+APPROVE_ADDRESS = "approve_address"     # the key in folder_settings
+# "https://host" or "https://host:port", as the app writes it.
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_ADDRESS_RE = re.compile(rf"https://((?:{_LABEL}\.)*{_LABEL})(?::([1-9][0-9]{{0,4}}))?")
 
 LEVELS = ("look", "change")
 PENDING = "pending"
@@ -82,6 +87,12 @@ CREATE TABLE IF NOT EXISTS folder_stops (
     mount TEXT NOT NULL,
     created_at REAL NOT NULL,
     done_at REAL
+)
+""",
+    """
+CREATE TABLE IF NOT EXISTS folder_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 )
 """,
 )
@@ -251,8 +262,11 @@ def expire(conn: sqlite3.Connection, now: float) -> int:
 
 
 def get(conn: sqlite3.Connection, request_id: str, now: float) -> Optional[Dict[str, Any]]:
+    """The request, with the address that its card may link to."""
     expire(conn, now)
-    rows = _rows(conn, "SELECT * FROM folder_requests WHERE id = ?", (request_id,))
+    rows = _rows(conn, "SELECT r.*, (SELECT value FROM folder_settings WHERE key = ?)"
+                       " AS approve_address FROM folder_requests r WHERE id = ?",
+                 (APPROVE_ADDRESS, request_id))
     return rows[0] if rows else None
 
 
@@ -368,15 +382,52 @@ def queue_wake(conn: sqlite3.Connection, row: Dict[str, Any], content: str) -> b
     return True
 
 
+def clean_address(value: Any) -> Optional[str]:
+    """The address of the approval page, or None for none. Only "https://" with a
+    host name of at most 253 characters, and a port: no path, user name, query or
+    space, and no IP address."""
+    if value is None:
+        return None
+    found = _ADDRESS_RE.fullmatch(value) if isinstance(value, str) else None
+    if found is None or len(found[1]) > 253 or found[1].rsplit(".", 1)[-1].isdigit() \
+            or int(found[2] or 443) > 65535:
+        raise BadRequest("The address must be https:// and a host name, without a path.")
+    return value
+
+
+def set_address(conn: sqlite3.Connection, value: Any) -> None:
+    """Keep the address, or remove it with None. The cards that wait are found by
+    `cards_to_send` and edited."""
+    address = clean_address(value)
+    if address is None:
+        _write(conn, "DELETE FROM folder_settings WHERE key = ?", (APPROVE_ADDRESS,))
+    else:
+        _write(conn, "INSERT OR REPLACE INTO folder_settings (key, value) VALUES (?, ?)",
+               (APPROVE_ADDRESS, address))
+
+
+def card_key(row: Dict[str, Any]) -> str:
+    """What `card_shown` holds after this row's card was sent: the state, and for
+    a waiting request the address of its link. Another key means an edit."""
+    address = row.get("approve_address")
+    if row["state"] == PENDING and address:
+        return f"{PENDING} {address}"
+    return row["state"]
+
+
 def cards_to_send(conn: sqlite3.Connection, now: float) -> List[str]:
-    """Requests whose card does not show their state yet. A request whose card
-    was never posted gets one only while it is pending."""
+    """Requests whose card does not show their state or link yet. A request whose
+    card was never posted gets one only while it is pending."""
     expire(conn, now)
     return [r["id"] for r in _rows(
         conn, "SELECT id FROM folder_requests WHERE channel_id != '0'"
-              " AND (card_shown IS NULL OR card_shown != state)"
+              # The same as card_key(), in SQL.
+              " AND (card_shown IS NULL OR card_shown != CASE WHEN state = 'pending'"
+              "      THEN IFNULL('pending ' || (SELECT value FROM folder_settings WHERE key = ?),"
+              "                  'pending')"
+              "      ELSE state END)"
               " AND (message_id IS NOT NULL OR state = 'pending')"
-              " AND IFNULL(card_shown, '') != 'gone'")]
+              " AND IFNULL(card_shown, '') != 'gone'", (APPROVE_ADDRESS,))]
 
 
 def set_card(conn: sqlite3.Connection, request_id: str, message_id: Optional[str],
@@ -440,6 +491,7 @@ def app_payload(requests: List[Dict[str, Any]], stop_rows: List[Dict[str, Any]])
 # =============================================================================
 
 ACCENT_OFF = 0x6D6F78    # "off" in docs/design/round-two/discord.js
+LINK_BUTTON = 5          # opens its address; Discord sends the bot nothing
 _LEVEL_WORDS = {"look": "look only", "change": "look and change"}
 ZWSP = turn_card.ZWSP
 
@@ -451,7 +503,13 @@ def _safe(value: Any, limit: Optional[int] = None) -> str:
 
 
 def render_card(row: Dict[str, Any], agent_name: str, owner_name: str) -> Dict[str, Any]:
-    """The request's Components V2 message in its present state. No button."""
+    """The request's Components V2 message in its present state.
+
+    A waiting card with an address has one link button to the approval page.
+    Never a button that a press sends to the bot: a press on a Discord button
+    must not approve (the machine handles those presses). The machine can lie
+    about the link. That gives nothing: a passkey works only for its own host,
+    and the page that the app serves shows the request itself."""
     state = row["state"]
     agent = _safe(agent_name, 60)
     owner = _safe(owner_name, 60)
@@ -467,6 +525,9 @@ def render_card(row: Dict[str, Any], agent_name: str, owner_name: str) -> Dict[s
             f"> {_safe(row['reason'])}",
             f"-# To answer, open Karakos on {computer}. The request ends in 24 hours.",
         ]
+        link = _card_link(row)
+        if link:
+            texts[2] = "-# The request ends in 24 hours."
     else:
         accent = turn_card.ACCENT_OK if state == "allowed" else ACCENT_OFF
         heading, body = {
@@ -482,15 +543,29 @@ def render_card(row: Dict[str, Any], agent_name: str, owner_name: str) -> Dict[s
             "withdrawn": ("The folder request was withdrawn", f"{folder}. Nothing was shared."),
         }[state]
         texts = [f"**{heading}**\n-# {body}"]
+    parts = [{"type": turn_card.COMP_TEXT_DISPLAY, "content": t} for t in texts]
+    if state == PENDING and link:
+        parts.insert(2, {"type": turn_card.COMP_ACTION_ROW, "components": [{
+            "type": turn_card.COMP_BUTTON, "style": LINK_BUTTON,
+            "label": "Answer with passkey", "url": link}]})
     return {
         "flags": turn_card.IS_COMPONENTS_V2,
         "allowed_mentions": {"parse": []},
         "components": [{
             "type": turn_card.COMP_CONTAINER,
             "accent_color": accent,
-            "components": [{"type": turn_card.COMP_TEXT_DISPLAY, "content": t} for t in texts],
+            "components": parts,
         }],
     }
+
+
+def _card_link(row: Dict[str, Any]) -> Optional[str]:
+    """The link of a waiting card. A name without a dot is left out: Discord may
+    refuse such a link, and with it the whole card."""
+    address = row.get("approve_address")
+    if not address or "." not in address[len("https://"):].split(":")[0]:
+        return None
+    return address + "/"
 
 
 def wake_text(row: Dict[str, Any]) -> str:
@@ -574,7 +649,7 @@ class CardSender:
             posting = row["message_id"] is None
             if posting and row["state"] != PENDING and not unsure:
                 return      # answered before anybody saw a card
-            if not posting and row["card_shown"] == row["state"]:
+            if not posting and row["card_shown"] == card_key(row):
                 if request_id in self._dirty:
                     continue
                 return
@@ -595,7 +670,7 @@ class CardSender:
             if 200 <= status < 300:
                 # After an unsure post the message may hold older words: edit once.
                 await self._save(request_id, str(message_id),
-                                 None if posting and unsure else row["state"])
+                                 None if posting and unsure else card_key(row))
                 failures, unsure = 0, False
                 continue
             self._warn(f"folder card {'post' if posting else 'edit'} failed "
