@@ -12,6 +12,8 @@ default:
                                                    "edit_reroute": true,
                                                    "reaction_notices": "owner"}}}}
 
+`threads` is still accepted and has no effect.
+
 A channel's "ux" object overrides the top-level one key by key; a key set in
 neither is off (`tool_streaming`: inherits the agent's setting). A wrong type or an unknown key warns once (in `parse_ux`'s
 warnings) and is treated as off.
@@ -36,8 +38,6 @@ THREAD_MAX_LINES = 40
 EDIT_WINDOW_S = 900
 EDIT_MAX_FOLLOWUPS = 3
 
-THREAD_NAME_PREFIX = "Working on: "
-THREAD_NAME_BODY = 60
 ZWSP = "​"
 
 
@@ -230,69 +230,10 @@ class LruMap:
         return len(self._d)
 
 
-class LongTurn:
-    """Per-turn state for long-turn threads. One per turn, created only when
-    the switch is on for the turn's channel.
-
-    The first tool line posts in the channel and its message id is the anchor.
-    Once the turn has run `after_s` seconds and another line is due, the server
-    creates a thread on the anchor and later lines go to the thread, with the
-    per-turn cap raised to `max_lines`. A failed creation turns threading off
-    for the rest of the turn.
-    """
-
-    def __init__(self, cfg: ThreadCfg, channel_id: str, start: float,
-                 first_text: str, min_interval: float, base_cap: int):
-        self.cfg = cfg
-        self.channel_id = str(channel_id)
-        self.start = start
-        self.name = thread_name(first_text)
-        self.min_interval = min_interval
-        self.base_cap = base_cap
-        self.anchor: Optional[str] = None
-        self.thread_id: Optional[str] = None
-        self.disabled = False
-
-    @property
-    def target(self) -> str:
-        return self.thread_id or self.channel_id
-
-    def plan(self, now: float, lines_posted: int, last_at: Optional[float]) -> str:
-        """"skip", "post" (to `target`), or "thread" (create it, then post)."""
-        can_thread = (self.thread_id is None and not self.disabled
-                      and self.anchor is not None
-                      and now - self.start >= self.cfg.after_s)
-        cap = self.cfg.max_lines if (self.thread_id or can_thread) else self.base_cap
-        if lines_posted >= cap:
-            return "skip"
-        if last_at is not None and now - last_at < self.min_interval:
-            return "skip"
-        return "thread" if can_thread else "post"
-
-    def note_post(self, message_id: Optional[str]) -> None:
-        if message_id and self.anchor is None and self.thread_id is None:
-            self.anchor = str(message_id)
-
-    def thread_created(self, thread_id: str) -> None:
-        self.thread_id = str(thread_id)
-
-    def thread_failed(self) -> None:
-        self.disabled = True
-
-
 # -- text builders ----------------------------------------------------------
 
 def _flat(text: str) -> str:
     return " ".join(str(text or "").split())
-
-
-def thread_name(batch_text: str) -> str:
-    """`Working on: <first 60 chars>`; newlines flattened, @ made inert, never
-    empty, never over Discord's 100 character limit."""
-    body = _flat(batch_text)[:THREAD_NAME_BODY].replace("@", "@" + ZWSP).strip()
-    if not body:
-        body = "your request"
-    return (THREAD_NAME_PREFIX + body)[:100]
 
 
 def reaction_notice_text(reactor: str, emoji: str, snippet: str) -> str:

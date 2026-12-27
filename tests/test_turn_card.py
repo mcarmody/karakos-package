@@ -1,10 +1,12 @@
 """Tests for lib/turn_card.py, checklist tool, relay Stop button, and restart recovery."""
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ sys.path.insert(0, str(PACKAGE_ROOT))
 
 import turn_card  # noqa: E402
 import turn_loop  # noqa: E402
+from tests.test_turn_card_worker import FakeClock  # noqa: E402
 
 AGENT_SERVER = PACKAGE_ROOT / "bin" / "agent-server.py"
 RELAY = PACKAGE_ROOT / "bin" / "relay.py"
@@ -108,7 +111,7 @@ def test_render_working_with_list():
                         ),
                     },
                     {"type": 14, "divider": True, "spacing": 1},
-                    {"type": 10, "content": "-# Started 2 minutes ago"},
+                    {"type": 10, "content": "-# Started <t:1000:R>"},
                     {
                         "type": 1,
                         "components": [
@@ -142,7 +145,7 @@ def test_render_working_no_list():
                 "components": [
                     {"type": 10, "content": "**Working**\n-# 11 steps so far"},
                     {"type": 10, "content": "Searching the web for tomato leaf curl"},
-                    {"type": 10, "content": "-# Started a minute ago"},
+                    {"type": 10, "content": "-# Started <t:1000:R>"},
                     {
                         "type": 1,
                         "components": [
@@ -192,7 +195,7 @@ def test_render_waiting_for_you():
                     },
                     {"type": 14, "divider": True, "spacing": 1},
                     {"type": 10, "content": "> Is Friday or Sunday better for fish?"},
-                    {"type": 10, "content": "-# Asked a minute ago"},
+                    {"type": 10, "content": "-# Asked <t:1180:R>"},
                 ],
             }
         ],
@@ -373,107 +376,6 @@ def test_render_redacts_token_and_neutralizes_mentions_and_backticks():
     assert "<@\u200b&123456" in raw
     assert "`" not in payload["components"][0]["components"][2]["content"]
     assert payload["allowed_mentions"] == {"parse": []}
-
-
-# ---------------------------------------------------------------------------
-# Timing with fake clock: throttle, immediate final, 429 retry_after
-# ---------------------------------------------------------------------------
-
-def test_timing_many_calls_one_edit_in_5s_and_immediate_final():
-    async def run():
-        clock = {"now": 100.0}
-        posts = []
-        edits = []
-        sleeps = []
-
-        async def post_fn(cid, payload):
-            posts.append((clock["now"], cid, payload))
-            return "msg-1", 200, None
-
-        async def edit_fn(cid, mid, payload):
-            edits.append((clock["now"], cid, mid, payload))
-            return 200, None
-
-        async def sleep_fn(delay):
-            sleeps.append(delay)
-            clock["now"] += delay
-
-        ctrl = turn_card.TurnCardController(
-            "t-time", "main", CHANNEL,
-            post_fn=post_fn, edit_fn=edit_fn,
-            clock=lambda: clock["now"],
-            wall_clock=lambda: clock["now"],
-            sleep_fn=sleep_fn,
-            min_interval=5.0,
-        )
-
-        # First call posts immediately.
-        await ctrl.on_tool_call("step 1")
-        assert len(posts) == 1
-        assert len(edits) == 0
-
-        # Many calls inside 5 seconds schedule ONE coalesced edit.
-        for i in range(2, 10):
-            clock["now"] = 100.0 + (i - 1) * 0.2
-            await ctrl.on_tool_call(f"step {i}")
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert len(edits) == 1
-        assert "step 9" in json.dumps(edits[0][3])
-        assert edits[0][0] >= 105.0
-
-        # Final edit is immediate even if inside the 5s window.
-        clock["now"] = 106.0
-        await ctrl.finalize("done")
-        assert len(edits) == 2
-        assert edits[1][0] == 106.0
-        assert "**Done**" in edits[1][3]["components"][0]["components"][0]["content"]
-
-    asyncio.run(run())
-
-
-def test_timing_429_delays_and_loses_nothing():
-    async def run():
-        clock = {"now": 100.0}
-        edits = []
-        sleeps = []
-        attempts = {"n": 0}
-
-        async def post_fn(cid, payload):
-            return "msg-429", 200, None
-
-        async def edit_fn(cid, mid, payload):
-            attempts["n"] += 1
-            edits.append((clock["now"], attempts["n"], json.dumps(payload)))
-            if attempts["n"] == 1:
-                return 429, 2.5
-            return 200, None
-
-        async def sleep_fn(delay):
-            sleeps.append(delay)
-            clock["now"] += delay
-
-        ctrl = turn_card.TurnCardController(
-            "t-429", "main", CHANNEL,
-            post_fn=post_fn, edit_fn=edit_fn,
-            clock=lambda: clock["now"],
-            wall_clock=lambda: clock["now"],
-            sleep_fn=sleep_fn,
-            min_interval=5.0,
-        )
-
-        await ctrl.on_tool_call("first")
-        clock["now"] = 106.0
-        await ctrl.on_tool_call("second-update")
-        # First edit hit 429 with retry_after=2.5, so delayed retry runs and delivers "second-update".
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert sleeps == [2.5]
-        assert len(edits) == 2
-        assert "second-update" in edits[1][2]
-        assert edits[1][0] == pytest.approx(108.5)
-
-    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -669,10 +571,12 @@ def test_restart_recovery_edits_open_card_once_and_never_posts(ags):
 
             count = await ags.recover_open_turn_cards()
             assert count == 1
+            await asyncio.wait([c.worker for c in ags.live_turn_cards])
             assert posted == []
             assert len(edited) == 1
             assert edited[0][2] == "msg-open-1"
-            assert "Finished with one item open" in edited[0][3]["components"][0]["components"][0]["content"]
+            assert edited[0][3]["components"][0]["components"][0]["content"] == (
+                "**Stopped: Deploy service**\n-# A restart stopped it, 1 of 2 done")
 
             # Second boot sees it closed: no repeat edit, no post.
             assert await ags.recover_open_turn_cards() == 0
@@ -828,3 +732,567 @@ def test_checklist_tool_is_advertised_in_tools_server(tmp_path):
     assert tool is not None
     props = tool["inputSchema"]["properties"]
     assert set(("title", "steps", "start", "done", "failed", "add")) <= set(props)
+    assert "turn_id" not in props
+    assert mod.validate_args({"done": [1, 2], "failed": 3}, tool["inputSchema"]) is None
+
+
+def test_checklist_tool_takes_the_turn_from_the_server_only(tmp_path, monkeypatch):
+    mod = _load("tools_checklist_turn_test", TOOLS_SERVER, tmp_path)
+    monkeypatch.setenv("KARAKOS_TURN_ID", "from-env")
+    calls = []
+
+    def fake_request(method, path, payload=None, timeout=15.0):
+        calls.append((method, path, payload))
+        return 200, ({"turn_id": "from-server"} if method == "GET" else {"status": "ok"})
+
+    mod.agent_server_request = fake_request
+    assert mod.checklist({"agent": "main", "turn_id": "from-call", "done": 1}) == {"status": "ok"}
+    assert calls[-1][2] == {"agent": "main", "turn_id": "from-server", "done": 1}
+
+
+# ---------------------------------------------------------------------------
+# Real runs of the turn loop, with a fake CLI, a fake Discord and a fake clock
+# ---------------------------------------------------------------------------
+
+FAKE_TOKEN = "ghp_" + "Z" * 36
+HEADERS = {"Authorization": "Bearer test-secret-token"}
+THREE = {"title": "Plan the dinners", "steps": ["Read", "Pick", "Write"], "done": 1, "start": 2}
+HANG = object()
+
+
+class _Script:
+    """The CLI's stdout: event lines, awaitables to run between them, errors to
+    raise. HANG waits for ever. The end of the list is the end of the process."""
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+
+    async def readline(self):
+        await asyncio.sleep(0)
+        while self.steps:
+            step = self.steps.pop(0)
+            if step is HANG:
+                await asyncio.Event().wait()
+            if isinstance(step, bytes):
+                return step
+            if isinstance(step, BaseException):
+                raise step
+            await step()
+        return b""
+
+
+def _tool_result(call_id, text, is_error=False):
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": call_id, "content": text,
+         "is_error": is_error}]}}).encode() + b"\n"
+
+
+def _ask(call_id="toolu_1", name="mcp__karakos-tools__ask"):
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": call_id, "name": name,
+         "input": {"title": "Fish", "problem": "Friday or Sunday?",
+                   "question": "Friday or Sunday?"}}]}}).encode() + b"\n"
+
+
+class _World:
+    def __init__(self, ags):
+        self.ags = ags
+        self.clock = FakeClock()
+        self.posts, self.edits, self.answers = [], [], []
+        self.post_answer = lambda: ("card-1", 200, None)
+        self.edit_answer = lambda: (200, None)
+
+        async def post(agent, cid, payload):
+            self.posts.append(payload)
+            answer = self.post_answer()
+            return await answer if asyncio.iscoroutine(answer) else answer
+
+        async def edit(agent, cid, mid, payload):
+            self.edits.append(payload)
+            answer = self.edit_answer()
+            return await answer if asyncio.iscoroutine(answer) else answer
+
+        async def answer_post(agent, cid, content, **kw):
+            self.answers.append((self.clock.now, content))
+            return "answer-1"
+
+        async def noop(*a, **kw):
+            return None
+
+        async def sent(*a, **kw):
+            ags.agent_states["main"] = "PROCESSING"
+            return True
+
+        io = ags._turn_card_io
+        ags._turn_card_io = lambda shard: {
+            **io(shard), "clock": self.clock.time, "wall_clock": self.clock.time,
+            "sleep_fn": self.clock.sleep}
+        ags.post_discord_card, ags.edit_discord_card = post, edit
+        ags.post_to_discord, ags.send_to_agent = answer_post, sent
+        for name in ("start_typing", "stop_typing", "post_cost_update",
+                     "update_session_tokens", "update_session_context",
+                     "kill_agent_subprocess", "start_agent_subprocess"):
+            setattr(ags, name, noop)
+
+    async def settle(self):
+        """Let tasks run, and the database thread finish what it was given."""
+        for _ in range(3):
+            await self.clock.settle()
+            await self.ags.db.execute_fetchall("SELECT 1")
+        await self.clock.settle()
+
+    async def advance(self, seconds):
+        await self.settle()
+        await self.clock.advance(seconds)
+        await self.settle()
+
+    def batch(self, **kw):
+        return turn_loop.TurnBatch(shard="main", rows=[], message_ids=[],
+                                   channel_id=CHANNEL, content="x", **kw)
+
+    async def turn(self, *steps, batch=None):
+        self.ags.agent_processes["main"] = _FakeProc([])
+        self.ags.agent_processes["main"].stdout = _Script(steps)
+        batch = batch or self.batch()
+        result = await turn_loop.run_turn(self.ags.STATE, "main", batch)
+        await turn_loop.finish_turn(self.ags.STATE, "main", result)
+        return batch
+
+    def checklist(self, args, expect="ok"):
+        async def call():
+            response = await self.ags.handle_checklist_update(_Request({"agent": "main", **args}))
+            assert json.loads(response.body)["status"] == expect, response.body
+        return call
+
+    def card(self):
+        """The newest state Discord was given."""
+        return (self.edits or self.posts)[-1]["components"][0]
+
+    def head(self):
+        return self.card()["components"][0]["content"]
+
+    async def rows(self):
+        return await self.ags.db.execute_fetchall(
+            "SELECT status, message_id, state_json FROM turn_cards ORDER BY created_at")
+
+
+class _Request:
+    def __init__(self, data):
+        self.headers, self._data = HEADERS, data
+
+    async def json(self):
+        return self._data
+
+
+def _in_world(ags, scenario):
+    async def run():
+        await ags.init_db()
+        try:
+            await scenario(_World(ags))
+        finally:
+            await ags.db.close()
+            ags.db = None
+
+    asyncio.run(run())
+
+
+def _named(n):
+    return [("Read", {"file_path": f"/srv/{i}.md"}) for i in range(n)]
+
+
+def test_on_tool_call_returns_and_the_answer_goes_out_though_discord_never_answers(ags):
+    async def scenario(w):
+        w.post_answer = lambda: asyncio.Event().wait()
+        read = []
+
+        async def mark():
+            read.append(w.clock.now)
+
+        turn = asyncio.get_running_loop().create_task(w.turn(
+            _assistant_tool(*_named(1)), _assistant_tool(*_named(1)), mark,
+            _result("The answer.")))
+        await w.settle()
+        assert read == [1000.0], "reading the agent's output waited for Discord"
+        assert w.answers == []
+        await w.advance(3)
+        assert w.answers == [(1003.0, "The answer.")]
+        await turn
+
+    _in_world(ags, scenario)
+
+
+def test_final_edit_fails_with_500_then_a_restart_sends_the_stored_state_once(ags):
+    async def scenario(w):
+        w.edit_answer = lambda: (500, None)
+        turn = asyncio.get_running_loop().create_task(w.turn(
+            _assistant_tool(*_named(1)), w.checklist(THREE), _result()))
+        await w.settle()
+        await w.advance(3)
+        await turn
+        stored = w.edits[-1]
+        assert w.head() == "**Finished with 2 items open**\n-# 1 of 3 done, 0 s"
+        assert [r["status"] for r in await w.rows()] == ["open"]
+
+        for card in list(w.ags.live_turn_cards):       # the process goes away
+            if card.worker:
+                card.worker.cancel()
+        w.ags.live_turn_cards.clear()
+        w.posts.clear()
+        w.edits.clear()
+        w.edit_answer = lambda: (200, None)
+        assert await w.ags.recover_open_turn_cards() == 1
+        await w.advance(600)
+        assert w.posts == [] and w.edits == [stored]
+        assert [r["status"] for r in await w.rows()] == ["closed"]
+
+    _in_world(ags, scenario)
+
+
+def test_restart_does_not_wait_for_discord_and_tries_again_in_the_background(ags):
+    async def scenario(w):
+        state = turn_card.TurnCardState(
+            turn_id="t-old", agent="main", channel_id=CHANNEL, message_id="m1",
+            step_count=3, started_at=900.0)
+        await w.ags.persist_turn_card(state, "open")
+        w.edit_answer = lambda: (500, None) if len(w.edits) < 3 else (200, None)
+        await w.ags.recover_open_turn_cards()
+        assert w.edits == [], "the start waited for Discord"
+        await w.advance(600)
+        assert len(w.edits) == 3 and w.posts == []
+        assert w.head() == "**Stopped**\n-# A restart stopped it, 3 steps"
+        assert [r["status"] for r in await w.rows()] == ["closed"]
+
+    _in_world(ags, scenario)
+
+
+def test_old_closed_rows_are_deleted_at_the_start(ags):
+    async def scenario(w):
+        for tid, status in (("old", "closed"), ("new", "closed"), ("waiting", "open")):
+            await w.ags.persist_turn_card(turn_card.TurnCardState(
+                turn_id=tid, agent="main", channel_id=CHANNEL), status)
+        await w.ags.db.execute(
+            "UPDATE turn_cards SET updated_at = ? WHERE turn_id != 'new'",
+            (time.time() - 8 * 24 * 3600,))
+        await w.ags.recover_open_turn_cards()
+        left = await w.ags.db.execute_fetchall("SELECT turn_id FROM turn_cards ORDER BY 1")
+        # An open row with no message id is closed now, and deleted a week later.
+        assert [r[0] for r in left] == ["new", "waiting"]
+
+    _in_world(ags, scenario)
+
+
+# -- true last states -------------------------------------------------------
+
+def _end_process(w, how):
+    """Steps that make the process end without a result."""
+    async def restart():
+        w.ags.shutting_down = True
+
+    return [restart] if how == "restart" else []
+
+
+@pytest.mark.parametrize("how,why", [
+    ("restart", "A restart stopped it"), ("ended", "It ended unexpectedly")])
+def test_a_turn_that_was_cut_off_is_stopped_never_finished(ags, how, why):
+    async def scenario(w):
+        await w.turn(_assistant_tool(*_named(1)), w.checklist(THREE), *_end_process(w, how))
+        await w.settle()
+        assert w.head() == f"**Stopped: Plan the dinners**\n-# {why}, 1 of 3 done"
+        w.ags.shutting_down = False
+        w.posts.clear()
+        w.edits.clear()
+        await w.turn(_assistant_tool(*_named(3)), *_end_process(w, how))
+        await w.settle()
+        assert w.head() == f"**Stopped**\n-# {why}, 3 steps"
+
+    _in_world(ags, scenario)
+
+
+def test_shutdown_cancelling_a_turn_says_a_restart_stopped_it(ags):
+    async def scenario(w):
+        turn = asyncio.get_running_loop().create_task(w.turn(
+            _assistant_tool(*_named(1)), w.checklist(THREE), HANG))
+        await w.settle()
+        w.ags.STATE.closing = True
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        await w.ags.shutdown_turn_cards()
+        assert w.head() == "**Stopped: Plan the dinners**\n-# A restart stopped it, 1 of 3 done"
+        assert [r["status"] for r in await w.rows()] == ["closed"]
+
+    _in_world(ags, scenario)
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("broken pipe"), asyncio.TimeoutError(), "cancelled", "raises", "follow-on"])
+def test_every_way_out_of_a_turn_closes_the_card(ags, error, monkeypatch):
+    async def scenario(w):
+        batch = w.batch()
+        steps = [_assistant_tool(*_named(3))]
+        if isinstance(error, BaseException):
+            await w.turn(*steps, error)
+        elif error == "cancelled":
+            turn = asyncio.get_running_loop().create_task(w.turn(*steps, HANG))
+            await w.settle()
+            turn.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+        elif error == "raises":        # the read itself raises, past read_events
+            async def read(shard, channel_id, message_ids=None):
+                card = w.ags.make_turn_card(shard, channel_id, batch.turn_id)
+                for _ in range(3):
+                    await card.on_tool_call("Reading a file")
+                raise RuntimeError("boom")
+
+            w.ags.read_agent_response = read
+            with pytest.raises(RuntimeError):
+                await w.turn(batch=batch)
+        else:                          # a follow-on turn that stops starting
+            monkeypatch.setattr(turn_loop, "STEER_FOLLOWON_TIMEOUT_S", 0.001)
+            batch = w.batch(origin="followon")
+            w.ags.agent_processes["main"] = _FakeProc([])
+            w.ags.agent_processes["main"].stdout = _Script([*steps, HANG])
+            await turn_loop.run_turn(w.ags.STATE, "main", batch, write=False)
+            assert batch.timed_out
+        await w.advance(10)
+        assert w.head() == "**Stopped**\n-# It ended unexpectedly, 3 steps"
+        assert w.ags.turn_cards_by_id == {} and w.ags.active_turn_cards == {}
+        assert all(c.finalized for c in w.ags.live_turn_cards)
+
+    _in_world(ags, scenario)
+
+
+def test_a_killed_follow_on_turn_closes_its_card(ags):
+    async def scenario(w):
+        w.ags.agent_processes["main"] = _FakeProc([])
+        w.ags.agent_processes["main"].stdout = _Script([_assistant_tool(*_named(3))])
+        await turn_loop.run_turn(w.ags.STATE, "main", w.batch(origin="self"), write=False)
+        await w.settle()
+        assert w.head() == "**Stopped**\n-# It ended unexpectedly, 3 steps"
+
+    _in_world(ags, scenario)
+
+
+def test_an_errored_result_is_not_shown_as_done(ags):
+    async def scenario(w):
+        errored = json.dumps({"type": "result", "is_error": True, "result": "x"}).encode() + b"\n"
+        await w.turn(_assistant_tool(*_named(1)), errored)
+        await w.settle()
+        assert w.head() == "**Stopped**\n-# It ended unexpectedly, 1 step"
+
+    _in_world(ags, scenario)
+
+
+@pytest.mark.parametrize("who,why", [("Alex", "Alex stopped it"), ("", "Stopped by request")])
+def test_stop_button_names_who_pressed_it(ags, who, why):
+    async def scenario(w):
+        batch = w.batch()
+
+        async def press():
+            await w.settle()
+            response = await w.ags.handle_turn_card_stop(
+                _Request({"turn_id": batch.turn_id, "user_name": who}))
+            assert json.loads(response.body)["outcome"] == "stopped"
+
+        await w.turn(_assistant_tool(*_named(1)), w.checklist(THREE), press, batch=batch)
+        await w.settle()
+        assert w.head() == f"**Stopped: Plan the dinners**\n-# {why}, 1 of 3 done"
+
+    _in_world(ags, scenario)
+
+
+def test_a_stop_that_did_not_happen_leaves_no_mark(ags):
+    async def scenario(w):
+        batch = w.batch()
+
+        async def nothing_to_stop(shard):
+            return False
+
+        w.ags.interrupt_agent = nothing_to_stop
+
+        async def press():
+            response = await w.ags.handle_turn_card_stop(
+                _Request({"turn_id": batch.turn_id, "user_name": "Alex"}))
+            assert json.loads(response.body)["stopped"] is False
+            assert w.ags.turn_cards_by_id[batch.turn_id].state.stopped_by == ""
+
+        await w.turn(_assistant_tool(*_named(1)), w.checklist(THREE), press,
+                     w.checklist({"done": [2, 3]}), _result(), batch=batch)
+        await w.settle()
+        assert w.head() == "**Done: Plan the dinners**\n-# 3 of 3 done, 0 s"
+
+    _in_world(ags, scenario)
+
+
+def test_interrupt_without_a_name_says_by_request(ags):
+    async def scenario(w):
+        async def interrupt():
+            assert await w.ags.interrupt_agent("main")
+
+        await w.turn(_assistant_tool(*_named(3)), interrupt)
+        await w.settle()
+        assert w.head() == "**Stopped**\n-# Stopped by request, 3 steps"
+
+    _in_world(ags, scenario)
+
+
+@pytest.mark.parametrize("author,why", [
+    ("Alex", "Alex stopped it"), ("interrupt", "Stopped by request")])
+def test_interrupt_with_a_message_names_its_author(ags, author, why):
+    async def scenario(w):
+        tasks = []
+
+        async def interrupt():
+            tasks.append(asyncio.get_running_loop().create_task(turn_loop.interrupt_with_message(
+                w.ags.STATE, "main", "do this instead", CHANNEL, author)))
+            await w.settle()
+
+        ack = json.dumps({"type": "control_response", "response": {
+            "request_id": "int-main-1", "subtype": "success"}}).encode() + b"\n"
+        aborted = json.dumps({"type": "result", "terminal_reason": "aborted_tools",
+                              "is_error": True}).encode() + b"\n"
+        await w.turn(_assistant_tool(*_named(3)), interrupt, ack, aborted)
+        await w.settle()
+        assert (await tasks[0])["mode"] == "control"
+        assert w.head() == f"**Stopped**\n-# {why}, 3 steps"
+
+    _in_world(ags, scenario)
+
+
+def test_a_turn_ending_with_an_ask_open_stays_blue(ags):
+    async def scenario(w):
+        await w.turn(_ask(), _tool_result("toolu_1", '{"status": "posted", "ask_id": "a1"}'),
+                     w.checklist(THREE), _result())
+        await w.settle()
+        card = w.card()
+        assert card["accent_color"] == turn_card.ACCENT_ASK
+        assert w.head() == ("**Plan the dinners**\n"
+                            "-# Asked you a question. The work goes on when you answer.")
+        text = json.dumps(card)
+        assert "Friday or Sunday?" in text and "-# Asked <t:" not in text
+        assert "kcard:stop" not in text
+
+    _in_world(ags, scenario)
+
+
+@pytest.mark.parametrize("body,is_error", [
+    ('{"status": "error", "error": "no route"}', False), ("bad arguments", True)])
+def test_a_refused_ask_leaves_no_question_open(ags, body, is_error):
+    async def scenario(w):
+        await w.turn(_ask(), _tool_result("toolu_1", body, is_error), _result())
+        await w.settle()
+        assert w.head() == "**Done**\n-# 0 steps, 0 s"
+
+    _in_world(ags, scenario)
+
+
+def test_ask_user_keeps_waiting_for_your_answer(ags):
+    async def scenario(w):
+        seen = []
+
+        async def look():
+            await w.settle()
+            seen.append(w.head())
+            seen.append(json.dumps(w.card()))
+
+        await w.turn(_ask(name="mcp__karakos-tools__ask_user"), look, _result())
+        await w.settle()
+        assert seen[0] == "**Waiting for you**\n-# Waiting for your answer"
+        assert "-# Asked <t:1000:R>" in seen[1]
+        assert w.head() == "**Done**\n-# 0 steps, 0 s"
+
+    _in_world(ags, scenario)
+
+
+# -- what is on the card ------------------------------------------------------
+
+def test_a_token_in_a_command_is_on_neither_the_card_nor_the_table(ags):
+    async def scenario(w):
+        command = f"curl -H 'Authorization: Bearer {FAKE_TOKEN}' https://example.com"
+        await w.turn(
+            _assistant_tool(("Bash", {"command": command})),
+            _assistant_tool(("Bash", {"command": command, "description": f"Send {FAKE_TOKEN}"})),
+            w.checklist({"title": f"Use {FAKE_TOKEN}", "steps": [FAKE_TOKEN, "two"],
+                         "start": 1, "note": FAKE_TOKEN}),
+            _ask(), _result())
+        await w.settle()
+        cards = json.dumps(w.posts + w.edits)
+        table = "".join(r["state_json"] for r in await w.rows())
+        assert table and FAKE_TOKEN not in cards and FAKE_TOKEN not in table
+        assert "curl" not in cards and "curl" not in table
+        assert "[redacted]" in table
+
+    _in_world(ags, scenario)
+
+
+def test_a_checklist_update_as_the_first_tool_makes_one_post_with_the_list(ags):
+    async def scenario(w):
+        call = ("mcp__karakos-tools__checklist", {"title": "Plan the dinners"})
+        seen = []
+
+        async def look():
+            await w.settle()
+            seen.extend(w.posts)
+
+        await w.turn(_assistant_tool(call), w.checklist(THREE), look, _result())
+        await w.settle()
+        assert len(w.posts) == 1 and len(seen) == 1
+        assert "☑ Read" in json.dumps(seen[0], ensure_ascii=False)
+        state = json.loads((await w.rows())[0]["state_json"])
+        assert (state["step_count"], state["last_step"]) == (0, "")
+        assert [i["detail"] for i in state["items"]] == ["", "", ""]
+
+    _in_world(ags, scenario)
+
+
+def test_a_checklist_update_with_no_card_is_ignored(ags):
+    async def scenario(w):
+        w.ags.agent_config = {"main": {"model": "sonnet", "tool_streaming": False}}
+        await w.turn(w.checklist(THREE, expect="ignored"), _result())
+        assert w.posts == [] and w.ags.turn_cards_by_id == {}
+
+    _in_world(ags, scenario)
+
+
+def test_each_card_request_has_a_10_second_limit(ags):
+    seen = []
+
+    class Session:
+        def _call(self, url, **kw):
+            seen.append(kw["timeout"].total)
+
+            @contextlib.asynccontextmanager
+            async def response():
+                async def text():
+                    return '{"id": "m1"}'
+                yield SimpleNamespace(status=200, text=text, headers={})
+
+            return response()
+
+        post = patch = _call
+
+    ags.http_session = Session()
+    payload = turn_card.render(turn_card.TurnCardState(turn_id="t"), now=0.0)
+
+    async def run():
+        assert await ags.post_discord_card("main", CHANNEL, payload) == ("m1", 200, None)
+        assert await ags.edit_discord_card("main", CHANNEL, "m1", payload) == (200, None)
+
+    asyncio.run(run())
+    assert seen == [10, 10]
+
+
+def test_a_stop_while_the_card_is_closing_does_not_discard_the_next_answer(ags):
+    async def scenario(w):
+        w.edit_answer = lambda: asyncio.Event().wait()
+        first = asyncio.get_running_loop().create_task(
+            w.turn(_assistant_tool(*_named(1)), _result("first answer")))
+        await w.settle()
+        assert await w.ags.interrupt_agent("main")     # the result is already read
+        await w.advance(3)
+        await first
+        await w.turn(_result("second answer"))
+        assert [a[1] for a in w.answers] == ["first answer", "second answer"]
+
+    _in_world(ags, scenario)

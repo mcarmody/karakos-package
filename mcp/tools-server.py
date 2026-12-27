@@ -560,14 +560,18 @@ CORE_TOOLS = [
                     "description": "Step number now in progress (from 1)"
                 },
                 "done": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Step number just finished (from 1)"
+                    "anyOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+                    ],
+                    "description": "Step number (or numbers) just finished"
                 },
                 "failed": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Step number that failed (from 1)"
+                    "anyOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+                    ],
+                    "description": "Step number (or numbers) that failed"
                 },
                 "note": {
                     "type": "string",
@@ -578,10 +582,6 @@ CORE_TOOLS = [
                     "type": "string",
                     "path_mode": "none",
                     "description": "Append a new step line"
-                },
-                "turn_id": {
-                    "type": "string",
-                    "description": "Running turn id (defaults to the shard's active turn)"
                 }
             }
         }
@@ -849,19 +849,16 @@ def checklist(args: dict) -> dict:
     if not agent:
         return {"status": "error", "error": "No agent identity (KARAKOS_AGENT unset)"}
 
-    turn_id = args.get("turn_id") or os.environ.get("KARAKOS_TURN_ID", "")
-    if not turn_id:
-        t_status, t_body = agent_server_request(
-            "GET", f"/agents/{urllib.parse.quote(agent, safe='')}/turn")
-        if t_status == 200 and t_body.get("turn_id"):
-            turn_id = str(t_body["turn_id"])
-        else:
-            return {
-                "status": "error",
-                "error": t_body.get("error") or "No running turn for this checklist update",
-            }
+    # The turn comes from the server, never from the call.
+    t_status, t_body = agent_server_request(
+        "GET", f"/agents/{urllib.parse.quote(agent, safe='')}/turn")
+    if t_status != 200 or not t_body.get("turn_id"):
+        return {
+            "status": "error",
+            "error": t_body.get("error") or "No running turn for this checklist update",
+        }
 
-    payload = {"agent": agent, "turn_id": turn_id}
+    payload = {"agent": agent, "turn_id": str(t_body["turn_id"])}
     for key in ("title", "steps", "start", "done", "failed", "add", "note"):
         if key in args and args[key] is not None:
             payload[key] = args[key]

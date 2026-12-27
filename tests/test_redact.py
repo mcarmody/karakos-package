@@ -169,7 +169,7 @@ def test_token_split_by_the_detail_truncation_is_still_masked(ags):
     cmd = "y" * 80 + " " + GH
     line = ags.describe_tool_call("Bash", {"command": cmd})
     assert GH[:8] not in line and "ghp_" not in line
-    assert ags.summarize_tool_call("Bash", {"command": cmd}).startswith("-# ⚙ Bash — ")
+    assert line.startswith("⚙ Bash — ")
 
 
 def test_write_turn_event_stores_masked_text(harness):
@@ -219,7 +219,7 @@ def test_harness_turn_surfaces_masked_and_loop_unchanged(harness):
     assert any("Bash" in r["content"] for r in rows)
     card_payloads = [json.dumps(c["payload"], ensure_ascii=False) for c in h.card_posts + h.card_edits]
     assert card_payloads and all("q" * 30 not in p and GH not in p for p in card_payloads)
-    assert any("Bash" in p for p in card_payloads)
+    assert all("curl" not in p for p in card_payloads)
     # the loop acted on the unredacted event: the recorded response is untouched
     assert queue[0]["response"] and GH in queue[0]["response"]
     # and the stream log tee is masked but still one valid JSON event per line

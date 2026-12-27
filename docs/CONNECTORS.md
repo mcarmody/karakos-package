@@ -107,9 +107,7 @@ The invite link asks for: view channels, send messages, send messages in
 threads, embed links, attach files, read message history, add reactions and
 manage channels (so that setup can create a channel; you can remove it in the
 server's role settings afterwards). It never asks for Administrator. Scopes:
-`bot applications.commands`. The threads option in
-[DISCORD_SETUP.md](DISCORD_SETUP.md) also needs "Create Public Threads", which
-the invite does not include.
+`bot applications.commands`.
 
 ## GitHub
 

@@ -1,20 +1,22 @@
 """One Discord Components V2 checklist card per turn (stdlib only).
 
 Replaces the per-tool-call text lines in Discord with a single message that is
-created on the first tool call of a turn, edited in place at most every 5
-seconds while the turn runs, and edited immediately into its final state when
-the turn ends.
+posted on the first tool call or checklist update of a turn, edited in place at
+most every 5 seconds while the turn runs, and edited at once into its final
+state when the turn ends.
 
 Pure data and rendering live here (`ChecklistItem`, `TurnCardState`, `render`,
-`apply_checklist_update`). `TurnCardController` handles timing, coalescing,
-HTTP 429 backoff, persistence hooks, and error isolation with injectable
-clocks and callbacks so tests never talk to Discord.
+`apply_checklist_update`, `plain_step`). `TurnCardController` owns one worker
+task per card, the only code that calls Discord: the turn loop changes the
+state and wakes the worker, and never waits for a request. Clocks and callbacks
+are injectable so tests never talk to Discord.
 """
 from __future__ import annotations
 
 import asyncio
 import copy
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -45,13 +47,25 @@ MAX_CHARS = 4000
 WINDOW_THRESHOLD = 10
 WINDOW_BEFORE = 2
 WINDOW_AFTER = 3
+MAX_ITEMS = 40
+MAX_STEP_CHARS = 60
+
+# How long the end of a turn waits for the final edit before the answer goes out.
+FINAL_WAIT_S = 3.0
+# Waits before the 5 further tries at a final state, about 2 minutes in all.
+FINAL_RETRY_DELAYS = (3.0, 7.0, 15.0, 30.0, 60.0)
+MAX_RETRY_AFTER_S = 300.0
+# The message is gone, or the bot may not touch it: stop trying.
+GONE_STATUSES = (403, 404)
 
 STOP_CUSTOM_ID_PREFIX = "kcard:stop:"
 ZWSP = "\u200b"
 
 VALID_ITEM_STATUSES = ("pending", "active", "done", "failed")
-VALID_CARD_STATUSES = ("working", "waiting", "done", "partial", "stopped")
-FINAL_STATUSES = ("done", "partial", "stopped")
+VALID_CARD_STATUSES = ("working", "waiting", "done", "partial", "stopped", "asked")
+FINAL_STATUSES = ("done", "partial", "stopped", "asked")
+STOP_RESTART = "restart"
+STOP_ENDED = "ended"
 
 _MD_SPECIAL = ("\\", "*", "_", "~", "|", "[", "]", ">", "#")
 
@@ -95,20 +109,61 @@ def format_duration(seconds: Optional[float]) -> str:
     return f"{h} h {rem} min"
 
 
-def format_ago(seconds: float) -> str:
-    """Relative time phrase for footers: 'just now', 'a minute ago', '2 minutes ago'."""
-    s = max(0, int(seconds))
-    if s < 45:
-        return "just now"
-    m = max(1, round(s / 60))
-    if m == 1:
-        return "a minute ago"
-    if m < 60:
-        return f"{m} minutes ago"
-    h = max(1, round(m / 60))
-    if h == 1:
-        return "an hour ago"
-    return f"{h} hours ago"
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def plain_step(tool_name: Any, tool_input: Any) -> Optional[str]:
+    """The card's words for one tool call, or None for a call the card neither
+    shows nor counts. Secrets are masked before anything is cut short. A shell
+    command is never shown."""
+    name = str(tool_name or "unknown")
+    if name.endswith("checklist") or name == "TodoWrite":
+        return None
+    data = tool_input if isinstance(tool_input, dict) else {}
+
+    def arg(*keys: str) -> str:
+        for key in keys:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return " ".join(redact.redact_text(value).split())
+        return ""
+
+    def file_name() -> str:
+        path = arg("file_path", "notebook_path", "path").replace("\\", "/")
+        return path.rstrip("/").rsplit("/", 1)[-1]
+
+    if name in ("Read", "NotebookRead"):
+        text = f"Reading {file_name() or 'a file'}"
+    elif name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        text = f"Changing {file_name() or 'a file'}"
+    elif name == "Bash":
+        text = arg("description") or "Running a command"
+    elif name in ("Grep", "Glob", "LS"):
+        text = "Searching the files"
+    elif name == "WebSearch":
+        query = arg("query")
+        lead = "Searching the web"
+        if not query:
+            return lead
+        lead += " for “"
+        return f"{lead}{_clip(query, MAX_STEP_CHARS - len(lead) - 1)}”"
+    elif name == "WebFetch":
+        url = arg("url")
+        try:
+            host = urllib.parse.urlparse(url if "://" in url else f"//{url}").hostname
+        except ValueError:
+            host = None
+        text = f"Reading {host or 'a web page'}"
+    elif name in ("Task", "Agent"):
+        text = "Handing a part to a helper"
+    else:
+        parts = name.split("__", 2)
+        if len(parts) == 3 and parts[0] == "mcp":
+            text = "Using " + " ".join(parts[2].replace("_", " ").replace("-", " ").split())
+        else:
+            text = f"Using {name}"
+    return _clip(text, MAX_STEP_CHARS)
 
 
 def stop_custom_id(turn_id: str) -> str:
@@ -175,6 +230,8 @@ class TurnCardState:
     asked_at: Optional[float] = None
     question: str = ""
     stopped_by: str = ""
+    stop_reason: str = ""     # "" | STOP_RESTART | STOP_ENDED
+    ask_question: Optional[str] = None   # a non-blocking `ask` still open
     message_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -192,6 +249,8 @@ class TurnCardState:
             "asked_at": self.asked_at,
             "question": self.question,
             "stopped_by": self.stopped_by,
+            "stop_reason": self.stop_reason,
+            "ask_question": self.ask_question,
             "message_id": self.message_id,
         }
 
@@ -216,8 +275,20 @@ class TurnCardState:
             asked_at=data.get("asked_at"),
             question=str(data.get("question") or ""),
             stopped_by=str(data.get("stopped_by") or ""),
+            stop_reason=str(data.get("stop_reason") or ""),
+            ask_question=data.get("ask_question"),
             message_id=data.get("message_id"),
         )
+
+
+def _is_step_number(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _step_numbers(value: Any) -> List[int]:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
 
 
 def validate_checklist_update(args: Dict[str, Any]) -> Optional[str]:
@@ -237,11 +308,16 @@ def validate_checklist_update(args: Dict[str, Any]) -> Optional[str]:
             return "steps must be a list of non-empty strings"
         if not (2 <= len(steps) <= 12):
             return "steps must have 2 to 12 lines"
-    for key in ("start", "done", "failed"):
+    start = args.get("start")
+    if start is not None and not _is_step_number(start):
+        return "start must be a step number starting from 1"
+    for key in ("done", "failed"):
         val = args.get(key)
-        if val is not None:
-            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
-                return f"{key} must be a step number starting from 1"
+        if val is None:
+            continue
+        numbers = val if isinstance(val, list) else [val]
+        if not numbers or not all(_is_step_number(n) for n in numbers):
+            return f"{key} must be a step number starting from 1, or a list of them"
     add = args.get("add")
     if add is not None:
         if not isinstance(add, str) or not add.strip():
@@ -253,64 +329,60 @@ def validate_checklist_update(args: Dict[str, Any]) -> Optional[str]:
 
 
 def apply_checklist_update(state: TurnCardState, args: Dict[str, Any], now: float) -> Optional[str]:
-    """Apply a validated checklist update to `state`. Returns error string or None."""
+    """Apply a checklist update to `state`, all of it or nothing. Returns an
+    error string, with `state` untouched, or None."""
     err = validate_checklist_update(args)
     if err:
         return err
 
-    if args.get("title") is not None:
-        state.title = args["title"].strip()
-
+    # Build the list as it will be, and check every number against it first.
     if args.get("steps") is not None:
-        state.items = [ChecklistItem(text=s.strip(), status="pending") for s in args["steps"]]
-
+        items = [ChecklistItem(text=s.strip(), status="pending") for s in args["steps"]]
+    else:
+        items = [copy.copy(it) for it in state.items]
     if args.get("add") is not None:
-        state.items.append(ChecklistItem(text=args["add"].strip(), status="pending"))
+        items.append(ChecklistItem(text=args["add"].strip(), status="pending"))
+    if len(items) > MAX_ITEMS:
+        return f"a checklist holds at most {MAX_ITEMS} steps"
 
-    note = args.get("note")
+    start = args.get("start")
+    done = _step_numbers(args.get("done"))
+    failed = _step_numbers(args.get("failed"))
+    for number in _step_numbers(start) + done + failed:
+        if not items:
+            return "no checklist steps yet; provide steps first"
+        if number > len(items):
+            return f"step {number} is out of range (1 to {len(items)})"
 
-    def _get(idx_1based: int) -> Tuple[Optional[ChecklistItem], Optional[str]]:
-        if not state.items:
-            return None, "no checklist steps yet; provide steps first"
-        if idx_1based < 1 or idx_1based > len(state.items):
-            return None, f"step {idx_1based} is out of range (1 to {len(state.items)})"
-        return state.items[idx_1based - 1], None
-
-    if args.get("start") is not None:
-        item, err = _get(args["start"])
-        if err:
-            return err
-        for other in state.items:
+    if start is not None:
+        item = items[start - 1]
+        for other in items:
             if other is not item and other.status == "active":
                 other.status = "pending"
         item.status = "active"
         if item.started_at is None:
             item.started_at = now
-        if note is not None:
-            item.detail = note.strip()
+    for numbers, status in ((done, "done"), (failed, "failed")):
+        for number in numbers:
+            item = items[number - 1]
+            item.status = status
+            if item.ended_at is None:
+                item.ended_at = now
+            item.detail = ""
 
-    if args.get("done") is not None:
-        item, err = _get(args["done"])
-        if err:
-            return err
-        item.status = "done"
-        if item.ended_at is None:
-            item.ended_at = now
-        item.detail = ""
-        if note is not None:
-            item.note = note.strip()
+    note = args.get("note")
+    if note is not None:
+        # One step gets the note: the failed one, else the done one, else the started one.
+        if failed:
+            items[failed[0] - 1].note = note.strip()
+        elif done:
+            items[done[0] - 1].note = note.strip()
+        elif start is not None:
+            items[start - 1].detail = note.strip()
 
-    if args.get("failed") is not None:
-        item, err = _get(args["failed"])
-        if err:
-            return err
-        item.status = "failed"
-        if item.ended_at is None:
-            item.ended_at = now
-        item.detail = ""
-        if note is not None:
-            item.note = note.strip()
-
+    if args.get("title") is not None:
+        state.title = args["title"].strip()
+    state.items = items
     if state.status == "waiting":
         state.status = "working"
         state.question = ""
@@ -438,6 +510,10 @@ def _build_container(state: TurnCardState, now: float,
             heading = "**Working**"
             noun = "step" if state.step_count == 1 else "steps"
             sub = f"-# {state.step_count} {noun} so far"
+    elif eff == "asked":
+        accent = ACCENT_ASK
+        heading = f"**{title_safe}**" if title_safe else "**Waiting for you**"
+        sub = "-# Asked you a question. The work goes on when you answer."
     elif eff == "waiting":
         accent = ACCENT_ASK
         heading = f"**{title_safe}**" if title_safe else "**Waiting for you**"
@@ -463,12 +539,19 @@ def _build_container(state: TurnCardState, now: float,
     else:  # stopped
         accent = ACCENT_STOP
         heading = f"**Stopped: {title_safe}**" if title_safe else "**Stopped**"
-        who = safe_text(state.stopped_by or "Owner", 60)
+        if state.stop_reason == STOP_RESTART:
+            why = "A restart stopped it"
+        elif state.stop_reason == STOP_ENDED:
+            why = "It ended unexpectedly"
+        elif state.stopped_by:
+            why = f"{safe_text(state.stopped_by, 60)} stopped it"
+        else:
+            why = "Stopped by request"
         if items:
-            sub = f"-# {who} stopped it, {done} of {total} done"
+            sub = f"-# {why}, {done} of {total} done"
         else:
             noun = "step" if state.step_count == 1 else "steps"
-            sub = f"-# {who} stopped it, {state.step_count} {noun}"
+            sub = f"-# {why}, {state.step_count} {noun}"
 
     children: List[Dict[str, Any]] = [
         {"type": COMP_TEXT_DISPLAY, "content": f"{heading}\n{sub}"},
@@ -485,22 +568,23 @@ def _build_container(state: TurnCardState, now: float,
         if step_body:
             children.append({"type": COMP_TEXT_DISPLAY, "content": step_body})
 
-    if eff == "waiting":
+    if eff in ("waiting", "asked"):
         children.append({"type": COMP_SEPARATOR, "divider": True, "spacing": 1})
         q_text = safe_text(state.question, body_limit)
         if q_text:
             children.append({"type": COMP_TEXT_DISPLAY, "content": f"> {q_text}"})
-        asked_base = state.asked_at if state.asked_at is not None else now
-        children.append({
-            "type": COMP_TEXT_DISPLAY,
-            "content": f"-# Asked {format_ago(now - asked_base)}",
-        })
+        if eff == "waiting":
+            asked_base = state.asked_at if state.asked_at is not None else now
+            children.append({
+                "type": COMP_TEXT_DISPLAY,
+                "content": f"-# Asked <t:{int(asked_base)}:R>",
+            })
     elif eff == "working":
         if items:
             children.append({"type": COMP_SEPARATOR, "divider": True, "spacing": 1})
         children.append({
             "type": COMP_TEXT_DISPLAY,
-            "content": f"-# Started {format_ago(now - state.started_at)}",
+            "content": f"-# Started <t:{int(state.started_at)}:R>",
         })
         children.append({
             "type": COMP_ACTION_ROW,
@@ -571,13 +655,16 @@ def text_length(payload: Dict[str, Any]) -> int:
 
 
 class TurnCardController:
-    """Manages one turn's Discord checklist card with throttling and backoff.
+    """One turn's card and the worker task that sends it.
 
-    - Creates the card on the first tool call of the turn.
-    - Edits at most once every `min_interval` seconds (default 5.0), coalescing
-      all intermediate changes into a single edit.
-    - Edits immediately for final states (`done`, `partial`, `stopped`).
-    - Honours HTTP 429 `retry_after` without dropping updates.
+    Every change raises `version`; the worker sends the newest state until
+    `sent_version` has caught up. It is the only code that calls Discord, so
+    there is never more than one request on its way, and none is cancelled.
+
+    - Posts once something is worth showing (a tool call or a checklist update).
+    - Edits at most once every `min_interval` seconds, and obeys `retry_after`.
+    - The final state goes out at once. A 429, a 5xx or a lost connection gets
+      5 more tries over about 2 minutes; 403 and 404 end it.
     - Never raises into the turn loop and never logs message text.
     """
 
@@ -595,9 +682,6 @@ class TurnCardController:
         wall_clock: Callable[[], float] = time.time,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
         min_interval: float = 5.0,
-        max_retry_wait: float = 15.0,
-        target_fn: Optional[Callable[[], str]] = None,
-        on_first_post: Optional[Callable[[Optional[str]], None]] = None,
     ):
         self.turn_id = turn_id
         self.agent = agent
@@ -610,9 +694,6 @@ class TurnCardController:
         self._wall_clock = wall_clock
         self._sleep_fn = sleep_fn
         self.min_interval = min_interval
-        self.max_retry_wait = max_retry_wait
-        self._target_fn = target_fn
-        self._on_first_post = on_first_post
 
         self.state = TurnCardState(
             turn_id=turn_id,
@@ -621,15 +702,38 @@ class TurnCardController:
             status="working",
             started_at=wall_clock(),
         )
-        self.posted_channel_id: Optional[str] = None
         self.message_id: Optional[str] = None
+        self.posted_channel_id: Optional[str] = None
         self.finalized = False
-        self._dirty = False
-        self._last_edit_at: Optional[float] = None
-        self._retry_not_before: float = 0.0
-        self._post_retry_after: float = 0.0
-        self._flush_task: Optional[asyncio.Task] = None
-        self._io_lock = asyncio.Lock()
+        self.version = 0
+        self.sent_version = 0
+        self.wanted = False       # something is worth showing, so a card exists or will
+        self.gone = False         # Discord answered 403 or 404
+        self._asks: Dict[str, str] = {}
+        self._wake = asyncio.Event()
+        self._worker: Optional[asyncio.Task] = None
+        self._persist_lock = asyncio.Lock()
+        self._next_at = 0.0           # earliest next running-turn request
+        self._retry_at = 0.0          # Discord's retry_after
+        self._final_retry_at = 0.0
+        self._final_failures = 0
+        self._final_stored = False
+        self._post_unsure = False     # a failed post may still have made the message
+
+    @classmethod
+    def restore(cls, state: TurnCardState, **kwargs: Any) -> "TurnCardController":
+        """A card read back after a restart, in its final state, to be edited."""
+        card = cls(state.turn_id, state.agent, state.channel_id, **kwargs)
+        card.state = state
+        card.message_id = state.message_id
+        card.posted_channel_id = state.channel_id
+        card.finalized = card.wanted = card._final_stored = True
+        card._changed()
+        return card
+
+    @property
+    def worker(self) -> Optional[asyncio.Task]:
+        return self._worker
 
     def _warn(self, msg: str) -> None:
         if self._log is not None:
@@ -638,236 +742,226 @@ class TurnCardController:
             except Exception:
                 pass
 
-    def _snapshot(self) -> TurnCardState:
-        return copy.deepcopy(self.state)
-
     async def _persist(self, db_status: str) -> None:
         if self._persist_fn is None:
             return
-        try:
-            await self._persist_fn(self._snapshot(), db_status)
-        except Exception as e:
-            self._warn(f"turn card persist failed turn={self.turn_id}: {type(e).__name__}")
+        async with self._persist_lock:     # writes land in the order asked for
+            if self.gone:
+                db_status = "closed"
+            try:
+                await self._persist_fn(copy.deepcopy(self.state), db_status)
+            except Exception as e:
+                self._warn(f"turn card persist failed turn={self.turn_id}: {type(e).__name__}")
 
-    def _cancel_timer(self) -> None:
-        if self._flush_task is not None and not self._flush_task.done():
-            self._flush_task.cancel()
-        self._flush_task = None
+    # -- changes (none of these waits for Discord) ---------------------------
 
-    def _schedule_flush(self, delay: float) -> None:
-        if self.finalized:
+    def _changed(self) -> None:
+        self.version += 1
+        if not self.wanted or self.gone:
             return
-        if self._flush_task is not None and not self._flush_task.done():
-            return
-        self._flush_task = asyncio.create_task(self._delayed_flush(max(0.0, delay)))
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.get_running_loop().create_task(self._work())
+        self._wake.set()
 
-    async def _delayed_flush(self, delay: float) -> None:
-        try:
-            if delay > 0:
-                await self._sleep_fn(delay)
-            await self._flush_now()
-        except asyncio.CancelledError:
-            return
-        except Exception as e:
-            self._warn(f"turn card delayed flush failed turn={self.turn_id}: {type(e).__name__}")
-
-    async def _post_card(self) -> bool:
-        """Create the initial Discord card message. Returns True on success."""
-        if self.message_id is not None:
-            return True
-        now_m = self._clock()
-        if now_m < self._post_retry_after:
-            return False
-        target = self._target_fn() if self._target_fn is not None else self.channel_id
-        payload = render(self.state, self._wall_clock())
-        try:
-            msg_id, status, retry_after = await self._post_fn(target, payload)
-        except Exception as e:
-            self._warn(f"turn card post error turn={self.turn_id} channel={target}: {type(e).__name__}")
-            self._post_retry_after = self._clock() + self.min_interval
-            return False
-
-        if status == 429:
-            wait = min(self.max_retry_wait, max(0.0, float(retry_after or self.min_interval)))
-            self._warn(f"turn card post 429 turn={self.turn_id} retry_after={wait}")
-            self._retry_not_before = self._clock() + wait
-            self._post_retry_after = self._retry_not_before
-            self._dirty = True
-            self._schedule_flush(wait)
-            return False
-
-        if msg_id and status in (200, 201):
-            self.message_id = str(msg_id)
-            self.posted_channel_id = str(target)
-            self.state.message_id = self.message_id
-            self.state.channel_id = self.posted_channel_id
-            self._last_edit_at = self._clock()
-            self._dirty = False
-            await self._persist("open")
-            if self._on_first_post is not None:
-                try:
-                    self._on_first_post(self.message_id)
-                except Exception:
-                    pass
-            return True
-
-        self._warn(f"turn card post failed turn={self.turn_id} channel={target} status={status}")
-        self._post_retry_after = self._clock() + self.min_interval
-        return False
-
-    async def _edit_card(self, db_status: str = "open") -> bool:
-        """Edit the existing card message. Returns True on success."""
-        if not self.message_id or not self.posted_channel_id:
-            return False
-        payload = render(self.state, self._wall_clock())
-        try:
-            status, retry_after = await self._edit_fn(
-                self.posted_channel_id, self.message_id, payload)
-        except Exception as e:
-            self._warn(f"turn card edit error turn={self.turn_id} msg={self.message_id}: {type(e).__name__}")
-            return False
-
-        if status == 429:
-            wait = min(self.max_retry_wait, max(0.0, float(retry_after or self.min_interval)))
-            self._warn(f"turn card edit 429 turn={self.turn_id} msg={self.message_id} retry_after={wait}")
-            self._retry_not_before = self._clock() + wait
-            self._dirty = True
-            if not self.finalized:
-                self._schedule_flush(wait)
-            return False
-
-        if 200 <= status < 300:
-            self._last_edit_at = self._clock()
-            self._dirty = False
-            await self._persist(db_status)
-            return True
-
-        self._warn(f"turn card edit failed turn={self.turn_id} msg={self.message_id} status={status}")
-        return False
-
-    async def _flush_now(self) -> None:
-        async with self._io_lock:
-            if self.finalized or not self._dirty:
-                return
-            if self.message_id is None:
-                await self._post_card()
-                return
-            now_m = self._clock()
-            wait = max(
-                0.0,
-                (self._last_edit_at + self.min_interval - now_m) if self._last_edit_at is not None else 0.0,
-                self._retry_not_before - now_m,
-            )
-            if wait > 0:
-                self._schedule_flush(wait)
-                return
-            await self._edit_card(db_status="open")
-
-    async def _request_update(self) -> None:
-        if self.finalized:
-            return
-        self._dirty = True
-        async with self._io_lock:
-            if self.message_id is None:
-                await self._post_card()
-                return
-            now_m = self._clock()
-            wait = max(
-                0.0,
-                (self._last_edit_at + self.min_interval - now_m) if self._last_edit_at is not None else 0.0,
-                self._retry_not_before - now_m,
-            )
-            if wait <= 0:
-                self._cancel_timer()
-                await self._edit_card(db_status="open")
-            else:
-                self._schedule_flush(wait)
-
-    async def on_tool_call(self, description: str) -> None:
-        """Record a tool call. First call creates the card."""
-        if self.finalized:
-            return
-        self.state.step_count += 1
-        self.state.last_step = description
+    def _leave_waiting(self) -> None:
         if self.state.status == "waiting":
             self.state.status = "working"
             self.state.question = ""
             self.state.asked_at = None
-        # Attach detail to active checklist item when present.
+
+    async def on_tool_call(self, description: Optional[str]) -> None:
+        """Record a tool call. None (a call the card does not show) is ignored."""
+        if self.finalized or not description:
+            return
+        self.state.step_count += 1
+        self.state.last_step = description
+        self._leave_waiting()
         for item in self.state.items:
             if item.status == "active":
                 item.detail = description
                 break
-        await self._request_update()
+        self.wanted = True
+        self._changed()
 
     async def apply_checklist(self, args: Dict[str, Any]) -> Optional[str]:
-        """Apply a checklist tool update and push/schedule a card edit."""
+        """Apply a checklist tool update. A refused one changes nothing."""
         if self.finalized:
             return "turn is not running"
         err = apply_checklist_update(self.state, args, self._wall_clock())
         if err:
             return err
-        await self._request_update()
+        self.wanted = True
+        self._changed()
         return None
 
-    async def set_waiting(self, question: str) -> None:
-        """Switch the card to 'waiting for you' with the question."""
+    async def set_waiting(self, question: str, *, ask_id: Optional[str] = None) -> None:
+        """Switch to 'waiting for you'. `ask_id` marks a non-blocking `ask`, whose
+        question stays open after the turn ends."""
         if self.finalized:
             return
+        question = str(question or "")
+        if ask_id is not None:
+            self._asks[ask_id] = question
+            self.state.ask_question = question
         self.state.status = "waiting"
-        self.state.question = str(question or "")
+        self.state.question = question
         self.state.asked_at = self._wall_clock()
-        await self._request_update()
+        self.wanted = True
+        self._changed()
+
+    async def ask_failed(self, ask_id: str) -> None:
+        """A non-blocking `ask` was refused: no question is open because of it."""
+        if self.finalized or self._asks.pop(ask_id, None) is None:
+            return
+        self.state.ask_question = next(reversed(self._asks.values()), None)
+        self._leave_waiting()
+        self._changed()
 
     async def resume_working(self) -> None:
         """Return from 'waiting' to 'working' after the user answers."""
         if self.finalized or self.state.status != "waiting":
             return
-        self.state.status = "working"
-        self.state.question = ""
-        self.state.asked_at = None
-        await self._request_update()
+        self._leave_waiting()
+        self._changed()
 
     def mark_stopped(self, stopped_by: str) -> None:
-        """Pre-mark who stopped this turn before interrupt_agent tears it down."""
-        self.state.stopped_by = str(stopped_by or "Owner")
+        """Note who asked for the stop, before the turn is torn down."""
+        self.state.stopped_by = str(stopped_by or "")
 
-    async def finalize(self, status: str, *, stopped_by: Optional[str] = None) -> None:
-        """Immediately edit the card to its final state (if one was created)."""
+    def unmark_stopped(self) -> None:
+        """The stop did not happen."""
+        self.state.stopped_by = ""
+
+    async def finalize(self, outcome: str = "done", *, stopped_by: Optional[str] = None,
+                       wait: float = FINAL_WAIT_S) -> None:
+        """Set the final state and wait up to `wait` seconds for it to be sent.
+
+        `outcome`: "done" (the turn ended by itself), "stopped" (by request),
+        "restart" (a restart cut it off) or "ended" (it ended unexpectedly).
+        The worker goes on in the background after the wait."""
         if self.finalized:
             return
-        self.finalized = True
-        self._cancel_timer()
-
+        state = self.state
         if stopped_by is not None:
-            self.state.stopped_by = str(stopped_by or "Owner")
-
-        if status == "stopped" or self.state.stopped_by:
-            final_status = "stopped"
-        elif status == "done" and self.state.items and any(it.status != "done" for it in self.state.items):
-            final_status = "partial"
-        elif status in FINAL_STATUSES:
-            final_status = status
+            state.stopped_by = str(stopped_by)
+        if outcome in ("stopped", STOP_RESTART, STOP_ENDED):
+            state.status = "stopped"
+            state.stop_reason = "" if outcome == "stopped" else outcome
+            state.question = ""
+        elif state.ask_question is not None:
+            state.status = "asked"
+            state.question = state.ask_question
         else:
-            final_status = "partial" if (self.state.items and any(it.status != "done" for it in self.state.items)) else "done"
-
-        self.state.status = final_status
-        self.state.ended_at = self._wall_clock()
-        self.state.question = ""
-
-        if self.message_id is None:
+            open_items = any(it.status != "done" for it in state.items)
+            state.status = "partial" if open_items else "done"
+            state.question = ""
+        state.ended_at = self._wall_clock()
+        self.finalized = True
+        if not self.wanted or self.gone:
             return
 
-        async with self._io_lock:
-            for _ in range(3):
-                now_m = self._clock()
-                wait = self._retry_not_before - now_m
-                if wait > 0:
-                    await self._sleep_fn(min(wait, self.max_retry_wait))
-                ok = await self._edit_card(db_status="closed")
-                if ok:
+        self._final_stored = True
+        self._changed()
+        worker = self._worker
+        await self._persist("open")      # stored before the worker's first try
+        if wait <= 0 or worker is None or worker.done():
+            return
+        timer = asyncio.ensure_future(self._sleep_fn(wait))
+        try:
+            await asyncio.wait({worker, timer}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+
+    # -- the worker ------------------------------------------------------------
+
+    async def _work(self) -> None:
+        while not self.gone:
+            self._wake.clear()
+            if self.version <= self.sent_version:
+                if self.finalized:
                     return
-                if self._retry_not_before <= self._clock():
-                    break
-            # Still mark closed in DB so restart recovery doesn't re-edit forever.
+                await self._wake.wait()
+                continue
+            hold = self._final_retry_at if self.finalized else self._next_at
+            delay = max(hold, self._retry_at) - self._clock()
+            if delay > 0.001:
+                await self._pause(delay)
+                continue
+            if not await self._send():
+                return
+
+    async def _pause(self, delay: float) -> None:
+        """Sleep, but look again when the state changes (the turn may have ended)."""
+        timer = asyncio.ensure_future(self._sleep_fn(delay))
+        waker = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait({timer, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            waker.cancel()
+
+    async def _send(self) -> bool:
+        """One request with the newest state. False ends the worker."""
+        if self.finalized and not self._final_stored:
+            self._final_stored = True
+            await self._persist("open")
+        version, final = self.version, self.finalized
+        posting = self.message_id is None
+        msg_id: Optional[str] = None
+        retry_after: Optional[float] = None
+        try:
+            payload = render(self.state, self._wall_clock())
+            if posting:
+                # A repeat of a post that did reach Discord returns that message.
+                payload = {**payload, "nonce": self.turn_id[:25], "enforce_nonce": True}
+                msg_id, status, retry_after = await self._post_fn(self.channel_id, payload)
+                if 200 <= status < 300 and not msg_id:
+                    status = 0
+            else:
+                status, retry_after = await self._edit_fn(
+                    self.posted_channel_id, self.message_id, payload)
+        except Exception as e:
+            self._warn(f"turn card request error turn={self.turn_id}: {type(e).__name__}")
+            status = 0
+        self._next_at = self._clock() + self.min_interval
+        verb = "post" if posting else "edit"
+
+        if 200 <= status < 300:
+            if posting:
+                self.message_id = str(msg_id)
+                self.posted_channel_id = self.channel_id
+                self.state.message_id = self.message_id
+                # An earlier try may have made this message with older content.
+                self.sent_version = version - 1 if self._post_unsure else version
+            else:
+                self.sent_version = version
+            done = final and self.sent_version >= self.version
+            await self._persist("closed" if done else "open")
+            return True
+
+        if status in GONE_STATUSES:
+            self._warn(f"turn card {verb} status={status} turn={self.turn_id}; giving up")
+            self.gone = True
             await self._persist("closed")
+            return False
+
+        self._warn(f"turn card {verb} failed turn={self.turn_id} "
+                   f"msg={self.message_id} status={status}")
+        if posting and (status == 0 or status >= 500):
+            self._post_unsure = True
+        if status == 429:
+            wait = float(retry_after) if retry_after is not None else self.min_interval
+            self._retry_at = self._clock() + min(MAX_RETRY_AFTER_S, max(0.0, wait))
+        elif not (status == 0 or status >= 500):
+            # Discord refuses this payload; sending it again cannot help.
+            if final:
+                return False
+            self.sent_version = version
+            return True
+        if final:
+            if self._final_failures >= len(FINAL_RETRY_DELAYS):
+                self._warn(f"turn card final state not sent turn={self.turn_id}")
+                return False
+            self._final_retry_at = self._clock() + FINAL_RETRY_DELAYS[self._final_failures]
+            self._final_failures += 1
+        return True

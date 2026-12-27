@@ -1,13 +1,11 @@
-"""Long-turn threads (step 6.2): the tool-line branch of the turn loop with a
-patched clock and a recording stub for Discord's REST calls. No network."""
+"""Link-preview suppression (step 6.2), and `ux.threads`, which is still
+accepted and opens nothing. A recording stub for Discord's REST calls."""
 import asyncio
 import importlib.util
 import json
-import logging
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -87,93 +85,33 @@ class Resp:
 
 
 class FakeRest:
-    def __init__(self, thread_status=201):
-        self.thread_status, self.calls = thread_status, []
+    def __init__(self):
+        self.calls = []
 
     def post(self, url, **kw):
         self.calls.append((url, kw.get("json")))
-        return Resp(self.thread_status, {"id": "T-1"})
+        return Resp(201, {"id": "T-1"})
 
 
-def drive(ags, monkeypatch, n, *, ux, channel_id=CHANNEL, rest=None, step=6.0, listed=True):
-    ags.channels_config = {"channels": ({"general": {"id": CHANNEL, "ux": ux}} if listed else {})}
-    posted = []
+def test_threads_key_is_accepted_and_opens_no_thread(ags):
+    ags.channels_config = {"channels": {"general": {
+        "id": CHANNEL, "ux": {"threads": {"after_s": 0}}}}}
+    cards = []
 
-    async def fake_post(agent, cid, content, reply_to=None, dead_letter=False,
-                        queue_message_id=None):
-        posted.append((cid, content))
-        return f"msg-{len(posted)}"
+    async def fake_card_post(agent, cid, payload):
+        cards.append(cid)
+        return "card-1", 200, None
 
-    ags.post_to_discord = fake_post
-    ags.http_session = rest or FakeRest()
-    t = {"n": -1}
+    async def fake_card_edit(agent, cid, mid, payload):
+        return 200, None
 
-    def clock():
-        t["n"] += 1
-        return t["n"] * step
-
-    monkeypatch.setattr(sys.modules["turn_loop"], "time", SimpleNamespace(monotonic=clock))
-    ags.agent_processes["amos"] = FakeProc(FakeStdout(stream(n)))
-    asyncio.run(ags.read_agent_response("amos", channel_id, ["m1"]))
-    return posted, ags.http_session
-
-
-def test_below_threshold_everything_stays_in_channel(ags, monkeypatch):
-    posted, rest = drive(ags, monkeypatch, 6, ux={"threads": {"after_s": 600}})
-    assert [c for c, _ in posted] == [CHANNEL] * 6 and rest.calls == []
-
-
-def test_after_threshold_one_thread_on_first_line_and_later_lines_go_there(ags, monkeypatch):
-    posted, rest = drive(ags, monkeypatch, 14, ux={"threads": {"after_s": 60}})
-    assert len(rest.calls) == 1
-    url, body = rest.calls[0]
-    assert url.endswith(f"/channels/{CHANNEL}/messages/msg-1/threads")
-    assert body["auto_archive_duration"] == 60 and body["name"].startswith("Working on: ")
-    chans = [c for c, _ in posted]
-    assert chans == [CHANNEL] * 9 + ["T-1"] * 5
-    assert ags.ux_threads.get("T-1") == CHANNEL
-
-
-def test_line_13_posts_in_thread_mode_but_not_in_channel_mode(ags, monkeypatch):
-    posted, _ = drive(ags, monkeypatch, 16, ux={"threads": {"after_s": 60}})
-    assert len(posted) == 16
-    ags2_posted, rest = drive(ags, monkeypatch, 16, ux={"threads": False})
-    assert len(ags2_posted) == 12 and rest.calls == []
-
-
-def test_max_lines_caps_thread_mode(ags, monkeypatch):
-    posted, _ = drive(ags, monkeypatch, 30, ux={"threads": {"after_s": 60, "max_lines": 15}})
-    assert len(posted) == 15
-
-
-def test_403_on_creation_falls_back_to_channel_and_warns_once_per_hour(ags, monkeypatch, caplog):
-    clock = {"t": 1000.0}
-    ags._ux_now = lambda: clock["t"]
-    ux = {"threads": {"after_s": 60}}
-    with caplog.at_level(logging.WARNING):
-        posted, rest = drive(ags, monkeypatch, 14, ux=ux, rest=FakeRest(403))
-        assert len(rest.calls) == 1                       # no retry within the turn
-        assert [c for c, _ in posted] == [CHANNEL] * 12   # channel cap again
-        drive(ags, monkeypatch, 14, ux=ux, rest=FakeRest(403))
-        warns = [r for r in caplog.records if "cannot create thread" in r.getMessage()]
-        assert len(warns) == 1
-        clock["t"] += 3601
-        drive(ags, monkeypatch, 14, ux=ux, rest=FakeRest(400))
-        warns = [r for r in caplog.records if "cannot create thread" in r.getMessage()]
-        assert len(warns) == 2
-
-
-def test_channel_not_listed_under_that_id_never_creates_a_thread(ags, monkeypatch):
-    # A thread or DM id: not the id channels.json lists for any channel name.
-    ags.ux_threads["777"] = CHANNEL
-    posted, rest = drive(ags, monkeypatch, 14, ux={"threads": {"after_s": 60}},
-                         channel_id="777")
-    assert rest.calls == [] and {c for c, _ in posted} == {"777"} and len(posted) == 12
-
-
-def test_switch_off_is_the_old_path(ags, monkeypatch):
-    posted, rest = drive(ags, monkeypatch, 14, ux={})
-    assert len(posted) == 12 and rest.calls == []
+    ags.post_discord_card = fake_card_post
+    ags.edit_discord_card = fake_card_edit
+    ags.http_session = rest = FakeRest()
+    ags.agent_processes["amos"] = FakeProc(FakeStdout(stream(14)))
+    asyncio.run(ags.read_agent_response("amos", CHANNEL, ["m1"]))
+    assert cards == [CHANNEL] and rest.calls == []
+    assert ags.ux_config().for_channel("general").threads is not None
 
 
 # -- suppress embeds ---------------------------------------------------------------
