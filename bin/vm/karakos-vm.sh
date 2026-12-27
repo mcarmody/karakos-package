@@ -21,6 +21,9 @@
 #   karakos-vm.sh folders set ID --level look|change
 #   karakos-vm.sh folders remove ID
 #   karakos-vm.sh folders apply [--when-idle] [--progress-json]
+#   karakos-vm.sh folders requests --json
+#   karakos-vm.sh folders settle REQUEST_ID allowed FOLDER_ID [--later] | refused | failed
+#   karakos-vm.sh folders stops [--progress-json]
 #
 # Exit codes:
 #   0  done
@@ -79,6 +82,14 @@ SHARED_LIST="${APP_SUPPORT}/shared-folders.tsv"
 SHARED_APPLIED="${APP_SUPPORT}/shared-folders.applied.tsv"
 LIST_LOCK="${APP_SUPPORT}/shared-folders.lock"
 VM_LOCK="${APP_SUPPORT}/vm.lock"
+# Answers to folder requests that the machine has not confirmed.
+ANSWERS="${APP_SUPPORT}/folder-answers.tsv"
+ANSWER_MAX_AGE=$((48 * 3600))
+MACHINE_SECONDS="${KARAKOS_MACHINE_SECONDS:-15}"
+MACHINE_MAX_BYTES=65536
+NO_REQUESTS='{"requests":[],"stops":[]}'
+# The app reads this line: an empty answer then says nothing about the requests.
+NO_ANSWER="the virtual machine gave no answer about folder requests."
 GUEST_SHARED="${GUEST_HOME}/shared"
 MAX_FOLDERS=20
 TAB=$'\t'
@@ -166,7 +177,7 @@ die() {
 }
 
 usage() {
-    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 check_platform() {
@@ -1298,8 +1309,19 @@ wait_until_idle() {
 
 # --- The verbs ----------------------------------------------------------------
 
+# Whether the configuration $2 has the mount of the loaded folder $1.
+mounted_as_listed() {
+    local writable=false line
+    [ "${F_LEVEL[$1]}" != change ] || writable=true
+    line="${writable}${TAB}${GUEST_SHARED}/${F_MOUNT[$1]}${TAB}${F_PATH[$1]}"
+    case $'\n'"$2"$'\n' in
+        *$'\n'"$line"$'\n'*) return 0 ;;
+    esac
+    return 1
+}
+
 folders_list() {
-    local as_json=0 i=0 state sep="" config="" made=0 writable line
+    local as_json=0 i=0 state sep="" config="" made=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=1; shift ;;
@@ -1316,14 +1338,8 @@ folders_list() {
         state="ok"
         if ! entry_usable "${F_PATH[i]}"; then
             state="missing"
-        elif [ "$made" = 1 ]; then
-            writable=false
-            [ "${F_LEVEL[i]}" != change ] || writable=true
-            line="${writable}${TAB}${GUEST_SHARED}/${F_MOUNT[i]}${TAB}${F_PATH[i]}"
-            case $'\n'"$config"$'\n' in
-                *$'\n'"$line"$'\n'*) ;;
-                *) state="pending" ;;
-            esac
+        elif [ "$made" = 1 ] && ! mounted_as_listed "$i" "$config"; then
+            state="pending"
         fi
         if [ "$as_json" = 1 ]; then
             printf '%s{"id":"%s","level":"%s","name":"%s","path":"%s","mount":"%s","since":"%s","state":"%s"}' \
@@ -1473,6 +1489,303 @@ folders_apply() {
     esac
 }
 
+# --- Folder requests ----------------------------------------------------------
+#
+# An agent in the machine asks for a folder; the person answers in the app.
+# Everything that comes from the machine is untrusted: it is shown as text by
+# the app, or names a request id that is checked here. It never becomes a path,
+# an option, a mount name or a level.
+
+# Like timeout(1), which macOS does not have. (bin/lib/timeout.sh falls back to
+# python3, which macOS does not have either, and is not installed beside this
+# script.) The command and what it started are a group of their own and are
+# ended together. Exit 124 when the time is over. Its output must not be a pipe
+# that the caller reads.
+run_bounded() {
+    local ticks=$(($1 * 5)) job rc=0
+    shift
+    set -m
+    "$@" &
+    job=$!
+    set +m
+    while kill -0 "$job" 2>/dev/null; do
+        if [ "$ticks" -le 0 ]; then
+            kill -TERM -- "-$job" 2>/dev/null || true
+            sleep 1
+            kill -KILL -- "-$job" 2>/dev/null || true
+            wait "$job" 2>/dev/null || true
+            return 124
+        fi
+        ticks=$((ticks - 1))
+        sleep 0.2
+    done
+    wait "$job" 2>/dev/null || rc=$?
+    return "$rc"
+}
+
+# guest-folders.sh in the machine. Every value is an argument of its own, never
+# part of a command string.
+guest_folders() {
+    guest bash "${GUEST_CHECKOUT}/bin/vm/guest-folders.sh" "$@" </dev/null 2>/dev/null
+}
+
+# What it prints, into the file $1: no more than one byte over the limit.
+guest_requests_into() {
+    guest_folders requests --json | head -c $((MACHINE_MAX_BYTES + 1)) > "$1"
+}
+
+guest_folders_quietly() {
+    guest_folders "$@" >/dev/null
+}
+
+valid_request_id() {
+    case "$1" in ??????????) ;; *) return 1 ;; esac
+    case "$1" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+valid_folder_id() {
+    case "$1" in ????????) ;; *) return 1 ;; esac
+    case "$1" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+# MACHINE_LINE: the requests and stops of the machine, as it wrote them.
+# Fails when there is no usable answer; the line is then the empty one.
+read_machine_requests() {
+    local file out="" rc=0
+    MACHINE_LINE="$NO_REQUESTS"
+    [ "$(vm_lima_status)" = Running ] || return 1
+    mkdir -p "$APP_SUPPORT"
+    file="$(umask 077; mktemp "${APP_SUPPORT}/requests.XXXXXX")" || return 1
+    run_bounded "$MACHINE_SECONDS" guest_requests_into "$file" || rc=$?
+    # "tail" for the last line: bash 3.2 takes seconds to cut 64 kB itself.
+    if [ "$rc" = 0 ] && [ "$(($(wc -c < "$file")))" -le "$MACHINE_MAX_BYTES" ]; then
+        out="$(tail -n 1 "$file")"
+    fi
+    rm -f "$file"
+    case "$out" in *[[:cntrl:]]*) return 1 ;; esac
+    case "$out" in
+        '{"requests":['*'],"stops":['*']}') ;;
+        *) return 1 ;;
+    esac
+    MACHINE_LINE="$out"
+}
+
+# The kept answers that are not too old, in A_ID, A_STATE, A_FOLDER and A_TIME
+# (A_N lines). A line that is not wholly right is no answer.
+load_answers() {
+    local id state folder time now
+    now="$(date +%s)"
+    A_N=0
+    A_ID=() A_STATE=() A_FOLDER=() A_TIME=()
+    while IFS="$TAB" read -r id state folder time || [ -n "$id" ]; do
+        valid_request_id "$id" || continue
+        case "$state" in
+            allowed) valid_folder_id "$folder" || continue ;;
+            refused|failed) [ "$folder" = - ] || continue ;;
+            *) continue ;;
+        esac
+        case "$time" in ''|*[!0-9]*) continue ;; esac
+        [ "${#time}" -le 12 ] && [ $((now - 10#$time)) -le "$ANSWER_MAX_AGE" ] || continue
+        A_ID[A_N]="$id"
+        A_STATE[A_N]="$state"
+        A_FOLDER[A_N]="$folder"
+        A_TIME[A_N]="$time"
+        A_N=$((A_N + 1))
+    done <<< "$(read_file "$ANSWERS")"
+}
+
+answer_line() {
+    printf '%s\t%s\t%s\t%s' "${A_ID[$1]}" "${A_STATE[$1]}" "${A_FOLDER[$1]}" "${A_TIME[$1]}"
+}
+
+# Write the answers without the line $1, and then the line $2 if there is one.
+# The caller holds LIST_LOCK.
+save_answers() {
+    local drop="$1" add="${2:-}" tmp i=0 line
+    tmp="${ANSWERS}.new.$$"
+    load_answers
+    (
+        umask 077
+        : > "$tmp"
+        while [ "$i" -lt "$A_N" ]; do
+            line="$(answer_line "$i")"
+            # "$drop" is a whole line, or a request id for every line of it.
+            if [ "$line" != "$drop" ] && [ "${A_ID[i]}" != "$drop" ]; then
+                printf '%s\n' "$line" >> "$tmp"
+            fi
+            i=$((i + 1))
+        done
+        [ -z "$add" ] || printf '%s\n' "$add" >> "$tmp"
+    )
+    chmod 0600 "$tmp"
+    mv -f "$tmp" "$ANSWERS"
+}
+
+# What the Mac's own list says about the folder $1, at this moment: SEND_STATE
+# is "gone", "ok" (the machine runs with it), "missing" or "pending".
+folder_for_answer() {
+    local at level
+    SEND_STATE="gone"
+    load_list
+    at="$(list_index "$1")" || return 0
+    SEND_NAME="${F_PATH[at]##*/}"
+    SEND_MOUNT="${F_MOUNT[at]}"
+    SEND_LEVEL="${F_LEVEL[at]}"
+    SEND_STATE="missing"
+    entry_usable "${F_PATH[at]}" || return 0
+    SEND_STATE="pending"
+    mounted_as_listed "$at" "$(config_mounts "$(config_file)")" || return 0
+    load_list "$SHARED_APPLIED"
+    at="$(list_index "$1")" || return 0
+    [ "${F_LEVEL[at]}" = "$SEND_LEVEL" ] || return 0
+    SEND_STATE="ok"
+}
+
+# Send the kept answer $1 (an index into A_*) to the machine, which runs. Exit
+# codes 0 and 3 of its script end the matter; anything else keeps the line.
+# "now": the change for it has just been made, so a folder that is not there
+# did not work. Returns 124 when the machine gave no answer in time.
+send_answer() {
+    local id="${A_ID[$1]}" state="${A_STATE[$1]}" folder="${A_FOLDER[$1]}" when="${2:-later}"
+    local line rc=0
+    line="$(answer_line "$1")"
+    if [ "$state" = allowed ]; then
+        folder_for_answer "$folder"
+        case "$SEND_STATE" in
+            ok) ;;
+            gone) state="failed" ;;
+            missing) [ "$when" = now ] || return 0; state="failed" ;;
+            *) return 0 ;;
+        esac
+    fi
+    if [ "$state" = allowed ]; then
+        run_bounded "$MACHINE_SECONDS" guest_folders_quietly settle "$id" allowed \
+            --name "$SEND_NAME" --mount "$SEND_MOUNT" --level "$SEND_LEVEL" || rc=$?
+    else
+        run_bounded "$MACHINE_SECONDS" guest_folders_quietly settle "$id" "$state" || rc=$?
+    fi
+    case "$rc" in
+        0|3)
+            lock_acquire "$LIST_LOCK"
+            save_answers "$line"
+            lock_release "$LIST_LOCK"
+            ;;
+        124) return 124 ;;
+    esac
+    return 0
+}
+
+# Every kept answer, or with $1 the one for that request.
+send_answers() {
+    local only="${1:-}" when="${2:-later}" i=0 n
+    [ "$(vm_lima_status)" = Running ] || return 0
+    load_answers
+    n="$A_N"
+    local wanted=()
+    while [ "$i" -lt "$n" ]; do wanted[i]="${A_ID[i]}"; i=$((i + 1)); done
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        if [ -z "$only" ] || [ "${wanted[i]}" = "$only" ]; then
+            load_answers   # a line may be gone or replaced meanwhile
+            local j=0
+            while [ "$j" -lt "$A_N" ] && [ "${A_ID[j]}" != "${wanted[i]}" ]; do j=$((j + 1)); done
+            # A machine that does not answer is not asked again in this run.
+            [ "$j" -ge "$A_N" ] || send_answer "$j" "$when" || return 0
+        fi
+        i=$((i + 1))
+    done
+}
+
+folders_requests() {
+    local kept="" i=0 unanswered=0
+    [ "$#" = 1 ] && [ "$1" = --json ] || die 2 "folders requests needs --json." "args"
+    if [ -f "$ANSWERS" ]; then
+        lock_acquire "$LIST_LOCK"
+        save_answers ""   # drops what is too old
+        lock_release "$LIST_LOCK"
+        send_answers
+    fi
+    read_machine_requests || unanswered=1
+    printf '%s\n' "$MACHINE_LINE"
+    load_answers
+    while [ "$i" -lt "$A_N" ]; do
+        kept="${kept}${kept:+ }${A_ID[i]}"
+        i=$((i + 1))
+    done
+    printf '%s\n' "$kept"
+    [ "$unanswered" = 0 ] || warn "$NO_ANSWER"
+}
+
+folders_settle() {
+    local id state folder="-" later=0
+    [ $# -ge 2 ] || die 2 "folders settle needs a request id and an answer." "args"
+    id="$1"
+    state="$2"
+    shift 2
+    valid_request_id "$id" || die 2 "This is not a request id." "args"
+    case "$state" in
+        allowed)
+            [ $# -ge 1 ] && valid_folder_id "$1" || die 2 "allowed needs the id of a shared folder." "args"
+            folder="$1"
+            shift
+            if [ "${1:-}" = --later ]; then later=1; shift; fi
+            ;;
+        refused|failed) ;;
+        *) die 2 "The answer is allowed, refused or failed." "args" ;;
+    esac
+    [ $# -eq 0 ] || die 2 "Unknown option for folders settle: $1" "args"
+    lock_acquire "$LIST_LOCK"
+    # Written before it is sent, so that it is not lost. One line for a request.
+    save_answers "$id" "${id}${TAB}${state}${TAB}${folder}${TAB}$(date +%s)"
+    lock_release "$LIST_LOCK"
+    [ "$later" = 1 ] || send_answers "$id" now
+}
+
+# "Stop sharing" from the dashboard. The person confirmed it there and it gives
+# less access, so nothing is asked here. The machine can ask for this without
+# the person: the result is less access and one restart, and the list has at
+# most MAX_FOLDERS folders.
+folders_stops() {
+    local pairs id mount i removed=0 part
+    # In variables: bash 3.2 misreads such quoting inside "$(...)".
+    local mark='],"stops":['
+    local whole='\{"id":"[0-9a-f]{10}","mount":"[^"\\]{0,255}"\}'
+    trap '' PIPE
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --progress-json) PROGRESS_JSON=1; shift ;;
+            *) die 2 "Unknown option for folders stops: $1" "args" ;;
+        esac
+    done
+    read_machine_requests || true
+    # Only a whole {"id":"…","mount":"…"} of plain text counts, and no more of
+    # them than can matter.
+    part="${MACHINE_LINE##*"$mark"}"
+    pairs="$(printf '%s\n' "$part" | grep -oE "$whole" | head -n $((2 * MAX_FOLDERS)) || true)"
+    while IFS='"' read -r _ _ _ id _ _ _ mount _; do
+        valid_request_id "$id" || continue
+        lock_acquire "$LIST_LOCK"
+        load_list
+        i=0
+        while [ "$i" -lt "$F_N" ] && [ "${F_MOUNT[i]}" != "$mount" ]; do i=$((i + 1)); done
+        if [ "$i" -lt "$F_N" ]; then
+            # From the list first, and only then does the machine hear of it.
+            local gone="${F_ID[i]}"
+            rewrite_list "$SHARED_LIST" "$gone"
+            rewrite_list "$SHARED_APPLIED" "$gone"
+            removed=1
+        fi
+        lock_release "$LIST_LOCK"
+        run_bounded "$MACHINE_SECONDS" guest_folders_quietly stopped "$id" || true
+    done <<< "$pairs"
+    if [ "$removed" = 0 ]; then
+        emit "folders" "done" "Nothing to change." 100
+        return 0
+    fi
+    # Less access: no wait for the current work, and no way back.
+    folders_apply
+}
+
 cmd_folders() {
     local verb="${1:-}"
     [ $# -eq 0 ] || shift
@@ -1483,7 +1796,10 @@ cmd_folders() {
         set)    folders_set "$@" ;;
         remove) folders_remove "$@" ;;
         apply)  folders_apply "$@" ;;
-        *) die 2 "folders needs one of: list, check, add, set, remove, apply." "args" ;;
+        requests) folders_requests "$@" ;;
+        settle) folders_settle "$@" ;;
+        stops)  folders_stops "$@" ;;
+        *) die 2 "folders needs one of: list, check, add, set, remove, apply, requests, settle, stops." "args" ;;
     esac
 }
 

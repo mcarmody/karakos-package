@@ -87,6 +87,7 @@ public enum AppState: String, CaseIterable {
     case folders
     case manage
     case restarting
+    case request
     case foldersLocal = "folders-local"
     case progress
     case browser
@@ -103,7 +104,7 @@ public enum AppState: String, CaseIterable {
         case .progress, .failed: return 2
         case .browser: return 3
         case .restarting: return 5
-        case .done, .uninstall, .manage: return 6
+        case .done, .uninstall, .manage, .request: return 6
         case .unsupported, .removing, .gone: return 0
         }
     }
@@ -118,7 +119,7 @@ public enum AppState: String, CaseIterable {
     public var windowHeight: Double {
         switch self {
         case .whereToLive: return Layout.whereWindowHeight
-        case .welcome, .size, .folders, .manage, .foldersLocal: return Layout.tallWindowHeight
+        case .welcome, .size, .folders, .manage, .request, .foldersLocal: return Layout.tallWindowHeight
         default: return Layout.standardWindowHeight
         }
     }
@@ -131,9 +132,11 @@ public enum MenuBarState: String, CaseIterable {
     case setup
     case trouble
     case restarting
+    /// Running, with a folder request that waits.
+    case asks
 
     public var showsRays: Bool {
-        self == .running
+        self == .running || self == .asks
     }
 
     public var isDimmed: Bool {
@@ -142,6 +145,10 @@ public enum MenuBarState: String, CaseIterable {
 
     public var showsBadge: Bool {
         self == .trouble
+    }
+
+    public var showsQuestion: Bool {
+        self == .asks
     }
 }
 
@@ -365,6 +372,8 @@ public enum BrandColors {
     public static let rayOn = (r: 0xFF / 255.0, g: 0xC6 / 255.0, b: 0x7F / 255.0)
     // Reduced motion busy ray #B98A52
     public static let rayBusyStatic = (r: 0xB9 / 255.0, g: 0x8A / 255.0, b: 0x52 / 255.0)
+    // The "?" on the icon
+    public static let askText = (r: 0x2A / 255.0, g: 0x1C / 255.0, b: 0x10 / 255.0)
     // Danger red for badge
     public static let badgeRed = (r: 0xD9 / 255.0, g: 0x3F / 255.0, b: 0x34 / 255.0)
 }
@@ -380,6 +389,7 @@ public enum Copy {
         case .folders: return "Share folders with Karakos"
         case .manage: return "Shared folders"
         case .restarting: return "Restarting the virtual machine"
+        case .request: return asksHeading(assistant)
         case .foldersLocal: return "Your files, with Local Install"
         case .progress: return "Installing Karakos"
         case .browser: return "Go on in your browser"
@@ -410,7 +420,9 @@ public enum Copy {
         case .manage:
             return "Karakos can open only the folders in this list."
         case .restarting:
-            return "Karakos does not answer during the restart. Messages you send meanwhile wait for it."
+            return restartingBody(assistant)
+        case .request:
+            return cannotSeeNames(assistant)
         case .foldersLocal:
             return "Karakos runs as you, so there is no list of folders to keep. macOS guards these three itself and asks you once for each. Let it ask now, while you are here."
         case .progress:
@@ -516,6 +528,7 @@ public enum Copy {
         case .setup: return "Setup is not finished"
         case .trouble: return "Karakos is not answering"
         case .restarting: return "Restarting the virtual machine…"
+        case .asks: return asksHeading(assistant)
         }
     }
 
@@ -527,6 +540,7 @@ public enum Copy {
         case .setup: return "Open setup"
         case .trouble: return "Try again"
         case .restarting: return nil
+        case .asks: return answerButton
         }
     }
 
@@ -580,6 +594,47 @@ public enum Copy {
     public static func menuRestartingLine(for change: FolderChange) -> String {
         if case .add(let names) = change { return "Restarting to add \(added(names))…" }
         return menuStatusLine(for: .restarting)
+    }
+
+    // MARK: Folder requests. The agent's name comes from the request.
+
+    public static let answerButton = "Answer…"
+    public static func asksHeading(_ agent: String) -> String {
+        "\(agent) asks for a folder"
+    }
+    public static func agentSays(_ agent: String) -> String {
+        "\(agent) says"
+    }
+    public static func agentMay(_ agent: String) -> String {
+        "\(agent) may"
+    }
+    public static let folderLabel = "Folder"
+    public static func askedForName(_ name: String) -> String {
+        "\"\(name)\" is what it asked for"
+    }
+    public static func unknownName(_ agent: String) -> String {
+        "\(agent) does not know its name"
+    }
+    public static let chooseButton = "Choose…"
+    public static func panelMessage(_ agent: String, folder: String?) -> String {
+        folder.map { "\(agent) asks for \"\($0)\"" } ?? "Choose the folder for \(agent)"
+    }
+    public static func cannotSeeNames(_ agent: String) -> String {
+        "\(agent) cannot see the names of your folders, so it asks you to pick."
+    }
+    public static func restartsNote(_ agent: String) -> String {
+        "To add a folder, the virtual machine restarts. Karakos waits until \(agent) has finished its current work."
+    }
+    public static let sharedAlreadyNote = "This folder is shared already. Nothing restarts."
+    public static let refuseButton = "Refuse"
+    public static let allowButton = "Allow"
+    public static let allowRestartButton = "Allow and restart"
+    public static let requestEnded = "This request has ended. Nothing was changed."
+    public static func restartingBody(_ agent: String) -> String {
+        "\(agent) does not answer during the restart. Messages you send meanwhile wait for it."
+    }
+    public static func finishedStep(_ agent: String) -> String {
+        "\(agent) finished what it was doing"
     }
 
     public static let menuStart = "Start"

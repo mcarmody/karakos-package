@@ -66,13 +66,73 @@ private final class FolderCell: NSTableCellView {
     }
 }
 
+/// One waiting request, on top of the list. The texts come from the virtual
+/// machine: plain text fields that wrap, not selectable.
+private final class AskCell: NSTableCellView {
+    let button = NSButton(title: Copy.answerButton, target: nil, action: nil)
+    private static let buttonWidth: CGFloat = 92
+
+    private static func makeTitle(_ text: String, width: CGFloat) -> NSTextField {
+        let title = NSTextField(wrappingLabelWithString: text)
+        title.isSelectable = false
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        let textWidth = width - 40 - buttonWidth - 16
+        title.preferredMaxLayoutWidth = textWidth
+        let height = ceil(title.sizeThatFits(NSSize(width: textWidth, height: 1000)).height)
+        title.frame = NSRect(x: 40, y: 20, width: textWidth, height: height)
+        return title
+    }
+
+    static func height(for row: AskRow, width: CGFloat) -> CGFloat {
+        max(CGFloat(Layout.folderRowHeight), makeTitle(row.title, width: width).frame.height + 25)
+    }
+
+    init(row: AskRow, width: CGFloat) {
+        let height = Self.height(for: row, width: width)
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
+        let icon = NSImageView(frame: NSRect(x: 10, y: (height - 20) / 2, width: 20, height: 20))
+        icon.image = NSImage(named: NSImage.folderName)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+
+        addSubview(Self.makeTitle(row.title, width: width))
+
+        let since = NSTextField(labelWithString: row.since)
+        since.font = .systemFont(ofSize: CGFloat(Layout.helpSize))
+        since.textColor = .secondaryLabelColor
+        since.frame = NSRect(x: 40, y: 5, width: width - 40 - Self.buttonWidth - 16, height: 15)
+        addSubview(since)
+
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: 12)
+        button.frame = NSRect(x: width - Self.buttonWidth - 8, y: (height - 24) / 2, width: Self.buttonWidth, height: 24)
+        addSubview(button)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not used")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        BrandMarkDrawing.color(BrandColors.glow).withAlphaComponent(0.2).setFill()
+        bounds.fill()
+    }
+}
+
 /// The list of shared folders with "+" and "−" under it: the same during the
 /// installation and under "Shared folders…".
 final class FolderListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onAdd: (() -> Void)?
     var onRemove: ((Int) -> Void)?
     var onLevel: ((Int, FolderLevel) -> Void)?
+    var onAnswer: ((String) -> Void)?
 
+    /// Above the folders. Row numbers of folders count without them.
+    private let asks: [AskRow]
     private let rows: [FolderRow]
     private let home: String
     private let table = FolderTable()
@@ -83,13 +143,14 @@ final class FolderListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// The control that gets the keyboard when the window opens.
     var keyView: NSView { table }
 
-    init(frame: NSRect, rows: [FolderRow], home: String) {
+    init(frame: NSRect, rows: [FolderRow], home: String, asks: [AskRow] = []) {
+        self.asks = asks
         self.rows = rows
         self.home = home
         super.init(frame: frame)
         let toolsTop = frame.height - CGFloat(Layout.folderToolsHeight)
 
-        if rows.isEmpty {
+        if rows.isEmpty && asks.isEmpty {
             buildEmpty(height: toolsTop)
         } else {
             buildTable(height: toolsTop)
@@ -128,7 +189,7 @@ final class FolderListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// Selects a row, as a press on it does.
     func select(_ row: Int) {
         guard rows.indices.contains(row) else { return }
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.selectRowIndexes(IndexSet(integer: asks.count + row), byExtendingSelection: false)
         removeButton.isEnabled = true
     }
 
@@ -183,27 +244,43 @@ final class FolderListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         addSubview(scroll)
         table.reloadData()
         // Also without a screen, where nothing asks for the rows.
-        for row in rows.indices {
+        for row in 0..<(asks.count + rows.count) {
             _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
         }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        rows.count
+        asks.count + rows.count
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard row < asks.count else { return CGFloat(Layout.folderRowHeight) }
+        return AskCell.height(for: asks[row], width: bounds.width - 2)
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        row >= asks.count
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let folder = rows[row]
+        if row < asks.count {
+            let cell = AskCell(row: asks[row], width: tableColumn?.width ?? bounds.width - 2)
+            cell.button.tag = row
+            cell.button.target = self
+            cell.button.action = #selector(answerClicked)
+            return cell
+        }
+        let folder = rows[row - asks.count]
         let path = folder.missing ? Copy.folderNotFound : KarakosLogic.tildePath(folder.path, home: home)
         let cell = FolderCell(row: folder, path: path, width: tableColumn?.width ?? bounds.width - 2)
-        cell.popUp.tag = row
+        cell.popUp.tag = row - asks.count
         cell.popUp.target = self
         cell.popUp.action = #selector(levelChosen)
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        removeButton.isEnabled = table.selectedRow >= 0
+        removeButton.isEnabled = table.selectedRow >= asks.count
     }
 
     @objc private func addClicked() {
@@ -211,8 +288,14 @@ final class FolderListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func removeClicked() {
-        guard rows.indices.contains(table.selectedRow) else { return }
-        onRemove?(table.selectedRow)
+        let row = table.selectedRow - asks.count
+        guard rows.indices.contains(row) else { return }
+        onRemove?(row)
+    }
+
+    @objc private func answerClicked(_ sender: NSButton) {
+        guard asks.indices.contains(sender.tag) else { return }
+        onAnswer?(asks[sender.tag].id)
     }
 
     @objc private func levelChosen(_ sender: NSPopUpButton) {

@@ -22,6 +22,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// runner, so that quitting the app does not stop it half way.
     private var restart: FolderChange?
     private let applyRunner = ScriptRunner()
+    /// "Stop sharing" from the dashboard runs apart from the changes made here.
+    private let stopsRunner = ScriptRunner()
+    private var stopping = false
+    /// The folder requests that wait, as the last fetch found them.
+    private var requests: [FolderRequest] = []
+    private var pollCount = 0
+    private var fetching = false
+    private var fetchAgain: [(FolderRequests?) -> Void] = []
+    /// An answer is being given.
+    private var answering = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let wc = MainWindowController()
@@ -137,6 +147,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         wc.onRestartNow = { [weak self] in
             self?.applyRunner.signal(SIGUSR1)
+        }
+        wc.onAnswer = { [weak self] id in
+            self?.showRequest(id)
+        }
+        wc.onChooseForRequest = { [weak self] in
+            self?.chooseForRequest()
+        }
+        wc.onAllowRequest = { [weak self] in
+            self?.allowRequest()
+        }
+        wc.onRefuseRequest = { [weak self] in
+            self?.refuseRequest()
         }
         wc.onSomewhereElse = {
             if let page = Bundle.main.url(forResource: "somewhere-else", withExtension: "html") {
@@ -329,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wc.kind = kind
         wc.showState(.removing, animate: true)
         setLoginItem(false)
+        dropRequests()
         runner.run(
             kind: kind,
             arguments: KarakosLogic.buildUninstallArguments(),
@@ -450,11 +473,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startMenuPolling() {
         menuPollTimer?.invalidate()
         menuPollTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
-            self?.pollMenuStatus()
+            guard let self = self else { return }
+            self.pollCount += 1
+            // Folder requests every third time.
+            self.pollMenuStatus(andRequests: self.pollCount % 3 == 0)
         }
     }
 
-    private func pollMenuStatus() {
+    private func pollMenuStatus(andRequests: Bool = false) {
         let kind = self.kind
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
@@ -480,6 +506,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.dashboardUnreachableSince = nil
                     self.updateMenuBarState(from: st, dashboardReachable: false)
                 }
+                if kind != .vm || st.state != "running" || !st.setupDone {
+                    self.dropRequests()
+                } else if andRequests && self.restart == nil && !self.stopping && !self.fetching {
+                    self.fetchRequests()
+                }
             }
         }
     }
@@ -502,14 +533,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Shared folders
 
-    private func loadFolders(_ done: @escaping ([FolderRow]) -> Void) {
+    private func loadShared(_ done: @escaping ([SharedFolder]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let res = ScriptRunner.runSync(kind: .vm, arguments: KarakosLogic.folderListArguments(), timeout: 30)
             let list = KarakosLogic.parseFolderList(res.stdout) ?? []
             DispatchQueue.main.async {
-                done(list.map(FolderRow.init))
+                done(list)
             }
         }
+    }
+
+    private func loadFolders(_ done: @escaping ([FolderRow]) -> Void) {
+        loadShared { done($0.map(FolderRow.init)) }
     }
 
     /// An earlier try may have left a list; the folders chosen since stay.
@@ -527,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         loadFolders { [weak self] rows in
             guard let self = self, let wc = self.windowController else { return }
             wc.kind = self.kind
+            wc.setAskRows(self.askRows())
             wc.setFolderRows(rows)
             wc.showState(.manage, animate: false)
             self.present()
@@ -684,7 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runApply(_ change: FolderChange, refused: String?) {
+    private func runApply(_ change: FolderChange, refused: String?, then: ((Int32) -> Void)? = nil) {
         var failure: String?
         var notes: [String] = []
         applyRunner.run(
@@ -708,6 +744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self = self else { return }
                 self.restart = nil
                 self.applyMenuBar(state: self.currentMenuState)
+                then?(code)
                 self.pollMenuStatus()
                 // A window that was closed stays closed unless something went wrong.
                 let watching = self.windowController?.currentState == .restarting
@@ -723,6 +760,361 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    // MARK: - Folder requests
+    //
+    // The texts of a request come from the virtual machine. They are only shown
+    // (cleaned by KarakosLogic.parseFolderRequests); the folder is always chosen
+    // by the person in the file panel, and only its id from the Mac's own list
+    // goes into an answer.
+
+    /// Never two fetches at the same time. `done` gets nil when the fetch failed,
+    /// which changes nothing on the screen.
+    private func fetchRequests(then done: ((FolderRequests?) -> Void)? = nil) {
+        if fetching {
+            // Its answer may be older than the question: fetch once more after it.
+            if let done = done { fetchAgain.append(done) }
+            return
+        }
+        fetching = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let res = ScriptRunner.runSync(kind: .vm, arguments: KarakosLogic.folderRequestsArguments(), timeout: 90)
+            let failed = res.code != 0 || KarakosLogic.folderRequestsUnanswered(res.stderr)
+            let found = failed ? nil : KarakosLogic.parseFolderRequests(res.stdout)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.fetching = false
+                if let found = found { self.takeRequests(found) }
+                done?(found)
+                let waiting = self.fetchAgain
+                self.fetchAgain = []
+                if !waiting.isEmpty {
+                    self.fetchRequests { again in waiting.forEach { $0(again) } }
+                }
+            }
+        }
+    }
+
+    private func takeRequests(_ found: FolderRequests) {
+        guard kind == .vm, let wc = windowController else { return }
+        setRequests(found.requests)
+        if let id = wc.requestForm?.request.id, !answering {
+            let ended = !found.requests.contains { $0.id == id }
+            wc.updateRequest(id) { $0.ended = ended }
+        }
+        if !found.stops.isEmpty {
+            carryOutStops(found.stops)
+        }
+    }
+
+    private func setRequests(_ new: [FolderRequest]) {
+        guard new != requests else { return }
+        requests = new
+        applyMenuBar(state: currentMenuState)
+        windowController?.setAskRows(askRows())
+    }
+
+    private func dropRequests() {
+        setRequests([])
+    }
+
+    private func askRows() -> [AskRow] {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.dateTimeStyle = .named
+        formatter.unitsStyle = .full
+        let now = Date()
+        return requests.map { request in
+            // The machine's clock may be ahead: nothing was asked in the future.
+            let since = request.askedAt.map { formatter.localizedString(for: min($0, now), relativeTo: now) } ?? ""
+            return AskRow(id: request.id, title: KarakosLogic.askTitle(request), since: since)
+        }
+    }
+
+    private func showRequest(_ id: String) {
+        guard let wc = windowController, restart == nil,
+              let request = requests.first(where: { $0.id == id }) else { return }
+        // A choice made before the window was closed stays.
+        if let form = wc.requestForm, form.request == request, !form.ended {
+            wc.showState(.request, animate: false)
+        } else {
+            wc.showRequest(RequestForm(request))
+        }
+        present()
+    }
+
+    private static func realPath(_ path: String) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        return realpath(path, &buffer) == nil ? path : String(cString: buffer)
+    }
+
+    /// Whether two paths name the same folder on the disk.
+    private static func sameFile(_ a: String, _ b: String) -> Bool {
+        func key(_ path: String) -> [Int]? {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let disk = attributes[.systemNumber] as? Int,
+                  let file = attributes[.systemFileNumber] as? Int else { return nil }
+            return [disk, file]
+        }
+        guard let first = key(a), let second = key(b) else { return false }
+        return first == second
+    }
+
+    private func chooseForRequest() {
+        guard let wc = windowController, let win = wc.window, let form = wc.requestForm else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.message = Copy.panelMessage(form.request.agent, folder: form.request.folder)
+        let id = form.request.id
+        panel.beginSheetModal(for: win) { [weak self] response in
+            guard response == .OK, let path = panel.urls.first?.path else { return }
+            // After the panel is gone, or the next sheet cannot open.
+            DispatchQueue.main.async {
+                self?.takeChoice(path, for: id)
+            }
+        }
+    }
+
+    /// A folder that is listed already is taken as it is; any other has to pass
+    /// the script's check.
+    private func takeChoice(_ path: String, for id: String) {
+        loadShared { [weak self] list in
+            let real = Self.realPath(path)
+            if let listed = KarakosLogic.listedFolder(at: real, in: list, same: Self.sameFile) {
+                let chosen = ChosenFolder(name: listed.name, path: listed.path, listed: listed)
+                self?.windowController?.updateRequest(id) { $0.chosen = chosen }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = ScriptRunner.runSync(kind: .vm, arguments: KarakosLogic.folderCheckArguments(path: real, others: []),
+                                               timeout: 30)
+                DispatchQueue.main.async {
+                    guard let self = self, let wc = self.windowController, wc.requestForm?.request.id == id else { return }
+                    if res.code == 0 {
+                        let chosen = ChosenFolder(name: (real as NSString).lastPathComponent, path: real)
+                        wc.updateRequest(id) { $0.chosen = chosen }
+                        return
+                    }
+                    wc.ask(Copy.blockedHeading, text: KarakosLogic.refusalText(res.stderr),
+                           confirm: Copy.chooseAnotherButton, cancel: Copy.cancelButton) { again in
+                        if again {
+                            DispatchQueue.main.async { self.chooseForRequest() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func answerDone(_ id: String) {
+        answering = false
+        windowController?.updateRequest(id) { $0.busy = false }
+    }
+
+    /// An answered request leaves the menu. True when the window holds it.
+    @discardableResult
+    private func forgetRequest(_ id: String) -> Bool {
+        let held = windowController?.requestForm?.request.id == id
+        if held { windowController?.clearRequest() }
+        setRequests(requests.filter { $0.id != id })
+        return held
+    }
+
+    private func closeAnswered(_ id: String) {
+        let shown = windowController?.currentState == .request
+        if forgetRequest(id) && shown {
+            windowController?.window?.close()
+        }
+    }
+
+    /// Runs one call of the script away from the main thread.
+    private func script(_ arguments: [String], then done: @escaping (Int32, String, String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = ScriptRunner.runSync(kind: .vm, arguments: arguments, timeout: 60)
+            DispatchQueue.main.async {
+                done(res.code, res.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
+                     res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+    }
+
+    private func refuseRequest() {
+        guard !answering, let wc = windowController, let form = wc.requestForm, form.canRefuse else { return }
+        let id = form.request.id
+        answering = true
+        wc.updateRequest(id) { $0.busy = true }
+        script(KarakosLogic.folderSettleArguments(id: id, answer: .refused)) { [weak self] code, _, error in
+            guard let self = self else { return }
+            self.answerDone(id)
+            guard code == 0 else {
+                self.windowController?.showNotice(error)
+                return
+            }
+            self.closeAnswered(id)
+        }
+    }
+
+    private func allowRequest() {
+        guard !answering, let wc = windowController, let form = wc.requestForm, form.canAllow else { return }
+        if restart != nil {
+            wc.showState(.restarting, animate: false)
+            return
+        }
+        let id = form.request.id
+        answering = true
+        wc.updateRequest(id) { $0.busy = true }
+        // It may have been refused in the dashboard, or ended, since the window
+        // opened. A fetch that fails does not stop what the person decided.
+        fetchRequests { [weak self] found in
+            guard let self = self else { return }
+            if let found = found, !found.requests.contains(where: { $0.id == id }) {
+                self.answerDone(id)
+                self.windowController?.updateRequest(id) { $0.ended = true }
+                return
+            }
+            self.grant(form)
+        }
+    }
+
+    private func grant(_ form: RequestForm) {
+        let id = form.request.id
+        guard let chosen = form.chosen, let shown = form.grant else { return answerDone(id) }
+        // The list as it is now, not as it was at the choice.
+        loadShared { [weak self] list in
+            guard let self = self else { return }
+            let listed = KarakosLogic.listedFolder(at: chosen.path, in: list, same: Self.sameFile)
+            let grant = KarakosLogic.folderGrant(listed: listed, level: form.level)
+            // Only what the button said: otherwise show it again.
+            guard grant.restarts == shown.restarts, self.restart == nil else {
+                self.answerDone(id)
+                let now = ChosenFolder(name: chosen.name, path: chosen.path, listed: listed)
+                self.windowController?.updateRequest(id) { $0.chosen = now }
+                return
+            }
+            if case .shared(let folderID) = grant {
+                self.script(KarakosLogic.folderSettleArguments(id: id, answer: .allowed(folderID: folderID, later: false))) { code, _, error in
+                    self.answerDone(id)
+                    guard code == 0 else {
+                        self.windowController?.showNotice(error)
+                        return
+                    }
+                    self.closeAnswered(id)
+                }
+                return
+            }
+            self.restartForRequest(form, chosen: chosen, grant: grant)
+        }
+    }
+
+    /// Adds or raises the folder, writes the answer down, and restarts. The
+    /// answer is written first: the app may be gone when the restart ends.
+    private func restartForRequest(_ form: RequestForm, chosen: ChosenFolder, grant: FolderGrant) {
+        guard let wc = windowController else { return answerDone(form.request.id) }
+        let id = form.request.id
+        let change = FolderChange.add([chosen.name])
+        restart = change
+        applyMenuBar(state: currentMenuState)
+        wc.clearRawLines()
+        wc.prepareRestart(change, asker: form.request.agent)
+
+        let fail: (String) -> Void = { [weak self] message in
+            guard let self = self, let wc = self.windowController else { return }
+            self.restart = nil
+            self.applyMenuBar(state: self.currentMenuState)
+            self.answerDone(id)
+            wc.showState(wc.requestForm == nil ? .manage : .request, animate: false)
+            self.present()
+            wc.showNotice(message)
+        }
+        let apply: (String) -> Void = { [weak self] folderID in
+            guard let self = self else { return }
+            let later = KarakosLogic.folderSettleArguments(id: id, answer: .allowed(folderID: folderID, later: true))
+            self.script(later) { code, _, error in
+                guard code == 0, let wc = self.windowController else { return fail(error) }
+                self.answering = false
+                self.forgetRequest(id)
+                wc.beginRestart(change, asker: form.request.agent)
+                self.runApply(change, refused: nil) { code in
+                    let answer: FolderAnswer = code == 0 ? .allowed(folderID: folderID, later: false) : .failed
+                    self.script(KarakosLogic.folderSettleArguments(id: id, answer: answer)) { _, _, _ in }
+                }
+            }
+        }
+
+        switch grant {
+        case .add:
+            script(KarakosLogic.folderAddArguments(path: chosen.path, level: form.level)) { code, out, error in
+                guard code == 0, KarakosLogic.isFolderID(out) else { return fail(KarakosLogic.refusalText(error)) }
+                apply(out)
+            }
+        case .raise(let folderID):
+            script(KarakosLogic.folderSetArguments(id: folderID, level: .change)) { code, _, error in
+                guard code == 0 else { return fail(error) }
+                apply(folderID)
+            }
+        case .apply(let folderID), .shared(let folderID):
+            apply(folderID)
+        }
+    }
+
+    /// "Stop sharing" was pressed in the dashboard. Nothing is asked here: the
+    /// person confirmed it there, and it gives less access.
+    private func carryOutStops(_ stops: [FolderStop]) {
+        guard !stopping, !answering, restart == nil else { return }
+        stopping = true
+        loadShared { [weak self] list in
+            guard let self = self else { return }
+            var ours = false
+            var failure: String?
+            // The menu shows a removal only when a folder is really taken away.
+            let showRemoval: (String) -> Void = { name in
+                guard !ours, self.restart == nil else { return }
+                ours = true
+                self.restart = .remove(name)
+                self.windowController?.clearRawLines()
+                self.windowController?.prepareRestart(.remove(name))
+                self.applyMenuBar(state: self.currentMenuState)
+            }
+            if let folder = list.first(where: { folder in stops.contains { $0.mount == folder.mount } }) {
+                showRemoval(folder.name)
+            }
+            self.stopsRunner.run(
+                kind: .vm,
+                arguments: KarakosLogic.folderStopsArguments(),
+                onLine: { line in
+                    if ours { self.windowController?.appendRawLine(line) }
+                    guard let event = KarakosLogic.parseProgressLine(line) else { return }
+                    if event.status == .failed {
+                        failure = event.text
+                    } else if event.step == "restart" {
+                        showRemoval("")
+                    }
+                    if ours { self.windowController?.handleRestartEvent(event) }
+                },
+                onExit: { code in
+                    self.stopping = false
+                    if ours {
+                        self.restart = nil
+                        self.applyMenuBar(state: self.currentMenuState)
+                        self.pollMenuStatus()
+                    }
+                    // The window does not come to the front; an open one is brought up to date.
+                    guard let wc = self.windowController, wc.window?.isVisible == true,
+                          wc.currentState == .manage || wc.currentState == .restarting else { return }
+                    self.loadFolders { rows in
+                        wc.setFolderRows(rows)
+                        wc.showState(.manage, animate: false)
+                        if code != 0 {
+                            wc.showNotice(failure ?? Copy.startFailed)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     private func updateMenuBarState(from status: VMStatus, dashboardReachable: Bool) {
         statusItem?.isVisible = status.state != "absent"
         let next = KarakosLogic.menuBarState(from: status, dashboardReachable: dashboardReachable)
@@ -734,8 +1126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyMenuBar(state: MenuBarState) {
         currentMenuState = state
         guard let item = statusItem else { return }
-        let shown: MenuBarState = restart == nil ? state : .restarting
-        let entries = KarakosLogic.menuEntries(state: state, kind: kind, restart: restart)
+        let asking = requests.first?.agent
+        let shown = KarakosLogic.menuShown(state: state, kind: kind, restart: restart, asking: asking)
+        let entries = KarakosLogic.menuEntries(state: state, kind: kind, restart: restart, asking: asking)
         if let button = item.button {
             button.image = MenuBarIcon.image(for: shown)
             if case .status(let line) = entries.first {
@@ -758,6 +1151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let selector: Selector
                 switch action {
                 case .primary: selector = #selector(menuPrimaryClicked)
+                case .answer: selector = #selector(menuAnswerClicked)
+                case .dashboard: selector = #selector(menuDashboardClicked)
                 case .sharedFolders: selector = #selector(menuFoldersClicked)
                 case .start: selector = #selector(menuStartClicked)
                 case .stop: selector = #selector(menuStopClicked)
@@ -767,6 +1162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let menuItem = NSMenuItem(title: title, action: selector, keyEquivalent: "")
                 menuItem.target = self
                 menuItem.isEnabled = enabled
+                if action == .answer {
+                    let bold = NSFont.boldSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize)
+                    menuItem.attributedTitle = NSAttributedString(string: title, attributes: [.font: bold])
+                }
                 menu.addItem(menuItem)
             }
         }
@@ -796,6 +1195,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         default:
             break
         }
+    }
+
+    @objc private func menuAnswerClicked() {
+        let now = windowController?.currentState
+        if now == .progress || now == .removing {
+            present()
+        } else if let first = requests.first {
+            showRequest(first.id)
+        }
+    }
+
+    @objc private func menuDashboardClicked() {
+        openDashboardURL()
     }
 
     @objc private func menuStartClicked() {

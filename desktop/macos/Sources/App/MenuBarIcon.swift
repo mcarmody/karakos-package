@@ -7,28 +7,30 @@ enum MenuBarIcon {
         let iconH = CGFloat(Layout.menuBarIconHeight)
         let markH: CGFloat = 15
         let markW = markH * CGFloat(MarkGeometry.viewBoxWidth / MarkGeometry.viewBoxHeight)
-        let padRight: CGFloat = state.showsBadge ? 5 : 1
+        let badged = state.showsBadge || state.showsQuestion
+        let padRight: CGFloat = badged ? 5 : 1
         let size = NSSize(width: ceil(markW + padRight + 1), height: iconH)
 
         let img = NSImage(size: size, flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
 
             let alpha: CGFloat = state.isDimmed ? 0.55 : 1.0
-            let strokeColor = state.showsBadge ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.black.withAlphaComponent(alpha)
+            let strokeColor = badged ? NSColor.labelColor.withAlphaComponent(alpha) : NSColor.black.withAlphaComponent(alpha)
             let markRect = CGRect(x: 0.5, y: (rect.height - markH) / 2.0, width: markW, height: markH)
 
             drawTrayMark(in: ctx, rect: markRect, color: strokeColor, showLongRays: state.showsRays)
 
-            if state.showsBadge {
+            if badged {
                 let d = CGFloat(Layout.menuBarBadgeSize)
                 let badgeRect = CGRect(x: rect.width - d, y: 0.5, width: d, height: d)
-                ctx.setFillColor(BrandMarkDrawing.color(BrandColors.badgeRed).cgColor)
+                let fill = state.showsQuestion ? BrandColors.glow : BrandColors.badgeRed
+                ctx.setFillColor(BrandMarkDrawing.color(fill).cgColor)
                 ctx.fillEllipse(in: badgeRect)
 
-                let bang = "!" as NSString
+                let bang = (state.showsQuestion ? "?" : "!") as NSString
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: 8.5, weight: .bold),
-                    .foregroundColor: NSColor.white,
+                    .foregroundColor: state.showsQuestion ? BrandMarkDrawing.color(BrandColors.askText) : NSColor.white,
                 ]
                 let textSize = bang.size(withAttributes: attrs)
                 bang.draw(
@@ -41,7 +43,7 @@ enum MenuBarIcon {
             }
             return true
         }
-        img.isTemplate = !state.showsBadge
+        img.isTemplate = !badged
         return img
     }
 
