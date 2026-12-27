@@ -126,12 +126,32 @@ schedule_mode() {
     fi
     prev=$(git rev-parse HEAD)
     unit="karakos-self-upgrade-$(date +%s)"
-    systemd-run --user --on-active=20s --unit="$unit" \
-        --setenv=KARAKOS_HOME="$WORKSPACE_ROOT" \
-        --setenv=PATH="$PATH" \
-        --setenv=KARAKOS_AGENT="${KARAKOS_AGENT:-}" \
-        --setenv=AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-}" \
-        /bin/bash "$WORKSPACE_ROOT/bin/native-self-upgrade.sh" --run "$ref" "$prev"
+    if [[ "$(uname -s)" == Darwin* ]]; then
+        mkdir -p "$WORKSPACE_ROOT/logs/native"
+        KARAKOS_HOME="$WORKSPACE_ROOT" \
+        PATH="$PATH" \
+        KARAKOS_AGENT="${KARAKOS_AGENT:-}" \
+        AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-}" \
+        python3 - "$WORKSPACE_ROOT/bin/native-self-upgrade.sh" "$ref" "$prev" \
+            "$WORKSPACE_ROOT/logs/native/${unit}.log" <<'PYEOF'
+import os, subprocess, sys
+script, ref, prev, log_path = sys.argv[1:5]
+with open(log_path, "ab") as log_f:
+    subprocess.Popen(
+        ["/bin/bash", "-c", "sleep 20 && exec /bin/bash \"$1\" --run \"$2\" \"$3\"",
+         "_", script, ref, prev],
+        stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f,
+        env=dict(os.environ), start_new_session=True, close_fds=True,
+    )
+PYEOF
+    else
+        systemd-run --user --on-active=20s --unit="$unit" \
+            --setenv=KARAKOS_HOME="$WORKSPACE_ROOT" \
+            --setenv=PATH="$PATH" \
+            --setenv=KARAKOS_AGENT="${KARAKOS_AGENT:-}" \
+            --setenv=AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-}" \
+            /bin/bash "$WORKSPACE_ROOT/bin/native-self-upgrade.sh" --run "$ref" "$prev"
+    fi
     echo "scheduled $unit: upgrade to $ref, rollback target $prev"
 }
 

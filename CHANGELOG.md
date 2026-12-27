@@ -14,6 +14,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Native install on macOS 13 or newer (Apple silicon and Intel) now runs Karakos directly under launchd without Docker or a VM.
+- Settings that contain a single quote are now written in double quotes in `config/.env` so Linux systemd `EnvironmentFile=` reads them back unchanged; saving such a setting again corrects it.
+
 - **Default changed:** agents may edit their own settings and programs (`config/`, `bin/relay.py`, `bin/agent-server.py`, `bin/scheduler.py`, `bin/entrypoint.sh`, `Dockerfile`), and each edit is logged. Only secrets, logins and the rules that guard them stay blocked. The guard also refuses to delete, move or overwrite those through their folder. To keep the old limits, restore the previous `config/protected-paths.json`
 - Dashboard on native, macOS and Windows installs: chat replies, History and Costs now read the database where the agent server writes it (`data/memory/agent-server.db`). They looked in `~/.karakos/data`, which only a manual setting corrected. Costs also shows the limits you set (`COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT`)
 - Agents may read a protected file with `sed`; only editing in place (`-i`) is refused

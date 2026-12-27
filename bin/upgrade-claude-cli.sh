@@ -46,6 +46,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timeout.sh"
 
 # Which directory discord-notify.sh is read from. Overridable so the tests can
 # watch the real call happen against a recording stand-in; the command name and
@@ -131,7 +132,7 @@ print(json.dumps({"type": "user",
 ' "$PROBE_PROMPT")
 
     local out
-    if ! out=$(printf '%s\n' "$payload" | timeout "$VERIFY_TIMEOUT" claude -p \
+    if ! out=$(printf '%s\n' "$payload" | run_with_timeout "$VERIFY_TIMEOUT" claude -p \
             --input-format stream-json \
             --output-format stream-json \
             --verbose \

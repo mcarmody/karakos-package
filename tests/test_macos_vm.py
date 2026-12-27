@@ -358,10 +358,11 @@ def test_install_sh_macos_vm_default_and_flags(tmp_path):
     answers = tmp_path / "answers.json"
     answers.write_text('{"system_name":"Hearth"}\n', encoding="utf-8")
 
-    # --native refused on macOS
+    # --native is accepted on macOS and stops naming the missing prerequisite
     r_nat = _run(["bash", str(INSTALL_SCRIPT), "--native"], env)
-    assert r_nat.returncode == 4
-    assert "not supported on macOS" in (r_nat.stdout + r_nat.stderr)
+    assert r_nat.returncode == 1
+    assert "not supported on macOS" not in (r_nat.stdout + r_nat.stderr)
+    assert "Python" in (r_nat.stdout + r_nat.stderr)
 
     # An answers file without --cli or --gui installs without questions
     r = _run(["bash", str(INSTALL_SCRIPT), "--answers", str(answers)], env, stdin_data="")

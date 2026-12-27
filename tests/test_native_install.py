@@ -121,7 +121,8 @@ def test_bootstrap_ignores_workspace_root_in_env_file(tmp_path):
 
 def test_setup_native_does_not_write_workspace_root():
     text = (ROOT / "setup.sh").read_text()
-    assert "sed -i '/^WORKSPACE_ROOT=/d'" in text
+    assert "grep -v '^WORKSPACE_ROOT=' \"$ENV_FILE\"" in text
+    assert "sed -i" not in text
 
 
 def _migrate_ws(tmp_path, running=False):
