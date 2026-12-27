@@ -95,6 +95,16 @@ def test_no_usable_answer_gives_the_empty_lines(mac, case):
     assert not list(mac.app.glob("requests.*"))
 
 
+def test_an_answer_just_under_the_limit_is_taken_at_once(mac):
+    machine_with(mac, f"look:{mac.folder('Recipes')}")
+    line = machine_says(mac, [{"id": ID, "reason": '],"stops":[' * 4_000}])
+    assert 50_000 < len(line) < 64_000
+    started = time.monotonic()
+    assert requests(mac) == (line, [], "")
+    mac.ok("folders", "stops")
+    assert time.monotonic() - started < 15 and mac.verbs() == []
+
+
 def test_a_machine_that_hangs_is_given_up_and_ended(mac):
     machine_with(mac)
     mac.env["KARAKOS_MACHINE_SECONDS"] = "2"

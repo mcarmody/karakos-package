@@ -1557,10 +1557,11 @@ read_machine_requests() {
     mkdir -p "$APP_SUPPORT"
     file="$(umask 077; mktemp "${APP_SUPPORT}/requests.XXXXXX")" || return 1
     run_bounded "$MACHINE_SECONDS" guest_requests_into "$file" || rc=$?
-    [ "$rc" != 0 ] || out="$(cat "$file")"
+    # "tail" for the last line: bash 3.2 takes seconds to cut 64 kB itself.
+    if [ "$rc" = 0 ] && [ "$(($(wc -c < "$file")))" -le "$MACHINE_MAX_BYTES" ]; then
+        out="$(tail -n 1 "$file")"
+    fi
     rm -f "$file"
-    [ "$rc" = 0 ] && [ "${#out}" -le "$MACHINE_MAX_BYTES" ] || return 1
-    out="${out##*$'\n'}"
     case "$out" in *[[:cntrl:]]*) return 1 ;; esac
     case "$out" in
         '{"requests":['*'],"stops":['*']}') ;;
