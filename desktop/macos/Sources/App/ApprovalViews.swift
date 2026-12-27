@@ -261,11 +261,16 @@ extension MainWindowController {
         let body = addHeading(to: bodyContainer, state: .devices)
 
         let change = makeLink(Copy.changeLink, action: #selector(changeAddressClicked))
-        let address = makeLabel(approval.address ?? "", font: .systemFont(ofSize: CGFloat(Layout.bodySize)),
-                                color: .secondaryLabelColor, width: contentWidth - change.frame.width - 10)
-        address.lineBreakMode = .byTruncatingMiddle
+        // A long address takes a second line: it says where the devices answer.
+        let addressWidth = contentWidth - change.frame.width - 10
+        let address = makeWrappingLabel(approval.address ?? "", font: .systemFont(ofSize: CGFloat(Layout.bodySize)),
+                                        color: .labelColor, width: addressWidth)
+        address.maximumNumberOfLines = 2
+        address.lineBreakMode = .byCharWrapping
+        address.cell?.truncatesLastVisibleLine = true
+        let needed = address.sizeThatFits(NSSize(width: addressWidth, height: 1000))
+        address.frame.size = NSSize(width: min(addressWidth, ceil(needed.width) + 4), height: ceil(needed.height))
         address.toolTip = approval.address
-        address.textColor = .labelColor
         address.frame.origin = NSPoint(x: left, y: body.frame.maxY + 8)
         bodyContainer.addSubview(address)
         change.frame.origin = NSPoint(x: address.frame.maxX + 6, y: address.frame.midY - change.frame.height / 2)
@@ -329,6 +334,7 @@ extension MainWindowController {
             let textWidth = width - 14 - 100
             let name = makeLabel(device.name, font: .systemFont(ofSize: 13, weight: .medium),
                                  color: .labelColor, width: textWidth)
+            name.toolTip = device.name
             name.frame.origin = NSPoint(x: 14, y: y + 5)
             rows.addSubview(name)
             let detail = makeLabel(device.detail, font: .systemFont(ofSize: CGFloat(Layout.helpSize)),
@@ -436,8 +442,7 @@ extension MainWindowController {
             form.address = "https://approve.a-rather-long-name-of-a-household-server.tail0000.example"
             form.devices = (1...ApprovalStore.maxDevices).map { number in
                 // 40 characters, the longest name that is kept.
-                let title = KarakosLogic.cleanText("The old tablet in the hall, number \(number) of them all",
-                                                   limit: 40)
+                let title = "Tablet beside the door, upstairs room " + (number < 10 ? "0" : "") + String(number)
                 return DeviceRow(id: String(number), name: title, added: "Jan 5, 2026",
                                  used: number % 3 == 0 ? nil : "2 weeks ago")
             }

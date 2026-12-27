@@ -1576,7 +1576,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         rightButton.frame = NSRect(x: 30 + half, y: buttonsY, width: half, height: 28)
         card.addSubview(rightButton)
 
-        card.frame.size.height = buttonsY + 44
+        // As NSAlert does: a title that does not fit puts the buttons under each other.
+        var bottom = buttonsY
+        if max(leftButton.intrinsicContentSize.width, rightButton.intrinsicContentSize.width) > half {
+            rightButton.frame = NSRect(x: 20, y: buttonsY, width: width - 40, height: 28)
+            leftButton.frame = NSRect(x: 20, y: buttonsY + 34, width: width - 40, height: 28)
+            bottom += 34
+        }
+
+        card.frame.size.height = bottom + 44
         return writeSnapshot(of: card, to: path)
     }
 
