@@ -1,14 +1,11 @@
 "use client";
 
 /**
- * /chat — the chat page, full width. A wrapper around the shared
- * ChatSurface: `variant="page"` is the full-page behaviour (agent picker,
- * TabShelf clearance), and AppShell keys its non-scrolling-`main` branch off
- * the /chat pathname.
+ * /chat — the round-two Discord-mirrored chat page.
  */
 
-import ChatSurface from "@/app/components/ChatSurface";
+import ChatView from "@/app/components/ChatView";
 
 export default function ChatPage() {
-  return <ChatSurface variant="page" />;
+  return <ChatView />;
 }

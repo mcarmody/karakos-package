@@ -211,3 +211,132 @@ describe("GET /api/chat/history — PASS handling", () => {
     expect(b.content).toBe("PASS the salt");
   });
 });
+
+describe("GET /api/chat/history — shared channel mirror", () => {
+  function seedMirror() {
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS channel_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT UNIQUE NOT NULL,
+        channel_id TEXT NOT NULL,
+        channel_name TEXT NOT NULL,
+        agent TEXT,
+        author TEXT NOT NULL,
+        author_id TEXT DEFAULT '0',
+        is_bot INTEGER DEFAULT 0,
+        webhook_id TEXT,
+        content TEXT NOT NULL DEFAULT '',
+        reply_to_id TEXT,
+        reply_to_author TEXT,
+        reply_to_preview TEXT,
+        attachments TEXT,
+        reactions TEXT,
+        source TEXT NOT NULL DEFAULT 'discord',
+        status TEXT NOT NULL DEFAULT 'sent',
+        edited_at TEXT,
+        deleted INTEGER DEFAULT 0,
+        is_dm INTEGER DEFAULT 0,
+        is_private INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+    return db;
+  }
+
+  it("merges old dashboard messages, Discord messages, and unanswered messages in order", async () => {
+    seed([
+      {
+        message_id: "dash-1",
+        content: "from dashboard",
+        response: "reply to dash",
+        created_at: "2026-12-27 10:00:00",
+        posted_at: "2026-12-27 10:00:05",
+        processed: 2,
+      },
+    ]);
+    const db = seedMirror();
+    const ins = db.prepare(
+      `INSERT INTO channel_messages
+       (message_id, channel_id, channel_name, agent, author, content, source, is_dm, is_private, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    ins.run("disc-1", "100", "general", "alpha", "Maya", "from discord", "discord", 0, 0, "2026-12-27 09:59:00");
+    ins.run("disc-2", "100", "general", "alpha", "Tomas", "unanswered note", "discord", 0, 0, "2026-12-27 10:01:00");
+    db.close();
+
+    const cookie = apiMod.generateSessionToken("admin");
+    const r = new NextRequest("http://localhost/api/chat/history?channel=general", {
+      headers: { cookie: `karakos_session=${cookie}` },
+    });
+    const res = await GET(r);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.messages.map((m: OutMessage) => m.content)).toEqual([
+      "from discord",
+      "from dashboard",
+      "reply to dash",
+      "unanswered note",
+    ]);
+  });
+
+  it("pages by stable cursor without duplicates across 50-row pages", async () => {
+    const db = seedMirror();
+    const ins = db.prepare(
+      `INSERT INTO channel_messages
+       (message_id, channel_id, channel_name, agent, author, content, source, created_at)
+       VALUES (?, '100', 'general', 'alpha', 'Maya', ?, 'discord', ?)`
+    );
+    for (let i = 1; i <= 75; i++) {
+      const mm = String(i).padStart(2, "0");
+      ins.run(`p-${mm}`, `msg-${mm}`, `2026-12-27 10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}`);
+    }
+    db.close();
+
+    const cookie = apiMod.generateSessionToken("admin");
+    const r1 = new NextRequest("http://localhost/api/chat/history?channel=general&limit=50", {
+      headers: { cookie: `karakos_session=${cookie}` },
+    });
+    const d1 = await (await GET(r1)).json();
+    expect(d1.messages.length).toBe(50);
+    expect(d1.hasMore).toBe(true);
+    expect(d1.nextCursor).toBeTruthy();
+
+    const r2 = new NextRequest(
+      `http://localhost/api/chat/history?channel=general&limit=50&cursor=${encodeURIComponent(d1.nextCursor)}`,
+      { headers: { cookie: `karakos_session=${cookie}` } }
+    );
+    const d2 = await (await GET(r2)).json();
+    expect(d2.messages.length).toBe(25);
+    expect(d2.hasMore).toBe(false);
+
+    const ids1 = new Set(d1.messages.map((m: OutMessage) => m.messageId));
+    const ids2 = new Set(d2.messages.map((m: OutMessage) => m.messageId));
+    expect(ids1.size + ids2.size).toBe(75);
+    for (const id of ids2) expect(ids1.has(id)).toBe(false);
+  });
+
+  it("hides other agents, DMs, and private channels from a limited account", async () => {
+    process.env.DASHBOARD_PERMISSIONS = JSON.stringify({
+      limited: { pages: ["/chat", "/api/chat"], agents: ["alpha"], home: "/chat" },
+    });
+    const db = seedMirror();
+    const ins = db.prepare(
+      `INSERT INTO channel_messages
+       (message_id, channel_id, channel_name, agent, author, content, source, is_dm, is_private, created_at)
+       VALUES (?, ?, ?, ?, 'Maya', ?, 'discord', ?, ?, ?)`
+    );
+    ins.run("ok-1", "100", "general", "alpha", "allowed msg", 0, 0, "2026-12-27 10:00:00");
+    ins.run("deny-agent", "100", "general", "beta", "secret beta", 0, 0, "2026-12-27 10:01:00");
+    ins.run("deny-dm", "100", "general", "alpha", "secret dm", 1, 0, "2026-12-27 10:02:00");
+    ins.run("deny-priv", "100", "general", "alpha", "secret private", 0, 1, "2026-12-27 10:03:00");
+    db.close();
+
+    const cookie = apiMod.generateSessionToken("limited");
+    const r = new NextRequest("http://localhost/api/chat/history?channel=general", {
+      headers: { cookie: `karakos_session=${cookie}` },
+    });
+    const data = await (await GET(r)).json();
+    expect(data.messages.map((m: OutMessage) => m.content)).toEqual(["allowed msg"]);
+  });
+});

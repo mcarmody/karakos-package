@@ -104,10 +104,12 @@ not accept it yet. The address is a secret, so it is never printed.
 ## Discord
 
 The invite link asks for: view channels, send messages, send messages in
-threads, embed links, attach files, read message history, add reactions and
-manage channels (so that setup can create a channel; you can remove it in the
-server's role settings afterwards). It never asks for Administrator. Scopes:
-`bot applications.commands`.
+threads, embed links, attach files, read message history, add reactions,
+manage webhooks (so messages sent from the dashboard chat post under your
+Discord name and picture; without it they post through the bot with your name
+in front) and manage channels (so that setup can create a channel; you can
+remove it in the server's role settings afterwards). It never asks for
+Administrator. Scopes: `bot applications.commands`.
 
 ## GitHub
 

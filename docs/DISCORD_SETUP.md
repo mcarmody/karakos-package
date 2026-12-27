@@ -357,7 +357,9 @@ without the wizard.
    commands; missing `applications.commands` causes a 403 on startup).
 3. Select bot permissions: Read Messages/View Channels, Send Messages, Send
    Messages in Threads, Read Message History, Add Reactions, Embed Links, Attach
-   Files.
+   Files, Manage Channels, Manage Webhooks (optional: without Manage Webhooks,
+   messages sent from the dashboard chat post under the bot name with your name
+   in front).
 4. Open the generated URL, choose your server, and authorize.
 
 ### 3. Collect the IDs

@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Dashboard chat now mirrors Discord channels directly (starting with `#general`): mixed history from Discord, agents and the dashboard with 50-message cursor pagination, unanswered messages recorded by the relay, Discord-style rows (avatars, APP tag, replies, reactions, files/images proxied via fresh Discord links, day lines, edits, deletes, safe Discord Markdown), the live checklist card with turn-scoped Stop, channel and session menus, and outbound messages sent via a per-channel webhook (mode-0600 store, `MANAGE_WEBHOOKS` added to the bot invite) with bot-name fallback and durable outbox retry (`"Only here so far"`) when Discord is unreachable.
 - Discord shows one checklist card for each turn, in place of a line for each tool call: what the agent is doing in plain words, how far the list has got, and how the turn ended, with a Stop button for the owner. The `ux.threads` setting no longer does anything. Turn the card off with `tool_streaming: false` in `agents.yaml` or `ux.tool_streaming: false` in `channels.json`.
 - Native install on macOS 13 or newer (Apple silicon and Intel) now runs Karakos directly under launchd without Docker or a VM.
 - Settings that contain a single quote are now written in double quotes in `config/.env` so Linux systemd `EnvironmentFile=` reads them back unchanged; saving such a setting again corrects it.

@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { agent, content, mentions_agent } = body;
+    const { agent, content, mentions_agent, channel, channel_id, mirror_to_discord } = body;
 
     // Attachments (same shape the chat relay writes). Content may be empty
     // when an image is sent alone; the agent still needs a text line.
@@ -51,16 +51,26 @@ export async function POST(request: NextRequest) {
 
     const messageId = `dash-${Date.now()}-${Math.floor(Math.random() * 65536)}`;
 
+    const targetChannel =
+      typeof channel === "string" && channel.trim() ? channel.trim().replace(/^#/, "") : "dashboard";
+    const targetChannelId =
+      typeof channel_id === "string" && channel_id.trim() ? channel_id.trim() : "0";
+    const shouldMirror =
+      typeof mirror_to_discord === "boolean"
+        ? mirror_to_discord
+        : targetChannelId !== "0";
+
     const payload = {
       agent: targetAgent,
-      channel: "dashboard",
-      channel_id: "0", // Silent — no chat-platform post
-      server: "dashboard",
+      channel: targetChannel,
+      channel_id: targetChannelId,
+      server: shouldMirror ? "discord" : "dashboard",
       author: ownerName,
       author_id: ownerId,
       is_bot: false,
       content: text,
       message_id: messageId,
+      mirror_to_discord: shouldMirror,
       // Sent as an ARRAY, not a string: the agent-server serialises this field
       // itself, and a pre-stringified value would be double-encoded.
       ...(attachments.length ? { attachments } : {}),

@@ -30,6 +30,8 @@ PERMISSIONS = {
     "ADD_REACTIONS": 1 << 6,
     # lib/connectors/discord.py create_channel, used during setup
     "MANAGE_CHANNELS": 1 << 4,
+    # lib/chat_mirror.py posts dashboard chat messages under the owner's name
+    "MANAGE_WEBHOOKS": 1 << 29,
 }
 
 # Application flags that mean the Message Content Intent is switched on.

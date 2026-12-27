@@ -39,6 +39,7 @@ import ask_handler  # noqa: E402
 import build_dispatcher  # noqa: E402
 import build_hosts  # noqa: E402
 import channel_context  # noqa: E402
+import chat_mirror  # noqa: E402
 import discord_ux  # noqa: E402
 import turn_card  # noqa: E402
 import gateway_watch  # noqa: E402
@@ -997,6 +998,7 @@ class DiscordAdapter(discord.Client):
         self.server_ids = set()
         self.reply_gate = ReplyGate()
         self.channel_context = channel_context.ChannelContext()
+        self.webhook_store = chat_mirror.WebhookStore(chat_mirror.webhook_store_path(WORKSPACE_ROOT))
         self.guest_budget = GuestBudget()
         self.presence = PresenceTracker()
         self._presence_task = None
@@ -1127,6 +1129,7 @@ class DiscordAdapter(discord.Client):
                 self.reply_gate.note_message(
                     message.channel.id, message.author.display_name,
                     message.content, is_agent=True)
+            await self._record_chat_message(message, own_name, own_cfg)
             return
 
         if (not self._intent_warned and not message.content and message.mentions
@@ -1150,6 +1153,19 @@ class DiscordAdapter(discord.Client):
         channel_config = {}
         if channel_name:
             channel_config = channels_config.get("channels", {}).get(channel_name, {}) or {}
+
+        # Record every visible message (answered or not) for the dashboard chat mirror.
+        await self._record_chat_message(message, channel_name, channel_config)
+
+        # Own dashboard webhook echo: already enqueued by the dashboard send path,
+        # so do NOT route it to an agent a second time. Any other webhook is still
+        # treated as a bot below.
+        webhook_id = getattr(message, "webhook_id", None)
+        if webhook_id and chat_mirror.is_own_webhook(webhook_id, self.webhook_store.own_ids()):
+            self.channel_context.note(
+                message.channel.id, message.id, message.author.display_name,
+                message.content, author_id=message.author.id)
+            return
 
         # The mentioned agent (if any); routing is decided below.
         mention_only = channel_config.get("mention_only") is True
@@ -2017,9 +2033,121 @@ class DiscordAdapter(discord.Client):
     async def on_raw_reaction_add(self, payload):
         """Tell an agent that a person reacted to one of its messages."""
         try:
+            emoji = str(getattr(payload, "emoji", "") or "")
+            if emoji and getattr(payload, "message_id", None):
+                await self._post_chat_event("/chat/reaction", {
+                    "message_id": str(payload.message_id),
+                    "emoji": emoji,
+                    "delta": 1,
+                })
+        except Exception as e:
+            log.debug("chat reaction add mirror failed: %s", e)
+        try:
             await self._reaction_notice(payload)
         except Exception as e:
             log.warning("reaction notice failed: %s", e)
+
+    async def on_raw_reaction_remove(self, payload):
+        """Record a removed reaction for the dashboard chat mirror."""
+        try:
+            emoji = str(getattr(payload, "emoji", "") or "")
+            if emoji and getattr(payload, "message_id", None):
+                await self._post_chat_event("/chat/reaction", {
+                    "message_id": str(payload.message_id),
+                    "emoji": emoji,
+                    "delta": -1,
+                })
+        except Exception as e:
+            log.debug("chat reaction remove mirror failed: %s", e)
+
+    async def on_message_edit(self, before, after):
+        """Record edited Discord messages for the dashboard chat mirror."""
+        try:
+            if getattr(after, "guild", None) and str(after.guild.id) not in self.server_ids:
+                return
+            await self._post_chat_event("/chat/edit", {
+                "message_id": str(after.id),
+                "content": str(getattr(after, "content", "") or ""),
+            })
+        except Exception as e:
+            log.debug("chat edit mirror failed: %s", e)
+
+    async def on_raw_message_delete(self, payload):
+        """Record deleted Discord messages for the dashboard chat mirror."""
+        try:
+            if payload.guild_id and str(payload.guild_id) not in self.server_ids:
+                return
+            await self._post_chat_event("/chat/delete", {
+                "message_id": str(payload.message_id),
+            })
+        except Exception as e:
+            log.debug("chat delete mirror failed: %s", e)
+
+    async def _post_chat_event(self, path: str, payload: Dict) -> None:
+        if self.http_session is None:
+            return
+        try:
+            async with self.http_session.post(
+                f"{AGENT_SERVER_URL}{path}",
+                json=payload,
+                headers={"Authorization": f"Bearer {AGENT_SERVER_TOKEN}"},
+            ) as resp:
+                await resp.read()
+        except Exception as e:
+            log.debug("chat mirror event %s failed: %s", path, type(e).__name__)
+
+    async def _record_chat_message(self, message, channel_name, channel_cfg) -> None:
+        if self.http_session is None:
+            return
+        try:
+            ch = getattr(message, "channel", None)
+            is_dm = getattr(message, "guild", None) is None
+            is_private = bool((channel_cfg or {}).get("private") or (channel_cfg or {}).get("is_private"))
+            reply_to_id = None
+            reply_to_author = None
+            reply_to_preview = None
+            ref = getattr(message, "reference", None)
+            if ref is not None:
+                if getattr(ref, "message_id", None):
+                    reply_to_id = str(ref.message_id)
+                resolved = getattr(ref, "resolved", None)
+                if resolved is not None and getattr(resolved, "author", None) is not None:
+                    reply_to_author = str(resolved.author.display_name)
+                    reply_to_preview = str(getattr(resolved, "content", "") or "")[:200]
+            atts = []
+            for a in getattr(message, "attachments", None) or []:
+                atts.append({
+                    "id": str(getattr(a, "id", "") or ""),
+                    "filename": str(getattr(a, "filename", "file") or "file"),
+                    "size": int(getattr(a, "size", 0) or 0),
+                    "content_type": str(getattr(a, "content_type", None) or "application/octet-stream"),
+                    "url": str(getattr(a, "url", "") or ""),
+                })
+            created = getattr(message, "created_at", None)
+            created_at = created.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if created else None
+            webhook_id = getattr(message, "webhook_id", None)
+            is_own_wh = bool(webhook_id and chat_mirror.is_own_webhook(webhook_id, self.webhook_store.own_ids()))
+            await self._post_chat_event("/chat/record", {
+                "message_id": str(message.id),
+                "channel_id": str(ch.id) if ch is not None else "0",
+                "channel_name": channel_name or getattr(ch, "name", None) or "general",
+                "agent": (channel_cfg or {}).get("default_agent"),
+                "author": str(getattr(message.author, "display_name", "unknown")),
+                "author_id": str(getattr(message.author, "id", "0")),
+                "is_bot": bool(getattr(message.author, "bot", False)) and not is_own_wh,
+                "webhook_id": str(webhook_id) if webhook_id else None,
+                "content": str(getattr(message, "content", "") or ""),
+                "reply_to_id": reply_to_id,
+                "reply_to_author": reply_to_author,
+                "reply_to_preview": reply_to_preview,
+                "attachments": atts,
+                "source": "dashboard" if is_own_wh else ("agent" if message.author == self.user else "discord"),
+                "is_dm": is_dm,
+                "is_private": is_private,
+                "created_at": created_at,
+            })
+        except Exception as e:
+            log.debug("chat record mirror failed: %s", type(e).__name__)
 
     async def _reaction_notice(self, payload):
         if payload.guild_id and str(payload.guild_id) not in self.server_ids:
@@ -2201,6 +2329,7 @@ class DiscordAdapter(discord.Client):
 
         for index, attachment in enumerate(attachments[:MAX_ATTACHMENTS_PER_MESSAGE]):
             entry = {
+                "id": str(getattr(attachment, "id", "") or ""),
                 "filename": attachment.filename,
                 "content_type": getattr(attachment, "content_type", None),
                 "size": getattr(attachment, "size", None),
