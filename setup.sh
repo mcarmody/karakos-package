@@ -114,6 +114,32 @@ check_prerequisites() {
     fi
     fi
 
+    if [ "$NATIVE" = 1 ] && [ "$(uname -s)" = "Darwin" ]; then
+        local py="${KARAKOS_PYTHON:-python3}" pyver
+        if ! command -v "$py" &> /dev/null; then
+            error "python3 not found (Python 3.11 or 3.12 is required for native mode on macOS)."
+            exit 1
+        fi
+        pyver=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "")
+        case "$pyver" in
+            3.11|3.12) ;;
+            *) error "Python ${pyver:-unknown} is not supported; native mode needs Python 3.11 or 3.12. Install 3.12 and set KARAKOS_PYTHON=/path/to/python3.12."
+               exit 1 ;;
+        esac
+        if ! command -v git &> /dev/null; then
+            error "git not found. Install git first, then re-run ./setup.sh --native."
+            exit 1
+        fi
+        if ! command -v node &> /dev/null; then
+            error "node not found. Install Node.js first, then re-run ./setup.sh --native."
+            exit 1
+        fi
+        if ! command -v claude &> /dev/null; then
+            error "the Claude CLI (claude) is not on PATH. Install it first (npm install -g @anthropic-ai/claude-code), then re-run ./setup.sh --native."
+            exit 1
+        fi
+    fi
+
     # Node.js / npm (for Claude CLI)
     if ! command -v npm &> /dev/null; then
         log "Node.js/npm not found — installing..."
@@ -542,7 +568,7 @@ EOF
     # Native installs resolve the root from the checkout (lib/paths); a /workspace
     # here would override it for everything that sources this file.
     if [ "${NATIVE:-0}" = "1" ]; then
-        sed -i '/^WORKSPACE_ROOT=/d' "$ENV_FILE"
+        grep -v '^WORKSPACE_ROOT=' "$ENV_FILE" > "${ENV_FILE}.tmp" && mv "${ENV_FILE}.tmp" "$ENV_FILE"
     fi
     if [ -n "${CLAUDE_OAUTH_TOKEN:-}" ]; then
         printf '\n# Anthropic auth from the answers file (no browser login)\nCLAUDE_CODE_OAUTH_TOKEN=%s\n' \
@@ -676,11 +702,19 @@ EOF
     fi
     echo
     if [ "$NATIVE" = 1 ]; then
-        log "Native install (no Docker): venv, dashboard, systemd user units..."
-        bash "$SCRIPT_DIR/bin/native-install.sh"
-        echo
-        echo "  Dashboard: http://localhost:$(chosen_dashboard_port) (login: admin / password above)"
-        echo "  Logs:      journalctl --user -u 'karakos-*' -f"
+        if [ "$(uname -s)" = "Darwin" ]; then
+            log "Native install (no Docker): venv, dashboard, launchd services..."
+            bash "$SCRIPT_DIR/bin/native-install.sh"
+            echo
+            echo "  Dashboard: http://localhost:$(chosen_dashboard_port) (login: admin / password above)"
+            echo "  Logs:      $SCRIPT_DIR/logs/native/"
+        else
+            log "Native install (no Docker): venv, dashboard, systemd user units..."
+            bash "$SCRIPT_DIR/bin/native-install.sh"
+            echo
+            echo "  Dashboard: http://localhost:$(chosen_dashboard_port) (login: admin / password above)"
+            echo "  Logs:      journalctl --user -u 'karakos-*' -f"
+        fi
         return 0
     fi
     log "Pulling karakos image from GHCR (this can take a few minutes on first install)..."

@@ -10,18 +10,35 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import time
 
 import procinfo
 
-INIT_COMMS = ("init", "tini", "dumb-init", "supervisord", "systemd")
+INIT_COMMS = ("init", "tini", "dumb-init", "supervisord", "systemd", "launchd")
 
 
 def _comm(pid):
+    if procinfo.PROC.is_dir():
+        try:
+            return (procinfo.PROC / str(pid) / "comm").read_text().strip()
+        except OSError:
+            return None
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
     try:
-        return (procinfo.PROC / str(pid) / "comm").read_text().strip()
-    except OSError:
+        r = subprocess.run(
+            ["ps", "-o", "comm=", "-p", str(int(pid))],
+            env=env, capture_output=True, text=True, check=False,
+        )
+    except (OSError, ValueError):
         return None
+    if r.returncode != 0:
+        return None
+    line = r.stdout.strip().splitlines()
+    if not line:
+        return None
+    return os.path.basename(line[0].strip()) or None
 
 
 def _ancestors():
@@ -46,7 +63,9 @@ def snapshot_tree(root_pid):
         root_pid = int(root_pid)
     except (TypeError, ValueError):
         return snap
-    if root_pid <= 1 or _comm(root_pid) in INIT_COMMS or root_pid in _ancestors():
+    if root_pid <= 1:
+        return snap
+    if _comm(root_pid) in INIT_COMMS or root_pid in _ancestors():
         return snap
     try:
         for p in [int(root_pid)] + procinfo.walk_tree(root_pid):
@@ -59,6 +78,8 @@ def snapshot_tree(root_pid):
 
 
 def _same(pid, st):
+    if st is None:
+        return False
     return procinfo.starttime(pid) == st and procinfo.proc_state(pid) not in (None, "Z")
 
 
@@ -124,11 +145,8 @@ def reap(snapshot, grace=3.0, sleep=None):
 def _is_init(ppid, extra):
     if ppid in (1, 0) or ppid in extra:
         return True
-    try:
-        comm = (procinfo.PROC / str(ppid) / "comm").read_text().strip()
-    except OSError:
-        return False
-    return comm in INIT_COMMS
+    comm = _comm(ppid)
+    return bool(comm and comm in INIT_COMMS)
 
 
 def find_orphans(known_shard_pids, workspace=None, init_pids=()):

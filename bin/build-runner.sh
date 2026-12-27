@@ -150,10 +150,20 @@ set -m
 (
     while [[ ! -e "$DIR/go" ]]; do sleep 0.05; done
     cd "$WORK" || exit 97
-    exec timeout "$T" claude -p "$PROMPT" \
-        --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
-        --allowedTools "$TOOLS" --output-format stream-json --verbose \
-        --dangerously-skip-permissions --max-budget-usd "$COST"
+    if command -v timeout >/dev/null 2>&1; then
+        exec timeout "$T" claude -p "$PROMPT" \
+            --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
+            --allowedTools "$TOOLS" --output-format stream-json --verbose \
+            --dangerously-skip-permissions --max-budget-usd "$COST"
+    else
+        TIMEOUT_SH="$(dirname "${BASH_SOURCE[0]:-/dev/null}")/lib/timeout.sh"
+        [[ -f "$TIMEOUT_SH" ]] || TIMEOUT_SH="$PWD/bin/lib/timeout.sh"
+        [[ -f "$TIMEOUT_SH" ]] || TIMEOUT_SH="${KARAKOS_HOME:-$WORKDIR}/bin/lib/timeout.sh"
+        exec bash "$TIMEOUT_SH" "$T" claude -p "$PROMPT" \
+            --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
+            --allowedTools "$TOOLS" --output-format stream-json --verbose \
+            --dangerously-skip-permissions --max-budget-usd "$COST"
+    fi
 ) </dev/null >"$DIR/stream.jsonl" 2>"$DIR/claude.err" &
 CPID=$!
 MYPG=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')

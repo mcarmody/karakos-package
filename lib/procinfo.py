@@ -1,9 +1,12 @@
-"""Process facts from /proc (stdlib only, Linux). Every reader returns None or an
-empty value for a process that is gone; nothing here raises on a vanished pid."""
+"""Process facts from /proc (Linux) or ps (macOS/fallback, stdlib only).
+Every reader returns None or an empty value for a process that is gone; nothing
+here raises on a vanished pid."""
 from __future__ import annotations
 
 import os
 import re
+import subprocess
+import time
 from pathlib import Path
 
 PROC = Path("/proc")
@@ -14,6 +17,52 @@ except (ValueError, OSError, AttributeError):
 
 _SECRET_NAME = re.compile(r"(token|key|secret|passw|auth|credential)", re.I)
 _TOKEN_SHAPE = re.compile(r"^(sk-|ghp_|gho_|xox|AKIA)|^[A-Za-z0-9_\-\.]{24,}$")
+_PS_LINE_RE = re.compile(
+    r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+"
+    r"([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$"
+)
+
+
+def _use_proc() -> bool:
+    return PROC.is_dir()
+
+
+def _ps_table() -> dict[int, dict]:
+    """Read process facts in one `ps` call for systems without /proc."""
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    try:
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,pgid=,state=,lstart=,command="],
+            env=env, capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return {}
+    if r.returncode != 0 or not r.stdout:
+        return {}
+    table: dict[int, dict] = {}
+    for line in r.stdout.splitlines():
+        m = _PS_LINE_RE.match(line)
+        if not m:
+            continue
+        try:
+            pid = int(m.group(1))
+            pp = int(m.group(2))
+            pg = int(m.group(3))
+            state = m.group(4)[0]
+            lstart_norm = " ".join(m.group(5).split())
+            st = int(time.mktime(time.strptime(lstart_norm, "%a %b %d %H:%M:%S %Y")))
+            cmd = (m.group(6) or "").strip()
+        except (ValueError, IndexError, OverflowError):
+            continue
+        table[pid] = {
+            "ppid": pp,
+            "pgrp": pg,
+            "state": state,
+            "starttime": st,
+            "cmd": cmd,
+        }
+    return table
 
 
 def _stat_fields(pid):
@@ -30,6 +79,12 @@ def _stat_fields(pid):
 
 def proc_state(pid):
     """One of R S D T Z (others pass through); None when the pid is gone."""
+    if not _use_proc():
+        try:
+            info = _ps_table().get(int(pid))
+        except (TypeError, ValueError):
+            return None
+        return info["state"] if info else None
     f = _stat_fields(pid)
     return f[0] if f else None
 
@@ -40,17 +95,35 @@ def alive(pid):
 
 
 def ppid(pid):
+    if not _use_proc():
+        try:
+            info = _ps_table().get(int(pid))
+        except (TypeError, ValueError):
+            return None
+        return info["ppid"] if info else None
     f = _stat_fields(pid)
     return int(f[1]) if f and len(f) > 1 else None
 
 
 def pgrp(pid):
+    if not _use_proc():
+        try:
+            info = _ps_table().get(int(pid))
+        except (TypeError, ValueError):
+            return None
+        return info["pgrp"] if info else None
     f = _stat_fields(pid)
     return int(f[2]) if f and len(f) > 2 else None
 
 
 def starttime(pid):
-    """Field 22 of /proc/<pid>/stat (clock ticks since boot); None when gone."""
+    """Start time: clock ticks since boot on Linux, epoch seconds via ps else None."""
+    if not _use_proc():
+        try:
+            info = _ps_table().get(int(pid))
+        except (TypeError, ValueError):
+            return None
+        return info["starttime"] if info else None
     f = _stat_fields(pid)
     try:
         return int(f[19]) if f else None
@@ -62,6 +135,8 @@ def age_s(pid):
     st = starttime(pid)
     if st is None:
         return None
+    if not _use_proc():
+        return max(time.time() - st, 0.0)
     try:
         up = float((PROC / "uptime").read_text().split()[0])
     except (OSError, ValueError, IndexError):
@@ -80,8 +155,18 @@ def redact_arg(arg: str) -> str:
     return arg
 
 
+def _redact_cmdline(cmd: str, limit: int = 80) -> str:
+    return " ".join(redact_arg(p) for p in cmd.split())[:limit]
+
+
 def argv(pid, limit=80):
     """The command line, token-shaped arguments redacted, cut to `limit` chars."""
+    if not _use_proc():
+        try:
+            info = _ps_table().get(int(pid))
+        except (TypeError, ValueError):
+            return ""
+        return _redact_cmdline(info["cmd"], limit) if info else ""
     try:
         raw = (PROC / str(int(pid)) / "cmdline").read_bytes()
     except (OSError, ValueError):
@@ -91,6 +176,8 @@ def argv(pid, limit=80):
 
 
 def environ(pid):
+    if not _use_proc():
+        return {}
     try:
         raw = (PROC / str(int(pid)) / "environ").read_bytes()
     except (OSError, ValueError):
@@ -104,6 +191,8 @@ def environ(pid):
 
 
 def all_pids():
+    if not _use_proc():
+        return sorted(_ps_table().keys())
     try:
         return [int(n) for n in os.listdir(PROC) if n.isdigit()]
     except OSError:
@@ -112,6 +201,10 @@ def all_pids():
 
 def _children_map():
     kids = {}
+    if not _use_proc():
+        for p, info in _ps_table().items():
+            kids.setdefault(info["ppid"], []).append(p)
+        return kids
     for p in all_pids():
         pp = ppid(p)
         if pp is not None:
@@ -121,6 +214,19 @@ def _children_map():
 
 def children(pid):
     """Direct children: [{"pid", "argv", "age_s", "starttime"}]."""
+    if not _use_proc():
+        table = _ps_table()
+        now = time.time()
+        kids = [p for p, info in table.items() if info["ppid"] == int(pid)]
+        return [
+            {
+                "pid": c,
+                "argv": _redact_cmdline(table[c]["cmd"]),
+                "age_s": max(now - table[c]["starttime"], 0.0),
+                "starttime": table[c]["starttime"],
+            }
+            for c in sorted(kids)
+        ]
     return [{"pid": c, "argv": argv(c), "age_s": age_s(c), "starttime": starttime(c)}
             for c in sorted(_children_map().get(int(pid), []))]
 

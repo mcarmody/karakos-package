@@ -1,0 +1,6 @@
+[Unit]
+Description=Karakos (agent-server, relay, dashboard, scheduler)
+Wants=karakos-agent-server.service karakos-relay.service karakos-dashboard.service karakos-scheduler.service
+
+[Install]
+WantedBy=default.target

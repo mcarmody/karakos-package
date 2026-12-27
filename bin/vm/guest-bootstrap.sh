@@ -94,8 +94,13 @@ sha256_file() {
 
 # One hash over every dashboard source file: a changed page must rebuild even when the lockfile did not change.
 dashboard_hash() {
-    (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
-        | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+    else
+        (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+            | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')
+    fi
 }
 
 retry_cmd() {

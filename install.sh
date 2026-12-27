@@ -90,8 +90,29 @@ case "$OS" in
 esac
 
 if [ "$PLATFORM" = "mac" ] && [ "$NATIVE" = 1 ]; then
-    err "Native install is not supported on macOS. Run install.sh to install in a virtual machine, or pass --docker for Docker Desktop."
-    exit 4
+    INSTALL_MODE="native"
+    PY="${KARAKOS_PYTHON:-python3}"
+    if ! command -v "$PY" >/dev/null 2>&1; then
+        err "python3 not found (Python 3.11 or 3.12 is required for native mode on macOS)."
+        exit 1
+    fi
+    PYVER=$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "")
+    case "$PYVER" in
+        3.11|3.12) ;;
+        *) err "Python ${PYVER:-unknown} is not supported; native mode needs Python 3.11 or 3.12. Install 3.12 and set KARAKOS_PYTHON=/path/to/python3.12."; exit 1 ;;
+    esac
+    if ! command -v git >/dev/null 2>&1; then
+        err "git not found. Install git first, then re-run install.sh --native."
+        exit 1
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        err "node not found. Install Node.js first, then re-run install.sh --native."
+        exit 1
+    fi
+    if ! command -v claude >/dev/null 2>&1; then
+        err "the Claude CLI (claude) is not on PATH. Install it first (npm install -g @anthropic-ai/claude-code), then re-run install.sh --native."
+        exit 1
+    fi
 fi
 
 if [ "$PLATFORM" = "linux" ] && [ "$INSTALL_MODE" = "vm" ]; then
@@ -298,7 +319,11 @@ if [ "$setup_exit" -eq 0 ]; then
     echo ""
     log "Installation complete."
     if [ "$NATIVE" = 1 ]; then
-        echo -e "  Logs:  journalctl --user -u 'karakos-*' -f"
+        if [ "$PLATFORM" = "mac" ]; then
+            echo -e "  Logs:  $INSTALL_DIR/logs/native/"
+        else
+            echo -e "  Logs:  journalctl --user -u 'karakos-*' -f"
+        fi
     else
         echo -e "  Logs:  docker compose -f $INSTALL_DIR/config/docker-compose.yml logs -f"
     fi

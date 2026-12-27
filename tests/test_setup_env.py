@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
+import native_launch  # noqa: E402
 import registry  # noqa: E402
 import settings_schema as schema  # noqa: E402
 import setup_answers as sa  # noqa: E402
@@ -88,6 +89,13 @@ def parse_systemd_env_file(text: str) -> dict[str, str]:
     "double''quote",
     r"back\slash",
     r"mix 'all' $HOME #1 \"q\" \end",
+    "it's",
+    "a'b'c",
+    "'",
+    "x'$HOME",
+    "q'`id`",
+    r"b'\n",
+    """d'"e""",
     "",
 ])
 def test_quoting_parity_between_bash_and_systemd(tmp_path, value):
@@ -103,9 +111,11 @@ def test_quoting_parity_between_bash_and_systemd(tmp_path, value):
         check=True,
     )
     systemd_parsed = parse_systemd_env_file(content)
+    native_parsed = native_launch.parse_env_text(content)
 
     assert bash_res.stdout == value
     assert systemd_parsed["TEST_VAR"] == value
+    assert native_parsed["TEST_VAR"] == value
 
 
 def test_quote_refuses_control_characters():

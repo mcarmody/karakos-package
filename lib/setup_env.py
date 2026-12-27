@@ -33,8 +33,9 @@ def quote_env_value(value: str) -> str:
     - Safe ASCII values stay unquoted.
     - Values without ``'`` are wrapped in single quotes, which keep spaces,
       ``$``, ``#``, ``"`` and ``\\`` literal in both bash and systemd.
-    - Values containing ``'`` split on ``'`` and join non-empty single-quoted
-      segments with ``\\'``.
+    - Values containing ``'`` are wrapped in double quotes with ``\\``, ``"``,
+      ``$`` and `` ` `` escaped by a backslash, which both bash and systemd
+      read back unchanged.
     """
     if _CTRL_RE.search(value):
         raise ValueError("value contains a control character or newline")
@@ -44,8 +45,13 @@ def quote_env_value(value: str) -> str:
         return value
     if "'" not in value:
         return f"'{value}'"
-    segments = value.split("'")
-    return r"\'".join(f"'{part}'" if part else "" for part in segments)
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return f'"{escaped}"'
 
 
 def _format_field_value(field: schema.Field, raw: str) -> str:

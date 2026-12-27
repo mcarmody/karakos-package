@@ -32,9 +32,20 @@ command -v claude >/dev/null || die "the Claude CLI is not on PATH (npm install 
 if [ "$SKIP_DASH" = 0 ]; then
     command -v node >/dev/null && command -v npm >/dev/null || die "node and npm are needed for the dashboard (or pass --skip-dashboard)"
 fi
-command -v systemctl >/dev/null || die "systemctl not found; native mode needs systemd"
-systemctl --user show-environment >/dev/null 2>&1 \
-    || die "no systemd user session. On WSL enable systemd in /etc/wsl.conf; on a server run: loginctl enable-linger \$USER"
+OS="$(uname -s)"
+case "$OS" in
+    Linux*)
+        command -v systemctl >/dev/null || die "systemctl not found; native mode needs systemd"
+        systemctl --user show-environment >/dev/null 2>&1 \
+            || die "no systemd user session. On WSL enable systemd in /etc/wsl.conf; on a server run: loginctl enable-linger \$USER"
+        ;;
+    Darwin*)
+        command -v launchctl >/dev/null || die "launchctl not found; native mode on macOS needs launchd"
+        ;;
+    *)
+        die "unsupported OS: $OS"
+        ;;
+esac
 [ -f config/.env ] || die "config/.env missing; run ./setup.sh --native first"
 
 sha256_file() {
@@ -47,8 +58,13 @@ sha256_file() {
 
 # One hash over every dashboard source file: a changed page must rebuild even when the lockfile did not change.
 dashboard_hash() {
-    (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
-        | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+    else
+        (cd "$1" && find . \( -name node_modules -o -name .next \) -prune -o -type f ! -name next-env.d.ts ! -name '*.tsbuildinfo' -print0 \
+            | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')
+    fi
 }
 
 # --- python environment ---
@@ -81,18 +97,28 @@ fi
 # --- one-time setup the container entrypoint would do ---
 bash bin/native-bootstrap.sh
 
-# --- units ---
-say "systemd user units"
-UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-.venv/bin/python lib/native_units.py --home "$WORKSPACE_ROOT" --python "$WORKSPACE_ROOT/.venv/bin/python" --out "$UNIT_DIR" >/dev/null
-systemctl --user daemon-reload
-systemctl --user enable karakos.target >/dev/null
-if command -v loginctl >/dev/null; then
-    loginctl enable-linger "$USER" 2>/dev/null || echo "WARNING: could not enable linger; units stop at logout" >&2
-fi
-if [ "$NO_START" = 0 ]; then
-    systemctl --user restart karakos.target
-    say "Started. Logs: journalctl --user -u 'karakos-*' -f"
-else
-    say "Installed, not started. Start with: systemctl --user start karakos.target"
-fi
+# --- services ---
+case "$OS" in
+    Linux*)
+        say "systemd user units"
+        bash bin/native-service.sh install
+        if [ "$NO_START" = 0 ]; then
+            bash bin/native-service.sh restart
+            say "Started. Logs: journalctl --user -u 'karakos-*' -f"
+        else
+            say "Installed, not started. Start with: bin/native-service.sh start"
+        fi
+        ;;
+    Darwin*)
+        say "launchd services"
+        bash bin/native-service.sh install
+        if [ "$NO_START" = 0 ]; then
+            bash bin/native-service.sh restart
+            say "Started. Logs: $WORKSPACE_ROOT/logs/native/"
+        else
+            say "Installed, not started. Start with: bin/native-service.sh start"
+        fi
+        echo "The services start when this account signs in."
+        echo "After a restart, nothing runs until this account signs in."
+        ;;
+esac

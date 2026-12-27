@@ -15,6 +15,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Discord shows one checklist card for each turn, in place of a line for each tool call: what the agent is doing in plain words, how far the list has got, and how the turn ended, with a Stop button for the owner. The `ux.threads` setting no longer does anything. Turn the card off with `tool_streaming: false` in `agents.yaml` or `ux.tool_streaming: false` in `channels.json`.
+- Native install on macOS 13 or newer (Apple silicon and Intel) now runs Karakos directly under launchd without Docker or a VM.
+- Settings that contain a single quote are now written in double quotes in `config/.env` so Linux systemd `EnvironmentFile=` reads them back unchanged; saving such a setting again corrects it.
 - **Default changed:** agents may edit their own settings and programs (`config/`, `bin/relay.py`, `bin/agent-server.py`, `bin/scheduler.py`, `bin/entrypoint.sh`, `Dockerfile`), and each edit is logged. Only secrets, logins and the rules that guard them stay blocked. The guard also refuses to delete, move or overwrite those through their folder. To keep the old limits, restore the previous `config/protected-paths.json`
 - Dashboard on native, macOS and Windows installs: chat replies, History and Costs now read the database where the agent server writes it (`data/memory/agent-server.db`). They looked in `~/.karakos/data`, which only a manual setting corrected. Costs also shows the limits you set (`COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT`)
 - Agents may read a protected file with `sed`; only editing in place (`-i`) is refused

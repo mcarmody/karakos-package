@@ -41,8 +41,6 @@ if [ -f browser/package.json ] && grep -q '^KARAKOS_BROWSER=1' config/.env; then
     say "Run bin/karakos browser start if the pinned browser image changed."
 fi
 bash bin/native-bootstrap.sh
-.venv/bin/python lib/native_units.py --home "$WORKSPACE_ROOT" --python "$WORKSPACE_ROOT/.venv/bin/python" \
-    --out "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" >/dev/null
-systemctl --user daemon-reload
-systemctl --user restart karakos.target
+bash bin/native-service.sh install
+bash bin/native-service.sh restart
 say "Restarted."

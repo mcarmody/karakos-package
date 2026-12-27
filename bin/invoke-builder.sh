@@ -9,6 +9,7 @@
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timeout.sh"
 AGENT_SERVER="http://127.0.0.1:${AGENT_SERVER_PORT:-18791}"
 AGENT_SERVER_TOKEN="${AGENT_SERVER_TOKEN:-}"
 
@@ -120,7 +121,7 @@ METADATA_FILE=$(mktemp)
 trap "rm -f $METADATA_FILE" EXIT
 
 # Run builder
-timeout 21600 claude -p "$PROMPT" \
+run_with_timeout 21600 claude -p "$PROMPT" \
     --model "$MODEL" \
     --max-turns 200 \
     --system-prompt "$SYSTEM_PROMPT" \
