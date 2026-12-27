@@ -6371,6 +6371,12 @@ async def _agent_live_state(agent: str) -> Dict[str, Any]:
     }
 
 
+def _channel_agent(channel_name: str) -> str:
+    """The agent whose shard lists the channel in agents.yaml, as bin/relay.py's
+    default_agent_for. channels.json has no `default_agent` on a new install."""
+    return next((sp.agent for sp in effective_specs() if channel_name in sp.channels), "")
+
+
 async def handle_chat_channels(request):
     """GET /chat/channels - Channels, agents and live Discord state (no secrets)."""
     if not _bearer_ok(request):
@@ -6387,7 +6393,7 @@ async def handle_chat_channels(request):
         channels.append({
             "name": name,
             "id": cid,
-            "default_agent": cfg.get("default_agent") or "",
+            "default_agent": _channel_agent(name) or cfg.get("default_agent") or "",
             "description": str(cfg.get("description") or ""),
             "is_private": await _private_now(cid),
             "missing_manage_webhooks": cid in webhook_missing_perm,

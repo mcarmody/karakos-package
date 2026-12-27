@@ -263,6 +263,24 @@ describe("live state", () => {
   });
 });
 
+describe("without an agent or a server", () => {
+  it("lets a channel that no agent answers in be read only", async () => {
+    server.channels = [{ ...server.channels[0], id: "102", name: "signals", default_agent: "" }];
+    server.items = [message("1", "Disk is full")];
+    await open();
+    expect(text()).toContain("Disk is full");
+    expect(text()).toContain("No agent answers in #signals");
+    expect(box()).toBeNull();
+    expect(state()).toBe("");
+  });
+
+  it("says that the server does not answer when nothing was ever loaded", async () => {
+    server.down = true;
+    await open();
+    expect(text()).toContain("The agent server does not answer");
+  });
+});
+
 describe("controls", () => {
   it("sends, with Enter, to the channel and nothing the browser made up", async () => {
     await open();

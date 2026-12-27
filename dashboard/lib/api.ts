@@ -5,7 +5,9 @@
 import * as crypto from "crypto";
 import { homePathFor, permissionsFor } from "@/lib/permissions";
 
-const AGENT_SERVER_URL = process.env.AGENT_SERVER_URL || "http://localhost:18791";
+const AGENT_SERVER_URL = process.env.AGENT_SERVER_URL ||
+  // 127.0.0.1, where the server listens: "localhost" can also mean ::1.
+  `http://127.0.0.1:${process.env.AGENT_SERVER_PORT || "18791"}`;
 const AGENT_SERVER_TOKEN = process.env.AGENT_SERVER_TOKEN || "";
 const SESSION_SECRET = process.env.SESSION_SECRET || "";
 

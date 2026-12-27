@@ -33,7 +33,7 @@ Set in `config/.env` (the container reads it) or `.env.local` for local dev.
 | `DASHBOARD_USERS` | no | Extra logins, `user:pass,user:pass`. |
 | `DASHBOARD_PERMISSIONS` | no | JSON map of username to `{pages, agents, home}` allowlists. Unset: every account is unrestricted. |
 | `DASHBOARD_PORT` | no (default 3000) | Port `next start` listens on. |
-| `AGENT_SERVER_URL` | no (default `http://localhost:18791`) | Base URL of the agent-server. |
+| `AGENT_SERVER_URL` | no (default `http://127.0.0.1:<AGENT_SERVER_PORT>`, port 18791) | Base URL of the agent-server. |
 | `AGENT_SERVER_TOKEN` | yes | Bearer token for agent-server calls. |
 | `AGENT_SERVER_DB_PATH` | no | Path to `agent-server.db` for the read-only routes. |
 | `KARAKOS_REGISTRY_PATH` | no | Path to `config/agents.yaml` (read only) for the roster. |

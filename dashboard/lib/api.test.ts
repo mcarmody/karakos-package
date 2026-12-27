@@ -106,3 +106,26 @@ describe("sessionCookieOptions (B40)", () => {
     expect(msgs.some((m: string) => m.includes("not Secure"))).toBe(false);
   });
 });
+
+describe("the agent server's address", () => {
+  it.each([
+    [{}, "http://127.0.0.1:18791/health"],
+    [{ AGENT_SERVER_PORT: "18991" }, "http://127.0.0.1:18991/health"],
+    [{ AGENT_SERVER_PORT: "18991", AGENT_SERVER_URL: "http://agents:1" }, "http://agents:1/health"],
+  ])("%j", async (env: Record<string, string>, url) => {
+    vi.resetModules();
+    vi.stubEnv("AGENT_SERVER_PORT", undefined);
+    vi.stubEnv("AGENT_SERVER_URL", undefined);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const fetched = vi.fn(async (_url: string) => new Response("{}"));
+    vi.stubGlobal("fetch", fetched);
+    try {
+      const { agentFetch } = await import("./api");
+      await agentFetch("/health");
+      expect(fetched.mock.calls[0][0]).toBe(url);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+});
