@@ -32,29 +32,80 @@ if str(_SCRIPT_DIR) not in sys.path:
 from native_units import PROGRAMS  # noqa: E402
 
 
-def _unescape_double_quoted(val: str) -> str:
+_MAX_LOG_BYTES = 10 * 1024 * 1024
+
+
+def _parse_env_value(val: str) -> str:
+    """Parse the value part of a KEY=VALUE line using systemd's rules.
+
+    - Outside quotes, a backslash is dropped and the next character is kept.
+    - A quote opens only at the start of the value or straight after a closed
+      quote (skipping whitespace between a closed quote and the next token).
+    - Once an unquoted character is read, quotes are plain characters until the
+      end of the line.
+    - Inside double quotes, a backslash escapes only '"', '\\', '`' and '$';
+      otherwise it stays.
+    - Inside single quotes, nothing is special.
+    """
     out: list[str] = []
+    # States: "can_quote" (start or after a closed quote), "unquoted",
+    # "single", "double".
+    state = "can_quote"
     i = 0
     n = len(val)
     while i < n:
         ch = val[i]
-        if ch == "\\" and i + 1 < n:
-            nxt = val[i + 1]
-            if nxt == "n":
-                out.append("\n")
-            elif nxt == "r":
-                out.append("\r")
-            elif nxt == "t":
-                out.append("\t")
-            elif nxt in ('"', "\\", "$", "`"):
-                out.append(nxt)
+        if state == "can_quote":
+            if ch in (" ", "\t"):
+                i += 1
+                continue
+            if ch == "'":
+                state = "single"
+                i += 1
+            elif ch == '"':
+                state = "double"
+                i += 1
+            elif ch == "\\" and i + 1 < n:
+                out.append(val[i + 1])
+                state = "unquoted"
+                i += 2
+            elif ch == "\\":
+                state = "unquoted"
+                i += 1
             else:
-                out.append("\\")
-                out.append(nxt)
-            i += 2
-        else:
-            out.append(ch)
+                out.append(ch)
+                state = "unquoted"
+                i += 1
+        elif state == "unquoted":
+            if ch == "\\" and i + 1 < n:
+                out.append(val[i + 1])
+                i += 2
+            elif ch == "\\":
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "single":
+            if ch == "'":
+                state = "can_quote"
+            else:
+                out.append(ch)
             i += 1
+        elif state == "double":
+            if ch == '"':
+                state = "can_quote"
+                i += 1
+            elif ch == "\\" and i + 1 < n:
+                nxt = val[i + 1]
+                if nxt in ('"', "\\", "$", "`"):
+                    out.append(nxt)
+                else:
+                    out.append("\\")
+                    out.append(nxt)
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
     return "".join(out)
 
 
@@ -66,7 +117,7 @@ def parse_env_text(text: str) -> dict[str, str]:
         if not line or line.startswith("#") or line.startswith(";"):
             continue
         if line.startswith("export "):
-            line = line[7:].lstrip()
+            continue
         key, sep, rest = line.partition("=")
         if not sep:
             continue
@@ -75,12 +126,7 @@ def parse_env_text(text: str) -> dict[str, str]:
             continue
         if not all(c.isalnum() or c == "_" for c in key):
             continue
-        val = rest.strip()
-        if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
-            val = val[1:-1]
-        elif len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-            val = _unescape_double_quoted(val[1:-1])
-        env[key] = val
+        env[key] = _parse_env_value(rest.strip())
     return env
 
 
@@ -216,6 +262,36 @@ def build_command(program: str, home: str | Path, env: dict[str, str],
     return argv, workdir
 
 
+def rotate_log_if_needed(log_path: Path, max_bytes: int = _MAX_LOG_BYTES,
+                         fd: int = 1, mirror_fd: int | None = None) -> bool:
+    """Rotate `log_path` to `<name>.1` when it exceeds `max_bytes` and `fd` points to it.
+
+    Opens the replacement log file with mode 0600 in append mode and dup2s it onto
+    `fd` (and `mirror_fd` when supplied). Failures are swallowed so startup continues.
+    """
+    try:
+        fd_st = os.fstat(fd)
+        file_st = os.stat(log_path)
+        if (fd_st.st_dev, fd_st.st_ino) != (file_st.st_dev, file_st.st_ino):
+            return False
+        if file_st.st_size <= max_bytes:
+            return False
+        backup = log_path.with_name(f"{log_path.name}.1")
+        os.replace(log_path, backup)
+        new_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.fchmod(new_fd, 0o600)
+            os.dup2(new_fd, fd)
+            if mirror_fd is not None:
+                os.dup2(new_fd, mirror_fd)
+        finally:
+            if new_fd not in (fd, mirror_fd):
+                os.close(new_fd)
+        return True
+    except Exception:
+        return False
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("program", choices=sorted(PROGRAMS))
@@ -227,6 +303,8 @@ def main(argv=None) -> int:
     if a.program == "dashboard":
         port = env.get("DASHBOARD_PORT") or "3000"
         sweep_dashboard_port(home, str(port))
+    log_path = Path(home) / "logs" / "native" / f"{a.program}.log"
+    rotate_log_if_needed(log_path, fd=1, mirror_fd=2)
     cmd, workdir = build_command(a.program, home, env)
     os.chdir(workdir)
     os.execvpe(cmd[0], cmd, env)

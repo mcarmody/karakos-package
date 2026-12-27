@@ -156,22 +156,10 @@ set -m
             --allowedTools "$TOOLS" --output-format stream-json --verbose \
             --dangerously-skip-permissions --max-budget-usd "$COST"
     else
-        exec python3 -c '
-import os, signal, subprocess, sys
-secs = float(sys.argv[1])
-cmd = sys.argv[2:]
-p = subprocess.Popen(cmd)
-try:
-    sys.exit(p.wait(timeout=secs))
-except subprocess.TimeoutExpired:
-    try:
-        p.terminate()
-        p.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait()
-    sys.exit(124)
-' "$T" claude -p "$PROMPT" \
+        TIMEOUT_SH="$(dirname "${BASH_SOURCE[0]:-/dev/null}")/lib/timeout.sh"
+        [[ -f "$TIMEOUT_SH" ]] || TIMEOUT_SH="$PWD/bin/lib/timeout.sh"
+        [[ -f "$TIMEOUT_SH" ]] || TIMEOUT_SH="${KARAKOS_HOME:-$WORKDIR}/bin/lib/timeout.sh"
+        exec bash "$TIMEOUT_SH" "$T" claude -p "$PROMPT" \
             --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
             --allowedTools "$TOOLS" --output-format stream-json --verbose \
             --dangerously-skip-permissions --max-budget-usd "$COST"

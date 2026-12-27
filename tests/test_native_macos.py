@@ -162,9 +162,31 @@ export EXPORTED=yes
     assert parsed["HASH_IN_VAL"] == "abc#def"
     assert parsed["EQ_IN_VAL"] == "a=b=c"
     assert parsed["SINGLE"] == "single # = $(echo nope)"
-    assert parsed["DOUBLE"] == 'double "quoted" \nline $(id)'
+    assert parsed["DOUBLE"] == 'double "quoted" \\nline $(id)'
     assert parsed["CMD_SUBST"] == "$(touch /tmp/should-never-run)"
-    assert parsed["EXPORTED"] == "yes"
+    assert "EXPORTED" not in parsed
+
+
+@pytest.mark.parametrize("line, expected", [
+    (r"B=a\b", "ab"),
+    (r'C="x\ny\"z\$q"', r'x\ny"z$q'),
+    ("D=it's", "it's"),
+    ("E=foo bar   ", "foo bar"),
+    ("""F='p'q"r\"""", 'pq"r"'),
+    ("G=a#b", "a#b"),
+    ('H="a b" c', "a bc"),
+    (r"J=\'", "'"),
+    (" K = sp", "sp"),
+])
+def test_parse_env_text_systemd_table(line, expected):
+    parsed = native_launch.parse_env_text(line)
+    key = line.partition("=")[0].strip()
+    assert parsed[key] == expected
+
+
+@pytest.mark.parametrize("line", [";L=1", "#L=1", "export L=1"])
+def test_parse_env_text_ignores_comments_and_export(line):
+    assert native_launch.parse_env_text(line) == {}
 
 
 def test_load_runtime_env_precedence_and_missing_files(tmp_path):
@@ -360,6 +382,273 @@ def test_native_service_refuses_and_keeps_other_checkout_plist(tmp_path):
     assert r.returncode == 0, r.stderr
     assert foreign.exists()
     assert other in r.stdout
+
+
+@pytest.mark.parametrize("verb", ["start", "stop", "restart", "status"])
+def test_native_service_darwin_verbs_refuse_other_checkout(tmp_path, verb):
+    ws, plist_dir, log, _state_dir, env = _setup_fake_darwin(tmp_path)
+    plist_dir.mkdir(parents=True)
+    other = "/opt/other-karakos"
+    foreign = plist_dir / "org.karakos.relay.plist"
+    foreign.write_bytes(plistlib.dumps({
+        "Label": "org.karakos.relay",
+        "ProgramArguments": ["python3", f"{other}/lib/native_launch.py", "relay", "--home", other],
+    }))
+    svc = str(ws / "bin" / "native-service.sh")
+
+    r = subprocess.run(["bash", svc, verb], env=env, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert other in r.stderr
+    assert foreign.exists()
+    assert not log.exists() or "bootstrap" not in log.read_text()
+    assert not log.exists() or "bootout" not in log.read_text()
+
+
+def test_native_service_linux_uninstall_only_removes_owned_generated_units(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "bin" / "lib").mkdir(parents=True)
+    (ws / "lib").mkdir(parents=True)
+    (ws / "config").mkdir(parents=True)
+    shutil.copy(ROOT / "bin" / "native-service.sh", ws / "bin" / "native-service.sh")
+    shutil.copy(ROOT / "bin" / "lib" / "paths.sh", ws / "bin" / "lib" / "paths.sh")
+    shutil.copy(ROOT / "lib" / "native_units.py", ws / "lib" / "native_units.py")
+
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    ctl_log = tmp_path / "systemctl.log"
+    (stub / "uname").write_text("#!/bin/sh\necho Linux\n")
+    (stub / "uname").chmod(0o755)
+    (stub / "systemctl").write_text(f'#!/bin/sh\necho "$@" >> "{ctl_log}"\nexit 0\n')
+    (stub / "systemctl").chmod(0o755)
+
+    unit_dir = tmp_path / "xdg" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    resolved_ws = str(ws.resolve())
+    other_ws = "/opt/other-karakos"
+
+    # Owned unit for this checkout.
+    owned = unit_dir / "karakos-agent-server.service"
+    owned.write_text(f"[Service]\nEnvironment=KARAKOS_HOME={resolved_ws}\n")
+    # Generated unit name belonging to another checkout.
+    foreign = unit_dir / "karakos-relay.service"
+    foreign.write_text(f"[Service]\nEnvironment=KARAKOS_HOME={other_ws}\n")
+    # Unrelated unit matching karakos-*.service.
+    unrelated = unit_dir / "karakos-other.service"
+    unrelated.write_text(f"[Service]\nEnvironment=KARAKOS_HOME={resolved_ws}\n")
+    # Target unit (must be kept while another checkout's unit remains).
+    target = unit_dir / "karakos.target"
+    target.write_text("[Unit]\nDescription=Karakos\n")
+
+    env = {
+        "PATH": f"{stub}:{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "KARAKOS_HOME": str(ws),
+    }
+    r = subprocess.run(["bash", str(ws / "bin" / "native-service.sh"), "uninstall"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not owned.exists()
+    assert foreign.exists()
+    assert unrelated.exists()
+    assert target.exists()
+    assert "karakos-relay.service" in r.stdout
+    assert "karakos-other.service" in r.stdout
+    assert "karakos.target" in r.stdout
+    calls = ctl_log.read_text() if ctl_log.exists() else ""
+    assert "karakos-agent-server.service" in calls
+    assert "karakos-relay.service" not in calls
+    assert "karakos-other.service" not in calls
+
+
+def test_native_service_darwin_uninstall_keeps_plist_when_still_loaded(tmp_path):
+    ws, plist_dir, _log, state_dir, env = _setup_fake_darwin(tmp_path, running=True)
+    plist_dir.mkdir(parents=True)
+    resolved_ws = str(ws.resolve())
+    plist = plist_dir / "org.karakos.scheduler.plist"
+    plist.write_bytes(plistlib.dumps({
+        "Label": "org.karakos.scheduler",
+        "ProgramArguments": ["python3", f"{resolved_ws}/lib/native_launch.py", "scheduler", "--home", resolved_ws],
+    }))
+    (state_dir / "org.karakos.scheduler").write_text("stuck")
+
+    # Make bootout a no-op so the job stays loaded.
+    stub_ctl = Path(env["PATH"].split(":")[0]) / "launchctl"
+    stub_ctl.write_text(stub_ctl.read_text().replace(
+        f'rm -f "{state_dir}/$label"', 'true'
+    ))
+    # Replace sleep in PATH with a no-op so timeout+5s completes instantly.
+    stub_sleep = Path(env["PATH"].split(":")[0]) / "sleep"
+    stub_sleep.write_text("#!/bin/sh\nexit 0\n")
+    stub_sleep.chmod(0o755)
+
+    r = subprocess.run(["bash", str(ws / "bin" / "native-service.sh"), "uninstall"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert plist.exists()
+    assert "org.karakos.scheduler" in r.stderr
+
+
+# ---- procinfo / procreap ps fallback ---------------------------------------
+
+def test_procinfo_ps_fallback_recorded_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(procinfo, "PROC", tmp_path / "no-such-proc")
+    sample = (
+        "  101     1   101 Ss   Sat Dec 26 23:00:00 2026 /sbin/launchd\n"
+        "  202   101   202 S+   Sat Dec 26 23:01:00 2026 python3 app.py --token=abc123def456ghi789jkl012\n"
+        "  bad line that cannot be parsed\n"
+        "  303   202   202 Z    Sat Dec 26 23:02:00 2026 (defunct)\n"
+    )
+    monkeypatch.setattr(
+        procinfo.subprocess, "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=sample),
+    )
+    assert procinfo.all_pids() == [101, 202, 303]
+    assert procinfo.ppid(202) == 101
+    assert procinfo.pgrp(202) == 202
+    assert procinfo.proc_state(202) == "S"
+    assert procinfo.alive(202) is True
+    assert procinfo.alive(303) is False
+    assert isinstance(procinfo.starttime(202), int)
+    assert procinfo.age_s(202) is not None and procinfo.age_s(202) >= 0
+    assert "abc123def456ghi789jkl012" not in procinfo.argv(202)
+    assert "--token=***" in procinfo.argv(202)
+    assert procinfo.environ(202) == {}
+    assert procinfo.walk_tree(101) == [202, 303]
+    assert procinfo.starttime(999999) is None
+
+
+def test_procreap_real_ps_fallback_reaps_child_and_grandchild(tmp_path, monkeypatch):
+    """Force the ps fallback even on Linux by pointing procinfo.PROC elsewhere."""
+    monkeypatch.setattr(procinfo, "PROC", tmp_path / "no-such-proc")
+    f = tmp_path / "grandchild.pid"
+    root = subprocess.Popen(
+        ["sh", "-c", f"sleep 300 & echo $! > {f}; sleep 300"],
+        start_new_session=True,
+    )
+    grandchild = None
+    try:
+        for _ in range(100):
+            if f.exists() and f.read_text().strip():
+                grandchild = int(f.read_text().strip())
+                break
+            import time as _time
+            _time.sleep(0.05)
+        assert grandchild is not None
+        snap = procreap.snapshot_tree(root.pid)
+        assert root.pid in snap
+        assert grandchild in snap
+
+        # Must never snapshot or signal self or parent.
+        assert procreap.snapshot_tree(os.getpid()) == {} or os.getpid() not in procreap.reap({os.getpid(): procinfo.starttime(os.getpid())})["termed"]
+        assert procreap.snapshot_tree(os.getppid()) == {}
+
+        res = procreap.reap(snap, grace=1.0)
+        assert root.pid in res["termed"] or root.pid in res["killed"]
+        root.wait(timeout=5)
+        import time as _time
+        for _ in range(60):
+            if not procinfo.alive(grandchild):
+                break
+            _time.sleep(0.05)
+        assert not procinfo.alive(root.pid)
+        assert not procinfo.alive(grandchild)
+        assert procinfo.alive(os.getpid())
+        assert procinfo.alive(os.getppid())
+    finally:
+        for pid in (grandchild, root.pid):
+            if pid:
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+        try:
+            root.wait(timeout=2)
+        except Exception:
+            pass
+
+
+# ---- native_launch log rotation --------------------------------------------
+
+def test_rotate_log_if_needed_rotates_only_matching_fd(tmp_path):
+    log = tmp_path / "relay.log"
+    log.write_bytes(b"x" * 200)
+    old_bak = tmp_path / "relay.log.1"
+    old_bak.write_bytes(b"old")
+
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND)
+    try:
+        rotated = native_launch.rotate_log_if_needed(log, max_bytes=100, fd=fd)
+        assert rotated is True
+        assert old_bak.read_bytes() == b"x" * 200
+        assert log.exists()
+        assert log.stat().st_size == 0
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
+        os.write(fd, b"after")
+        assert log.read_bytes() == b"after"
+    finally:
+        os.close(fd)
+
+    # Different file on fd must NOT rotate.
+    other = tmp_path / "other.log"
+    other.write_bytes(b"y" * 200)
+    log.write_bytes(b"z" * 200)
+    fd2 = os.open(other, os.O_WRONLY | os.O_APPEND)
+    try:
+        assert native_launch.rotate_log_if_needed(log, max_bytes=100, fd=fd2) is False
+        assert log.read_bytes() == b"z" * 200
+    finally:
+        os.close(fd2)
+
+
+# ---- bin/lib/timeout.sh fallback -------------------------------------------
+
+def test_timeout_sh_fallback_without_timeout_binary(tmp_path):
+    py = shutil.which("python3")
+    assert py
+    no_timeout = tmp_path / "bin"
+    no_timeout.mkdir()
+    (no_timeout / "python3").symlink_to(py)
+    sh = shutil.which("sh")
+    if sh:
+        (no_timeout / "sh").symlink_to(sh)
+    sleep_bin = shutil.which("sleep")
+    if sleep_bin:
+        (no_timeout / "sleep").symlink_to(sleep_bin)
+
+    timeout_sh = ROOT / "bin" / "lib" / "timeout.sh"
+    bash_bin = shutil.which("bash") or "/bin/bash"
+    env = {"PATH": str(no_timeout)}
+
+    # Exit code passed through.
+    r = subprocess.run([bash_bin, str(timeout_sh), "5", "sh", "-c", "exit 7"], env=env)
+    assert r.returncode == 7
+
+    # Stdin arrives.
+    r = subprocess.run(
+        [bash_bin, str(timeout_sh), "5", "python3", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+        input="hello-stdin", text=True, capture_output=True, env=env,
+    )
+    assert r.returncode == 0
+    assert r.stdout == "hello-stdin"
+
+    # Timeout returns 124 and stops grandchild.
+    pidfile = tmp_path / "gc.pid"
+    r = subprocess.run(
+        [bash_bin, str(timeout_sh), "1", "sh", "-c", f"sleep 300 & echo $! > {pidfile}; sleep 300"],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert r.returncode == 124
+    gc_pid = int(pidfile.read_text().strip())
+    import time as _time
+    for _ in range(40):
+        try:
+            os.kill(gc_pid, 0)
+        except ProcessLookupError:
+            break
+        _time.sleep(0.05)
+    with pytest.raises(ProcessLookupError):
+        os.kill(gc_pid, 0)
 
 
 # ---- self-reload on fake Darwin --------------------------------------------

@@ -7,9 +7,14 @@ on:
       - "lib/native_launch.py"
       - "lib/native_launchd.py"
       - "lib/native_units.py"
+      - "lib/setup_env.py"
       - "lib/procinfo.py"
       - "lib/procreap.py"
       - "lib/build_run.py"
+      - "bin/lib/timeout.sh"
+      - "bin/invoke-builder.sh"
+      - "bin/invoke-reviewer.sh"
+      - "bin/upgrade-claude-cli.sh"
       - "bin/native-service.sh"
       - "bin/native-install.sh"
       - "bin/native-upgrade.sh"
@@ -77,6 +82,68 @@ jobs:
           cp agents/templates/primary.md agents/main/SYSTEM_PROMPT.md
           cp agents/templates/monitor.md agents/monitor/SYSTEM_PROMPT.md
           echo '{"server_id":"0","channels":{"general":{"id":"0"},"signals":{"id":"0"}}}' > config/channels.json
+
+      - name: Run macOS helper and real-ps checks
+        run: |
+          set -euo pipefail
+          pip install -q pytest
+
+          # Check run_with_timeout returns 124 and stops a grandchild.
+          pidfile="$RUNNER_TEMP/timeout-gc.pid"
+          set +e
+          bash -c 'source bin/lib/timeout.sh; run_with_timeout 1 sh -c "sleep 300 & echo \$! > \"$1\"; sleep 300" _ "'"$pidfile"'"'
+          rc=$?
+          set -e
+          test "$rc" -eq 124
+          gc_pid="$(cat "$pidfile")"
+          for _ in $(seq 1 40); do
+            if ! kill -0 "$gc_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 0.05
+          done
+          if kill -0 "$gc_pid" 2>/dev/null; then
+            echo "timeout grandchild check: fail"
+            exit 1
+          fi
+          echo "timeout grandchild check: pass"
+
+          # Real-ps reap test.
+          python3 -m pytest -q tests/test_native_macos.py -k test_procreap_real_ps_fallback_reaps_child_and_grandchild
+
+          # Single quote and $ arrive unchanged in a program started through native_launch.py (print only pass/fail).
+          python3 - <<'PYEOF'
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path("lib").resolve()))
+          import native_launch, setup_env
+          expected = "it's $HOME"
+          with tempfile.TemporaryDirectory() as td:
+              home = Path(td)
+              (home / "config").mkdir(parents=True)
+              (home / "bin").mkdir(parents=True)
+              (home / "config" / ".env").write_text(
+                  f"QUOTE_DOLLAR_CHECK={setup_env.quote_env_value(expected)}\n",
+                  encoding="utf-8",
+              )
+              (home / "expected.txt").write_text(expected, encoding="utf-8")
+              (home / "bin" / "scheduler.py").write_text(
+                  "import os, sys\n"
+                  "from pathlib import Path\n"
+                  "exp = (Path(os.environ['KARAKOS_HOME']) / 'expected.txt').read_text(encoding='utf-8')\n"
+                  "sys.exit(0 if os.environ.get('QUOTE_DOLLAR_CHECK') == exp else 1)\n",
+                  encoding="utf-8",
+              )
+              rc = subprocess.run(
+                  [sys.executable, str(Path("lib") / "native_launch.py"), "scheduler", "--home", str(home)],
+                  check=False,
+              ).returncode
+              if rc == 0:
+                  print("env round-trip check: pass")
+              else:
+                  print("env round-trip check: fail")
+                  sys.exit(1)
+          PYEOF
 
       - name: Run native-install.sh
         run: bash bin/native-install.sh
