@@ -269,7 +269,9 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
 # entities the message names. It is returned when the evidence is a good share
 # of the best fact's, and is also strong on its own, is about a named entity, or
 # contains every subject word of the message (so a small graph, where no word is
-# rare, still answers). Importance and age are never part of the cut-off, so
+# rare, still answers). Someone or something the message names also brings its
+# own strongest facts, however well another part of the message matched: a
+# dinner invitation must bring back the guest's allergy. Importance and age are never part of the cut-off, so
 # age only changes the order.
 
 PROMPT_LIMIT = 40                # safety ceiling, facts
@@ -279,6 +281,7 @@ CUT_RELATIVE = 0.55              # and at least this share of the best fact's
 NAME_EXACT = 1.0                 # the message names the entity in full
 NAME_PARTIAL = 0.5               # the message uses one word of its name
 NAME_SELF = 0.3                  # "I"/"my": a hint about the sender, never enough alone
+NAMED_FACTS = 8                  # facts each named entity brings whatever else matched
 ORDER_IMPORTANCE = 0.25          # weight of importance (decays with age) in the order
 SEMANTIC_MIN = 0.66              # cosine above this adds evidence (full mode only)
 MAX_TERMS = 64
@@ -361,10 +364,11 @@ def _entity_names(conn, hide_private):
 
 def _named_entities(names, words, senders):
     """({entity_id: weight}, words of a full name, words of any matched name,
-    {entity_id: kind})."""
+    {entity_id: kind}, ids of the entities that are named outright: in full, or
+    someone by first name)."""
     text = " " + " ".join(words) + " "
     said = set(words)
-    hits, full, used, kinds = {}, set(), set(), {}
+    hits, full, used, kinds, outright = {}, set(), set(), {}, set()
     for eid, kind, name in names:
         if not name:
             continue
@@ -378,6 +382,9 @@ def _named_entities(names, words, senders):
             used.update(name)
             hits[eid] = max(weight, hits.get(eid, 0.0))
             kinds[eid] = kind
+            if weight == NAME_EXACT or (kind in _ADDRESSED_KINDS and len(name[0]) >= 3
+                                        and name[0] in said and name[0] not in _FILLER):
+                outright.add(eid)
     if said & _FIRST_PERSON:
         for sender in senders:
             mine = _words(sender)
@@ -386,7 +393,7 @@ def _named_entities(names, words, senders):
                         and kind in _ADDRESSED_KINDS:
                     hits.setdefault(eid, NAME_SELF)
                     kinds.setdefault(eid, kind)
-    return hits, full, used, kinds
+    return hits, full, used, kinds, outright
 
 
 def _chunks(items, size=500):
@@ -396,25 +403,25 @@ def _chunks(items, size=500):
 
 
 def _relevant(conn, body, senders, where, fargs, hide, qvec):
-    """({observation_id: evidence}, ids that may pass whatever the floor) for
-    one message."""
+    """({observation_id: evidence}, ids that may pass whatever the floor,
+    [ids of the facts of one entity named outright, ...]) for one message."""
     words = _words(body)
     terms = list(dict.fromkeys(
         w for w in words if w not in _FILLER and (len(w) >= 2 or w.isdigit())))
-    hits, full_name_words, name_words, kinds = _named_entities(
+    hits, full_name_words, name_words, kinds, outright = _named_entities(
         _entity_names(conn, hide), words, senders)
     # "thanks <name>" is small talk, not a question about that person.
     if (hits and set(words) & _COURTESY
             and all(w in _FILLER or w in name_words for w in words)
             and all(kinds[e] in _ADDRESSED_KINDS for e in hits)):
-        return {}, set()
+        return {}, set(), []
     if not terms and not any(w >= NAME_PARTIAL for w in hits.values()):
-        return {}, set()
+        return {}, set(), []
 
     total = conn.execute(f"SELECT COUNT(*) FROM observations o WHERE {where}",
                          fargs).fetchone()[0]
     if not total:
-        return {}, set()
+        return {}, set(), []
     scale = math.log(1 + total / 2.0)
     evidence, names_of = {}, {}
     in_name, matched = {}, {}          # per fact: weight of name words; words found
@@ -438,6 +445,7 @@ def _relevant(conn, body, senders, where, fargs, hide, qvec):
             else:
                 matched[i] = matched.get(i, 0) + 1
 
+    own = {}
     for chunk in _chunks(hits):
         marks = ",".join("?" * len(chunk))
         for r in conn.execute(
@@ -448,6 +456,8 @@ def _relevant(conn, body, senders, where, fargs, hide, qvec):
                 f"WHERE {where} AND m.entity_id IN ({marks})",
                 (*fargs, *chunk, *fargs, *chunk)):
             names_of[r[0]] = max(names_of.get(r[0], 0.0), hits[r[1]])
+            if r[1] in outright:
+                own.setdefault(r[1], []).append(r[0])
     for i, weight in names_of.items():
         if weight >= NAME_PARTIAL:       # a full name counts once, not per word
             evidence[i] = evidence.get(i, 0.0) - (
@@ -469,7 +479,7 @@ def _relevant(conn, body, senders, where, fargs, hide, qvec):
     anyway = {i for i, w in names_of.items() if w >= NAME_PARTIAL}
     if subject_terms:
         anyway |= {i for i, n in matched.items() if n == len(subject_terms)}
-    return evidence, anyway
+    return evidence, anyway, list(own.values())
 
 
 def _line(r) -> str:
@@ -533,21 +543,23 @@ def recall_for_prompt(store, message: str, include_private: bool = False) -> dic
         flagged = has_private_columns(conn)
         hide = flagged and not include_private
         where, fargs = _filters(None, None, None, hide_private=hide)
-        evidence, anyway = _relevant(conn, body, senders, where, fargs, hide, qvec)
+        evidence, anyway, named = _relevant(conn, body, senders, where, fargs, hide, qvec)
         best = max(evidence.values(), default=0.0)
-        passing = [i for i, v in evidence.items()
+        passing = {i for i, v in evidence.items()
                    if v >= best * CUT_RELATIVE
-                   and (v >= CUT_FLOOR or i in anyway)]
-        if not passing:
+                   and (v >= CUT_FLOOR or i in anyway)}
+        if not passing and not named:
             return out
         order = {}
-        for chunk in _chunks(passing):
+        for chunk in _chunks(passing.union(*named)):
             for r in conn.execute(
                     "SELECT id, importance, created_at FROM observations WHERE id IN "
                     f"({','.join('?' * len(chunk))})", chunk):
                 order[r["id"]] = (evidence[r["id"]] + ORDER_IMPORTANCE * _imp01(r["importance"]),
                                   r["created_at"] or "", r["id"])
-        top = sorted(order, key=order.get, reverse=True)[:limit]
+        for facts in named:
+            passing.update(sorted(facts, key=order.get, reverse=True)[:NAMED_FACTS])
+        top = sorted(passing, key=order.get, reverse=True)[:limit]
         marks = ",".join("?" * len(top))
         rows = {r["id"]: r for r in conn.execute(
             f"SELECT * FROM observations WHERE id IN ({marks})", top)}

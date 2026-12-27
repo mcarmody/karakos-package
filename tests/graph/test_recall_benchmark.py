@@ -546,6 +546,26 @@ def test_the_envelope_is_not_searched(graph):
     assert R.strip_envelope(two)[0] == "hi\n\nok"
 
 
+def test_a_named_guest_brings_their_own_facts(tmp_path):
+    """The restaurant matches far better than the guest, whose allergy matters."""
+    store = open_graph(tmp_path / "data", create=True)
+    store.add_entity("Jonah Park", "person")
+    store.add_entity("Bistro Luna", "business")
+    store.add_observation("Bistro Luna is closed on Mondays", entity="Bistro Luna", embed=False)
+    store.add_observation("Allergic to shellfish", entity="Jonah Park", embed=False, importance=9)
+    for i in range(30):
+        store.add_observation(f"Ran {i} laps at the track", entity="Jonah Park", embed=False,
+                              importance=3)
+        store.add_observation(f"unrelated remark {i}", embed=False)
+    for said in ("Jonah", "Jonah Park"):
+        found = new_way(store, envelope(f"book dinner for {said} at Bistro Luna on Monday"))
+        text = [r["content"] for r in found]
+        assert text[0] == "Bistro Luna is closed on Mondays"
+        assert "Allergic to shellfish" in text
+        assert len(found) == 1 + R.NAMED_FACTS         # not all 31 of them
+    assert new_way(store, envelope("thanks Jonah!")) == []
+
+
 def test_every_fact_past_the_cut_up_to_the_ceilings(tmp_path, monkeypatch):
     monkeypatch.delenv("KARAKOS_RECALL_LIMIT", raising=False)
     monkeypatch.delenv("KARAKOS_RECALL_MAX_CHARS", raising=False)

@@ -712,7 +712,7 @@ LEGACY_FIELDS: tuple[Field, ...] = (
     Field(
         key="memory_decay_rate",
         label="Forgetting rate",
-        help="0 never forgets. 1 forgets quickly.",
+        help="How fast old conversation notes move behind newer ones. 0 keeps their place. Nothing is deleted.",
         type="text",
         default="0.25",
         advanced=True,

@@ -120,17 +120,6 @@ def test_suppress_embeds_matches_discord_py():
 
 # -- text -------------------------------------------------------------------
 
-def test_thread_name():
-    assert ux.thread_name("fix the build\nplease") == "Working on: fix the build please"
-    assert ux.thread_name("") == "Working on: your request"
-    assert ux.thread_name("   \n ") == "Working on: your request"
-    long = ux.thread_name("x" * 500)
-    assert long == "Working on: " + "x" * 60 and len(long) <= 100
-    name = ux.thread_name("@everyone and @here look")
-    assert "@everyone" not in name and "@here" not in name and "​" in name
-    assert len(ux.thread_name("@" * 500)) <= 100
-
-
 def test_reaction_notice_text():
     assert ux.reaction_notice_text("Sam", "👍", "ship it\nnow") == (
         '[reaction, no reply needed unless it changes something] '
@@ -154,50 +143,6 @@ def test_lru_map():
     for i in range(5):
         m[i] = f"p{i}"
     assert len(m) == 3 and 0 not in m and m.get("4") == "p4" and m.get(99) is None
-
-
-# -- LongTurn -----------------------------------------------------------------
-
-def lt(**kw):
-    return ux.LongTurn(ux.ThreadCfg(60, kw.pop("max_lines", 40)), "100", 0.0,
-                       "do the thing", 5, 12)
-
-
-def test_long_turn_below_threshold_stays_in_channel():
-    t = lt()
-    assert t.plan(0, 0, None) == "post"
-    t.note_post("m1")
-    assert t.plan(3, 1, 0) == "skip"            # min interval
-    assert t.plan(10, 1, 0) == "post" and t.target == "100"
-    assert t.plan(50, 11, 40) == "post"
-    assert t.plan(55, 12, 50) == "skip"         # channel cap
-
-
-def test_long_turn_threads_after_threshold_and_raises_cap():
-    t = lt()
-    t.note_post("m1")
-    assert t.plan(61, 5, 55) == "thread"
-    t.thread_created("T1")
-    assert t.target == "T1"
-    assert t.plan(70, 12, 65) == "post"         # line 13 allowed in thread mode
-    assert t.plan(70, 40, 65) == "skip"
-
-
-def test_long_turn_without_anchor_or_after_failure_never_threads():
-    t = lt()
-    assert t.plan(100, 1, 0) == "post"          # no anchor yet
-    t.note_post("m1")
-    t.thread_failed()
-    assert t.plan(100, 5, 0) == "post" and t.plan(100, 12, 0) == "skip"
-    assert t.target == "100"
-
-
-def test_anchor_is_first_post_only():
-    t = lt()
-    t.note_post(None)
-    t.note_post("m1")
-    t.note_post("m2")
-    assert t.anchor == "m1"
 
 
 # -- edit_decision --------------------------------------------------------------

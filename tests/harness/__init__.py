@@ -95,6 +95,8 @@ class Harness:
         self.log_dir = self.workspace / "fake-claude-logs"
         self.script_path = self.workspace / "fake-claude-script.json"
         self.discord = []
+        self.card_posts = []
+        self.card_edits = []
         self._saved_env = {}
         self._import_script = import_script
         self.module = None
@@ -145,6 +147,8 @@ class Harness:
         os.environ.pop("OWNER_DISCORD_ID", None)
         self.module = self._import_script("agent-server")
         self.module.post_to_discord = self._record_discord
+        self.module.post_discord_card = self._record_card_post
+        self.module.edit_discord_card = self._record_card_edit
         self.client = TestClient(TestServer(self.module.create_app(), host="127.0.0.1"))
         await self.client.start_server()
         # Startup drains (drain_all_shards_at_startup) are tasks. Let them
@@ -211,6 +215,16 @@ class Harness:
                              "content": content, "reply_to": reply_to,
                              "dead_letter": dead_letter})
         return f"discord-{len(self.discord)}"
+
+    async def _record_card_post(self, agent, channel_id, payload):
+        self.card_posts.append({"agent": agent, "channel_id": channel_id,
+                                "payload": payload})
+        return f"card-{len(self.card_posts)}", 200, None
+
+    async def _record_card_edit(self, agent, channel_id, message_id, payload):
+        self.card_edits.append({"agent": agent, "channel_id": channel_id,
+                                "message_id": message_id, "payload": payload})
+        return 200, None
 
     # -- scripting the fake -------------------------------------------------
 
