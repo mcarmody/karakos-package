@@ -26,6 +26,7 @@ APP_SOURCES=(
     "${SCRIPT_DIR}/Sources/App/MenuBarIcon.swift"
     "${SCRIPT_DIR}/Sources/App/ScriptRunner.swift"
     "${SCRIPT_DIR}/Sources/App/Views.swift"
+    "${SCRIPT_DIR}/Sources/App/FolderListView.swift"
     "${SCRIPT_DIR}/Sources/App/MainWindowController.swift"
     "${SCRIPT_DIR}/Sources/App/AppDelegate.swift"
     "${SCRIPT_DIR}/Sources/App/main.swift"
@@ -128,6 +129,15 @@ render_all() {
         where
         where-local
         size
+        folders
+        folders-empty
+        manage
+        manage-missing
+        blocked
+        remove
+        folders-restart
+        restarting
+        restarting-waiting
         folders-local
         progress
         progress-local
@@ -146,6 +156,7 @@ render_all() {
         menu-starting
         menu-setup
         menu-trouble
+        menu-restarting
     )
     for st in "${states[@]}"; do
         "${app_bin}" --state "${st}" --render "${render_dir}/mac-${st}.png"

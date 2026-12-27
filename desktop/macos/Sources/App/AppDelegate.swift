@@ -18,6 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancelledByUser = false
     private var retry: (() -> Void)?
     private var lastCreateArguments: [String]?
+    /// The change to the shared folders that runs now. Its script has its own
+    /// runner, so that quitting the app does not stop it half way.
+    private var restart: FolderChange?
+    private let applyRunner = ScriptRunner()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let wc = MainWindowController()
@@ -40,7 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opened again while it runs: the same as opening it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
+        if !flag && restart != nil {
+            windowController?.showState(.restarting, animate: false)
+            present()
+        } else if !flag {
             refreshStatusAndRoute(macOSVersion: currentMacOSVersion())
         }
         return true
@@ -113,8 +120,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func wireCallbacks(_ wc: MainWindowController) {
-        wc.onInstall = { [weak self] kind, memory, disk, cpus, lan, folders in
-            self?.startInstall(kind: kind, memory: memory, disk: disk, cpus: cpus, lan: lan, folders: folders)
+        wc.onInstall = { [weak self] kind, memory, disk, cpus, lan, folders, shared in
+            self?.startInstall(kind: kind, memory: memory, disk: disk, cpus: cpus, lan: lan, folders: folders, shared: shared)
+        }
+        wc.onShowFolders = { [weak self] in
+            self?.showInstallFolders()
+        }
+        wc.onAddFolders = { [weak self] in
+            self?.chooseFolders()
+        }
+        wc.onRemoveFolder = { [weak self] row in
+            self?.removeFolder(row)
+        }
+        wc.onFolderLevel = { [weak self] row, level in
+            self?.setFolderLevel(row, level)
+        }
+        wc.onRestartNow = { [weak self] in
+            self?.applyRunner.signal(SIGUSR1)
         }
         wc.onSomewhereElse = {
             if let page = Bundle.main.url(forResource: "somewhere-else", withExtension: "html") {
@@ -227,12 +249,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func startInstall(kind: InstallKind, memory: Int, disk: Int, cpus: Int, lan: Bool, folders: [String]) {
+    private func startInstall(kind: InstallKind, memory: Int, disk: Int, cpus: Int, lan: Bool, folders: [String], shared: [FolderRow]) {
         self.kind = kind
         UserDefaults.standard.set(kind.rawValue, forKey: Self.kindKey)
         switch kind {
         case .vm:
-            runCreate(KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan))
+            runCreate(KarakosLogic.buildCreateArguments(memory: memory, disk: disk, cpus: cpus, lan: lan, folders: shared))
         case .local:
             let args = KarakosLogic.buildLocalCreateArguments(lan: lan, folders: folders)
             // Kept, so that a try after the app was closed asks for the same.
@@ -278,9 +300,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let nextState = KarakosLogic.stateFromExitCode(code, setupDone: false)
                 if nextState == .browser {
                     wc.showState(.browser, animate: true)
+                    if code == 7 {
+                        wc.showNotice(Copy.folderFailed)
+                    }
                     self.openSetupURL()
                     self.startSetupPolling()
                     self.updateMenuBarState(from: self.lastStatus, dashboardReachable: false)
+                } else if code == 3 {
+                    // A folder is refused: choose again.
+                    self.lastCreateArguments = nil
+                    self.fail(lastErrorText) { [weak self] in
+                        self?.windowController?.showState(.folders, animate: true)
+                        self?.showInstallFolders()
+                    }
                 } else if nextState == .unsupported {
                     wc.showState(.unsupported, animate: true)
                 } else {
@@ -343,11 +375,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startVMInBackground(then done: @escaping () -> Void) {
         let kind = self.kind
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = ScriptRunner.runSync(kind: kind, arguments: ["start"], timeout: 180)
+            let res = ScriptRunner.runSync(kind: kind, arguments: ["start"], timeout: 600)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                if res.code == 0 {
+                if res.code == 0 || res.code == 7 {
                     done()
+                    if res.code == 7 {
+                        self.present()
+                        self.windowController?.showNotice(Copy.folderFailed)
+                    }
                     return
                 }
                 self.windowController?.clearRawLines()
@@ -464,6 +500,229 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return ok
     }
 
+    // MARK: - Shared folders
+
+    private func loadFolders(_ done: @escaping ([FolderRow]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let res = ScriptRunner.runSync(kind: .vm, arguments: KarakosLogic.folderListArguments(), timeout: 30)
+            let list = KarakosLogic.parseFolderList(res.stdout) ?? []
+            DispatchQueue.main.async {
+                done(list.map(FolderRow.init))
+            }
+        }
+    }
+
+    /// An earlier try may have left a list; the folders chosen since stay.
+    private func showInstallFolders() {
+        loadFolders { [weak self] listed in
+            guard let wc = self?.windowController else { return }
+            let chosen = wc.folderRows.filter { row in
+                row.id == nil && !listed.contains { $0.path == row.path }
+            }
+            wc.setFolderRows(listed + chosen)
+        }
+    }
+
+    private func showManage(then: (() -> Void)? = nil) {
+        loadFolders { [weak self] rows in
+            guard let self = self, let wc = self.windowController else { return }
+            wc.kind = self.kind
+            wc.setFolderRows(rows)
+            wc.showState(.manage, animate: false)
+            self.present()
+            then?()
+        }
+    }
+
+    /// `chosen` are folders that passed the check before "Choose another".
+    private func chooseFolders(keeping chosen: [String] = []) {
+        guard let win = windowController?.window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.beginSheetModal(for: win) { [weak self] response in
+            let paths = response == .OK ? panel.urls.map(\.path) : []
+            // After the panel is gone, or the next sheet cannot open.
+            DispatchQueue.main.async {
+                self?.checkFolders(paths, keeping: chosen)
+            }
+        }
+    }
+
+    /// The script holds the rules: ask it about each folder.
+    private func checkFolders(_ paths: [String], keeping chosen: [String]) {
+        guard let wc = windowController else { return }
+        let installing = wc.currentState == .folders
+        let unlisted = installing ? wc.folderRows.filter { $0.id == nil }.map(\.path) : []
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var accepted = chosen
+            var refusal: String?
+            for path in paths {
+                let res = ScriptRunner.runSync(
+                    kind: .vm,
+                    arguments: KarakosLogic.folderCheckArguments(path: path, others: unlisted + accepted),
+                    timeout: 30
+                )
+                if res.code == 0 {
+                    accepted.append(path)
+                } else if refusal == nil {
+                    refusal = KarakosLogic.refusalText(res.stderr)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self = self, let wc = self.windowController else { return }
+                let go = { self.takeFolders(accepted, installing: installing) }
+                guard let text = refusal else {
+                    go()
+                    return
+                }
+                wc.ask(Copy.blockedHeading, text: text, confirm: Copy.chooseAnotherButton, cancel: Copy.cancelButton) { again in
+                    DispatchQueue.main.async {
+                        if again {
+                            self.chooseFolders(keeping: accepted)
+                        } else {
+                            go()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func takeFolders(_ paths: [String], installing: Bool) {
+        guard let wc = windowController, !paths.isEmpty else { return }
+        let names = paths.map { ($0 as NSString).lastPathComponent }
+        if installing {
+            let added = zip(names, paths).map { FolderRow(name: $0.0, path: $0.1) }
+            wc.setFolderRows(wc.folderRows + added)
+            return
+        }
+        wc.ask(Copy.restartHeading, text: Copy.restartBody, confirm: Copy.restartButton, cancel: Copy.cancelButton) { [weak self] yes in
+            if yes {
+                self?.applyChange(.add(names), first: paths.map { KarakosLogic.folderAddArguments(path: $0, level: .look) })
+            }
+        }
+    }
+
+    private func removeFolder(_ row: Int) {
+        guard let wc = windowController, wc.folderRows.indices.contains(row) else { return }
+        let folder = wc.folderRows[row]
+        if wc.currentState == .folders {
+            var rows = wc.folderRows
+            rows.remove(at: row)
+            wc.setFolderRows(rows)
+            if let id = folder.id {
+                runListChange(KarakosLogic.folderRemoveArguments(id: id))
+            }
+            return
+        }
+        guard let id = folder.id else { return }
+        wc.ask(Copy.removeHeading(folder.name), text: Copy.removeBody, confirm: Copy.stopSharingButton,
+               cancel: Copy.keepButton, destructive: true) { [weak self] yes in
+            if yes {
+                self?.applyChange(.remove(folder.name), first: [KarakosLogic.folderRemoveArguments(id: id)])
+            }
+        }
+    }
+
+    private func setFolderLevel(_ row: Int, _ level: FolderLevel) {
+        guard let wc = windowController, wc.folderRows.indices.contains(row) else { return }
+        let folder = wc.folderRows[row]
+        if wc.currentState == .folders {
+            var rows = wc.folderRows
+            rows[row].level = level
+            wc.setFolderRows(rows)
+            if let id = folder.id {
+                runListChange(KarakosLogic.folderSetArguments(id: id, level: level))
+            }
+            return
+        }
+        guard let id = folder.id else { return }
+        let change: FolderChange = level == .change ? .raise(folder.name) : .lower(folder.name)
+        let text = level == .change ? Copy.restartBody : Copy.lowerBody
+        wc.ask(Copy.restartHeading, text: text, confirm: Copy.restartButton, cancel: Copy.cancelButton) { [weak self] yes in
+            if yes {
+                self?.applyChange(change, first: [KarakosLogic.folderSetArguments(id: id, level: level)])
+            } else {
+                // Put the pop-up back.
+                wc.setFolderRows(wc.folderRows)
+            }
+        }
+    }
+
+    private func runListChange(_ arguments: [String]) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let res = ScriptRunner.runSync(kind: .vm, arguments: arguments, timeout: 30)
+            guard res.code != 0 else { return }
+            DispatchQueue.main.async {
+                self?.windowController?.showNotice(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+                self?.showInstallFolders()
+            }
+        }
+    }
+
+    /// Changes the list, then makes the machine match it.
+    private func applyChange(_ change: FolderChange, first: [[String]]) {
+        guard let wc = windowController, restart == nil else { return }
+        restart = change
+        applyMenuBar(state: currentMenuState)
+        wc.clearRawLines()
+        wc.beginRestart(change)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var refused: String?
+            for arguments in first {
+                let res = ScriptRunner.runSync(kind: .vm, arguments: arguments, timeout: 30)
+                if res.code != 0 {
+                    refused = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            DispatchQueue.main.async {
+                self?.runApply(change, refused: refused)
+            }
+        }
+    }
+
+    private func runApply(_ change: FolderChange, refused: String?) {
+        var failure: String?
+        var notes: [String] = []
+        applyRunner.run(
+            kind: .vm,
+            arguments: KarakosLogic.folderApplyArguments(for: change),
+            onLine: { [weak self] line in
+                self?.windowController?.appendRawLine(line)
+                if line.hasPrefix("Warning: ") {
+                    let note = String(line.dropFirst("Warning: ".count))
+                    if !notes.contains(note) { notes.append(note) }
+                }
+                guard let event = KarakosLogic.parseProgressLine(line) else { return }
+                if event.status == .failed {
+                    failure = event.text
+                } else if event.step == "check" {
+                    notes.append(event.text)
+                }
+                self?.windowController?.handleRestartEvent(event)
+            },
+            onExit: { [weak self] code in
+                guard let self = self else { return }
+                self.restart = nil
+                self.applyMenuBar(state: self.currentMenuState)
+                self.pollMenuStatus()
+                // A window that was closed stays closed unless something went wrong.
+                let watching = self.windowController?.currentState == .restarting
+                    && self.windowController?.window?.isVisible == true
+                let message = code == 0 ? refused : (failure ?? Copy.startFailed)
+                guard watching || message != nil else { return }
+                self.showManage {
+                    if let message = message {
+                        self.windowController?.showNotice(message, text: notes.joined(separator: "\n"))
+                    }
+                }
+            }
+        )
+    }
+
     private func updateMenuBarState(from status: VMStatus, dashboardReachable: Bool) {
         statusItem?.isVisible = status.state != "absent"
         let next = KarakosLogic.menuBarState(from: status, dashboardReachable: dashboardReachable)
@@ -475,46 +734,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyMenuBar(state: MenuBarState) {
         currentMenuState = state
         guard let item = statusItem else { return }
+        let shown: MenuBarState = restart == nil ? state : .restarting
+        let entries = KarakosLogic.menuEntries(state: state, kind: kind, restart: restart)
         if let button = item.button {
-            button.image = MenuBarIcon.image(for: state)
-            button.toolTip = Copy.menuStatusLine(for: state)
-            button.setAccessibilityLabel(Copy.menuStatusLine(for: state))
+            button.image = MenuBarIcon.image(for: shown)
+            if case .status(let line) = entries.first {
+                button.toolTip = line
+                button.setAccessibilityLabel(line)
+            }
         }
 
         let menu = NSMenu()
-        let statusEntry = NSMenuItem(title: Copy.menuStatusLine(for: state), action: nil, keyEquivalent: "")
-        statusEntry.isEnabled = false
-        menu.addItem(statusEntry)
-
-        if let primary = Copy.menuPrimaryAction(for: state) {
-            let entry = NSMenuItem(title: primary, action: #selector(menuPrimaryClicked), keyEquivalent: "")
-            entry.target = self
-            menu.addItem(entry)
+        menu.autoenablesItems = false
+        for entry in entries {
+            switch entry {
+            case .status(let line):
+                let status = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+                status.isEnabled = false
+                menu.addItem(status)
+            case .separator:
+                menu.addItem(.separator())
+            case .item(let title, let action, let enabled):
+                let selector: Selector
+                switch action {
+                case .primary: selector = #selector(menuPrimaryClicked)
+                case .sharedFolders: selector = #selector(menuFoldersClicked)
+                case .start: selector = #selector(menuStartClicked)
+                case .stop: selector = #selector(menuStopClicked)
+                case .uninstall: selector = #selector(menuUninstallClicked)
+                case .quit: selector = #selector(menuQuitClicked)
+                }
+                let menuItem = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+                menuItem.target = self
+                menuItem.isEnabled = enabled
+                menu.addItem(menuItem)
+            }
         }
-
-        menu.addItem(.separator())
-
-        if state == .stopped {
-            let startEntry = NSMenuItem(title: Copy.menuStart, action: #selector(menuStartClicked), keyEquivalent: "")
-            startEntry.target = self
-            menu.addItem(startEntry)
-        } else {
-            let stopEntry = NSMenuItem(title: Copy.menuStop, action: #selector(menuStopClicked), keyEquivalent: "")
-            stopEntry.target = self
-            menu.addItem(stopEntry)
-        }
-
-        menu.addItem(.separator())
-
-        let uninstallEntry = NSMenuItem(title: Copy.menuUninstall, action: #selector(menuUninstallClicked), keyEquivalent: "")
-        uninstallEntry.target = self
-        menu.addItem(uninstallEntry)
-
-        let quitEntry = NSMenuItem(title: Copy.menuQuitIcon, action: #selector(menuQuitClicked), keyEquivalent: "")
-        quitEntry.target = self
-        menu.addItem(quitEntry)
-
         item.menu = menu
+    }
+
+    @objc private func menuFoldersClicked() {
+        let now = windowController?.currentState
+        if restart != nil {
+            windowController?.showState(.restarting, animate: false)
+            present()
+        } else if now == .progress || now == .removing {
+            present()
+        } else {
+            showManage()
+        }
     }
 
     @objc private func menuPrimaryClicked() {
