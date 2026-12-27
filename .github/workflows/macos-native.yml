@@ -89,9 +89,10 @@ jobs:
           pip install -q pytest
 
           # Check run_with_timeout returns 124 and stops a grandchild.
+          source bin/lib/timeout.sh
           pidfile="$RUNNER_TEMP/timeout-gc.pid"
           set +e
-          bash -c 'source bin/lib/timeout.sh; run_with_timeout 1 sh -c "sleep 300 & echo \$! > \"$1\"; sleep 300" _ "'"$pidfile"'"'
+          run_with_timeout 1 sh -c 'sleep 300 & echo $! > "$1"; sleep 300' _ "$pidfile"
           rc=$?
           set -e
           test "$rc" -eq 124
