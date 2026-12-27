@@ -19,6 +19,10 @@ CORE_SOURCES=(
     "${SCRIPT_DIR}/Sources/Core/Models.swift"
     "${SCRIPT_DIR}/Sources/Core/Logic.swift"
     "${SCRIPT_DIR}/Sources/Core/Requests.swift"
+    "${SCRIPT_DIR}/Sources/Core/ApprovalHTTP.swift"
+    "${SCRIPT_DIR}/Sources/Core/Passkey.swift"
+    "${SCRIPT_DIR}/Sources/Core/ApprovalStore.swift"
+    "${SCRIPT_DIR}/Sources/Core/ApprovalService.swift"
 )
 
 APP_SOURCES=(
@@ -28,6 +32,7 @@ APP_SOURCES=(
     "${SCRIPT_DIR}/Sources/App/ScriptRunner.swift"
     "${SCRIPT_DIR}/Sources/App/Views.swift"
     "${SCRIPT_DIR}/Sources/App/FolderListView.swift"
+    "${SCRIPT_DIR}/Sources/App/ApprovalServer.swift"
     "${SCRIPT_DIR}/Sources/App/MainWindowController.swift"
     "${SCRIPT_DIR}/Sources/App/AppDelegate.swift"
     "${SCRIPT_DIR}/Sources/App/main.swift"
@@ -39,7 +44,10 @@ run_tests() {
     swiftc \
         -O \
         -framework Foundation \
+        -framework Network \
         "${CORE_SOURCES[@]}" \
+        "${SCRIPT_DIR}/Sources/App/ScriptRunner.swift" \
+        "${SCRIPT_DIR}/Sources/App/ApprovalServer.swift" \
         "${SCRIPT_DIR}/Tests/main.swift" \
         -o "${test_bin}"
     "${test_bin}"
@@ -74,6 +82,7 @@ build_app() {
         -target arm64-apple-macos13.0 \
         -framework Foundation \
         -framework AppKit \
+        -framework Network \
         "${APP_SOURCES[@]}" \
         -o "${bin_arm64}"
 
@@ -82,6 +91,7 @@ build_app() {
         -target x86_64-apple-macos13.0 \
         -framework Foundation \
         -framework AppKit \
+        -framework Network \
         "${APP_SOURCES[@]}" \
         -o "${bin_x86_64}"
 
@@ -114,6 +124,12 @@ build_app() {
     chmod 0755 "${APP_DIR}/Contents/Resources/bin/mac/karakos-local.sh"
     cp "${SCRIPT_DIR}/Resources/somewhere-else.html" "${APP_DIR}/Contents/Resources/somewhere-else.html"
     chmod 0644 "${APP_DIR}/Contents/Resources/somewhere-else.html"
+    # The page on which a request is answered from another device.
+    mkdir -p "${APP_DIR}/Contents/Resources/approve"
+    for file in index.html approve.css approve.js; do
+        cp "${SCRIPT_DIR}/Resources/approve/${file}" "${APP_DIR}/Contents/Resources/approve/${file}"
+        chmod 0644 "${APP_DIR}/Contents/Resources/approve/${file}"
+    done
 
     codesign --force --deep --sign - "${APP_DIR}"
     ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"

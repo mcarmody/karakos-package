@@ -30,8 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pollCount = 0
     private var fetching = false
     private var fetchAgain: [(FolderRequests?) -> Void] = []
-    /// An answer is being given.
-    private var answering = false
+    /// An answer is being given: by a button here, or from another device.
+    private let gate = AnswerGate()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let wc = MainWindowController()
@@ -720,7 +720,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func runApply(_ change: FolderChange, refused: String?, then: ((Int32) -> Void)? = nil) {
+    private func runApply(_ change: FolderChange, refused: String?, progress: ((ProgressEvent) -> Void)? = nil,
+                          then: ((Int32) -> Void)? = nil) {
         var failure: String?
         var notes: [String] = []
         applyRunner.run(
@@ -738,6 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else if event.step == "check" {
                     notes.append(event.text)
                 }
+                progress?(event)
                 self?.windowController?.handleRestartEvent(event)
             },
             onExit: { [weak self] code in
@@ -797,7 +799,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func takeRequests(_ found: FolderRequests) {
         guard kind == .vm, let wc = windowController else { return }
         setRequests(found.requests)
-        if let id = wc.requestForm?.request.id, !answering {
+        if let id = wc.requestForm?.request.id, !gate.busy {
             let ended = !found.requests.contains { $0.id == id }
             wc.updateRequest(id) { $0.ended = ended }
         }
@@ -842,23 +844,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         present()
     }
 
-    private static func realPath(_ path: String) -> String {
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        return realpath(path, &buffer) == nil ? path : String(cString: buffer)
-    }
-
-    /// Whether two paths name the same folder on the disk.
-    private static func sameFile(_ a: String, _ b: String) -> Bool {
-        func key(_ path: String) -> [Int]? {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-                  let disk = attributes[.systemNumber] as? Int,
-                  let file = attributes[.systemFileNumber] as? Int else { return nil }
-            return [disk, file]
-        }
-        guard let first = key(a), let second = key(b) else { return false }
-        return first == second
-    }
-
     private func chooseForRequest() {
         guard let wc = windowController, let win = wc.window, let form = wc.requestForm else { return }
         let panel = NSOpenPanel()
@@ -881,8 +866,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the script's check.
     private func takeChoice(_ path: String, for id: String) {
         loadShared { [weak self] list in
-            let real = Self.realPath(path)
-            if let listed = KarakosLogic.listedFolder(at: real, in: list, same: Self.sameFile) {
+            let real = ApprovalPaths.real(path) ?? path
+            if let listed = KarakosLogic.listedFolder(at: real, in: list, same: ApprovalPaths.sameFile) {
                 let chosen = ChosenFolder(name: listed.name, path: listed.path, listed: listed)
                 self?.windowController?.updateRequest(id) { $0.chosen = chosen }
                 return
@@ -908,8 +893,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The answer ended without a change, or is written down.
     private func answerDone(_ id: String) {
-        answering = false
+        gate.release(id)
+        windowController?.updateRequest(id) { $0.busy = false }
+    }
+
+    private func answerSettled(_ id: String) {
+        gate.settle(id)
         windowController?.updateRequest(id) { $0.busy = false }
     }
 
@@ -940,79 +931,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Where an answer comes from. It changes what is shown here, not what is done.
+    private enum AnswerSource {
+        case here
+        case device
+    }
+
+    private func claim(_ id: String, level: FolderLevel, allowed: Bool, by device: String?) -> AnswerStart {
+        gate.claim(AnsweredRequest(id: id, by: device, at: Date(), allowed: allowed, level: level))
+    }
+
     private func refuseRequest() {
-        guard !answering, let wc = windowController, let form = wc.requestForm, form.canRefuse else { return }
+        guard let wc = windowController, let form = wc.requestForm, form.canRefuse else { return }
         let id = form.request.id
-        answering = true
+        guard case .started = claim(id, level: form.level, allowed: false, by: nil) else { return }
         wc.updateRequest(id) { $0.busy = true }
+        refuse(form.request, from: .here) { _ in }
+    }
+
+    /// "Refuse", claimed already.
+    private func refuse(_ request: FolderRequest, from source: AnswerSource, done: @escaping (AnswerStart) -> Void) {
+        let id = request.id
         script(KarakosLogic.folderSettleArguments(id: id, answer: .refused)) { [weak self] code, _, error in
             guard let self = self else { return }
-            self.answerDone(id)
             guard code == 0 else {
-                self.windowController?.showNotice(error)
-                return
+                self.answerDone(id)
+                if source == .here { self.windowController?.showNotice(error) }
+                return done(.failed(error))
             }
+            self.answerSettled(id)
             self.closeAnswered(id)
+            done(.started)
         }
     }
 
     private func allowRequest() {
-        guard !answering, let wc = windowController, let form = wc.requestForm, form.canAllow else { return }
+        guard let wc = windowController, let form = wc.requestForm, form.canAllow else { return }
         if restart != nil {
             wc.showState(.restarting, animate: false)
             return
         }
         let id = form.request.id
-        answering = true
+        guard case .started = claim(id, level: form.level, allowed: true, by: nil) else { return }
         wc.updateRequest(id) { $0.busy = true }
+        allow(form, from: .here)
+    }
+
+    /// "Allow and restart", claimed already: for the button here and for another
+    /// device alike.
+    private func allow(_ form: RequestForm, from source: AnswerSource) {
+        let id = form.request.id
+        gate.report(AnswerStatus(request: id, agent: form.request.agent, folder: form.chosen?.name ?? "",
+                                 level: form.level, phase: .working))
         // It may have been refused in the dashboard, or ended, since the window
         // opened. A fetch that fails does not stop what the person decided.
         fetchRequests { [weak self] found in
             guard let self = self else { return }
             if let found = found, !found.requests.contains(where: { $0.id == id }) {
                 self.answerDone(id)
+                self.gate.move(id, to: .ended)
                 self.windowController?.updateRequest(id) { $0.ended = true }
                 return
             }
-            self.grant(form)
+            self.grant(form, from: source)
         }
     }
 
-    private func grant(_ form: RequestForm) {
+    private func grant(_ form: RequestForm, from source: AnswerSource) {
         let id = form.request.id
-        guard let chosen = form.chosen, let shown = form.grant else { return answerDone(id) }
+        guard let chosen = form.chosen, let shown = form.grant else {
+            gate.move(id, to: .failed)
+            return answerDone(id)
+        }
         // The list as it is now, not as it was at the choice.
         loadShared { [weak self] list in
             guard let self = self else { return }
-            let listed = KarakosLogic.listedFolder(at: chosen.path, in: list, same: Self.sameFile)
+            let listed = KarakosLogic.listedFolder(at: chosen.path, in: list, same: ApprovalPaths.sameFile)
             let grant = KarakosLogic.folderGrant(listed: listed, level: form.level)
             // Only what the button said: otherwise show it again.
             guard grant.restarts == shown.restarts, self.restart == nil else {
                 self.answerDone(id)
+                self.gate.move(id, to: .failed)
                 let now = ChosenFolder(name: chosen.name, path: chosen.path, listed: listed)
-                self.windowController?.updateRequest(id) { $0.chosen = now }
+                if source == .here { self.windowController?.updateRequest(id) { $0.chosen = now } }
                 return
             }
             if case .shared(let folderID) = grant {
                 self.script(KarakosLogic.folderSettleArguments(id: id, answer: .allowed(folderID: folderID, later: false))) { code, _, error in
-                    self.answerDone(id)
                     guard code == 0 else {
-                        self.windowController?.showNotice(error)
+                        self.answerDone(id)
+                        self.gate.move(id, to: .failed)
+                        if source == .here { self.windowController?.showNotice(error) }
                         return
                     }
+                    self.answerSettled(id)
+                    self.gate.move(id, to: .done)
                     self.closeAnswered(id)
                 }
                 return
             }
-            self.restartForRequest(form, chosen: chosen, grant: grant)
+            self.restartForRequest(form, chosen: chosen, grant: grant, from: source)
         }
     }
 
     /// Adds or raises the folder, writes the answer down, and restarts. The
     /// answer is written first: the app may be gone when the restart ends.
-    private func restartForRequest(_ form: RequestForm, chosen: ChosenFolder, grant: FolderGrant) {
-        guard let wc = windowController else { return answerDone(form.request.id) }
+    private func restartForRequest(_ form: RequestForm, chosen: ChosenFolder, grant: FolderGrant,
+                                   from source: AnswerSource) {
         let id = form.request.id
+        guard let wc = windowController else {
+            gate.move(id, to: .failed)
+            return answerDone(id)
+        }
         let change = FolderChange.add([chosen.name])
         restart = change
         applyMenuBar(state: currentMenuState)
@@ -1024,8 +1054,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.restart = nil
             self.applyMenuBar(state: self.currentMenuState)
             self.answerDone(id)
+            self.gate.move(id, to: .failed)
+            // For another device, a window here does not come to the front.
+            guard source == .here || wc.window?.isVisible == true else { return }
             wc.showState(wc.requestForm == nil ? .manage : .request, animate: false)
-            self.present()
+            if source == .here { self.present() }
             wc.showNotice(message)
         }
         let apply: (String) -> Void = { [weak self] folderID in
@@ -1033,10 +1066,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let later = KarakosLogic.folderSettleArguments(id: id, answer: .allowed(folderID: folderID, later: true))
             self.script(later) { code, _, error in
                 guard code == 0, let wc = self.windowController else { return fail(error) }
-                self.answering = false
+                self.answerSettled(id)
                 self.forgetRequest(id)
                 wc.beginRestart(change, asker: form.request.agent)
-                self.runApply(change, refused: nil) { code in
+                self.runApply(change, refused: nil, progress: { event in
+                    if event.step == "restart" || (event.step == "idle" && event.status == .done) {
+                        self.gate.move(id, to: .restarting)
+                    }
+                }) { code in
+                    self.gate.move(id, to: code == 0 ? .done : .failed)
                     let answer: FolderAnswer = code == 0 ? .allowed(folderID: folderID, later: false) : .failed
                     self.script(KarakosLogic.folderSettleArguments(id: id, answer: answer)) { _, _, _ in }
                 }
@@ -1062,7 +1100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// "Stop sharing" was pressed in the dashboard. Nothing is asked here: the
     /// person confirmed it there, and it gives less access.
     private func carryOutStops(_ stops: [FolderStop]) {
-        guard !stopping, !answering, restart == nil else { return }
+        guard !stopping, !gate.busy, restart == nil else { return }
         stopping = true
         loadShared { [weak self] list in
             guard let self = self else { return }
@@ -1236,5 +1274,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuQuitClicked() {
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - Answers from another device (ApprovalServer)
+
+extension AppDelegate: ApprovalHost {
+    var approvalRequests: [FolderRequest] { requests }
+    var approvalGate: AnswerGate { gate }
+
+    func approvalAllow(_ request: FolderRequest, folder: ChosenFolder, level: FolderLevel, by device: String,
+                       done: @escaping (AnswerStart) -> Void) {
+        // A change of the folders that runs goes first.
+        guard restart == nil else { return done(.conflict(nil)) }
+        let claimed = claim(request.id, level: level, allowed: true, by: device)
+        guard case .started = claimed else { return done(claimed) }
+        var form = RequestForm(request, chosen: folder)
+        form.level = level
+        windowController?.updateRequest(request.id) { $0.busy = true }
+        allow(form, from: .device)
+        done(.started)
+    }
+
+    func approvalRefuse(_ request: FolderRequest, by device: String, done: @escaping (AnswerStart) -> Void) {
+        let claimed = claim(request.id, level: request.level, allowed: false, by: device)
+        guard case .started = claimed else { return done(claimed) }
+        windowController?.updateRequest(request.id) { $0.busy = true }
+        refuse(request, from: .device, done: done)
     }
 }

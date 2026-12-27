@@ -17,6 +17,7 @@
 #   karakos-vm.sh uninstall [--yes] [--progress-json]
 #   karakos-vm.sh folders list [--json]
 #   karakos-vm.sh folders check PATH [--with OTHER_PATH]...
+#   karakos-vm.sh folders places PATH...
 #   karakos-vm.sh folders add PATH [--level look|change]
 #   karakos-vm.sh folders set ID --level look|change
 #   karakos-vm.sh folders remove ID
@@ -1377,6 +1378,15 @@ folders_check() {
     fi
 }
 
+# Which of these folders may be shared as far as their place goes: one line, 1
+# or 0, for each. For the list that the approval page shows.
+folders_places() {
+    local path
+    for path in "$@"; do
+        if check_folder "$path"; then echo 1; else echo 0; fi
+    done
+}
+
 folders_add() {
     local path="" level="look"
     while [ $# -gt 0 ]; do
@@ -1792,6 +1802,7 @@ cmd_folders() {
     case "$verb" in
         list)   folders_list "$@" ;;
         check)  folders_check "$@" ;;
+        places) folders_places "$@" ;;
         add)    folders_add "$@" ;;
         set)    folders_set "$@" ;;
         remove) folders_remove "$@" ;;
