@@ -311,6 +311,27 @@ def test_the_card_makes_an_agents_text_harmless(db):
         assert bad not in text, bad
 
 
+@pytest.mark.parametrize("given, shown", [
+    ("Old\\new", "Old new"),
+    ("a/b", "a b"),
+    ("n" * 255, "n" * 79 + "…"),
+    ("\\/", "the folder"),
+    ("\u200b\u202e", "the folder"),
+    ("..", ".."),
+    ("Taxes: 2026", "Taxes: 2026"),
+])
+def test_the_name_of_an_allowed_folder_is_made_to_fit_and_never_refused(db, given, shown):
+    _, row = ask(db)
+    assert fr.settle(db, row["id"], "allowed", T0 + 1, name=given, mount="m", level="look") == "ok"
+    assert fr.get(db, row["id"], T0 + 2)["result_name"] == shown
+
+
+def test_the_name_in_a_request_stays_as_strict(db):
+    for folder in ("Old\\new", "a/b", "n" * 81):
+        with pytest.raises(fr.BadRequest):
+            ask(db, folder=folder)
+
+
 def test_the_sentences_that_wake_the_agent(db):
     allowed = fr.wake_text(row_in(db, "allowed"))
     assert fr.mount_path("Family-photos") in allowed and "look only" in allowed

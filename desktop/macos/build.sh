@@ -18,6 +18,7 @@ SHA_PATH="${OUT_DIR}/Karakos.zip.sha256"
 CORE_SOURCES=(
     "${SCRIPT_DIR}/Sources/Core/Models.swift"
     "${SCRIPT_DIR}/Sources/Core/Logic.swift"
+    "${SCRIPT_DIR}/Sources/Core/Requests.swift"
 )
 
 APP_SOURCES=(
@@ -133,6 +134,13 @@ render_all() {
         folders-empty
         manage
         manage-missing
+        manage-asks
+        request
+        request-unnamed
+        request-chosen
+        request-change
+        request-ended
+        request-long
         blocked
         remove
         folders-restart
@@ -157,6 +165,7 @@ render_all() {
         menu-setup
         menu-trouble
         menu-restarting
+        menu-asks
     )
     for st in "${states[@]}"; do
         "${app_bin}" --state "${st}" --render "${render_dir}/mac-${st}.png"

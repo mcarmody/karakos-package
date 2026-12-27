@@ -424,5 +424,182 @@ do {
     checkEqual(Copy.restartingHeading(for: .add(["a", "b"])), "Adding 2 folders", "two folders")
 }
 
+// 24. reading `folders requests --json`
+do {
+    func line(_ requests: [String], stops: [String] = []) -> String {
+        "{\"requests\":[\(requests.joined(separator: ","))],\"stops\":[\(stops.joined(separator: ","))]}"
+    }
+    func entry(id: String = #""0123456789""#, agent: String = #""Hearth""#, folder: String = #""Recipes""#,
+               level: String = #""look""#, reason: String = #""To plan.""#) -> String {
+        "{\"id\":\(id),\"agent\":\(agent),\"folder\":\(folder),\"level\":\(level),\"reason\":\(reason),\"asked_at\":\"2026-01-05T10:00:00Z\"}"
+    }
+    func ids(_ output: String) -> [String]? {
+        KarakosLogic.parseFolderRequests(output)?.requests.map(\.id)
+    }
+
+    let good = KarakosLogic.parseFolderRequests(line([entry()]) + "\n\n")?.requests.first
+    checkEqual(good?.agent, "Hearth", "agent")
+    checkEqual(good?.folder, "Recipes", "folder")
+    checkEqual(good?.level, .look, "level")
+    checkEqual(good?.reason, "To plan.", "reason")
+    check(good?.askedAt != nil, "asked at")
+    check(KarakosLogic.parseFolderRequests(line([entry(folder: "null")]))?.requests.first?.folder == nil, "no name")
+
+    for (bad, what) in [
+        (entry(id: #""012345678""#), "short id"), (entry(id: #""0123456789a""#), "long id"),
+        (entry(id: #""ABCDEF0123""#), "upper case id"), (entry(id: #""--help0000""#), "an option as id"),
+        (entry(id: "123456789"), "a number as id"), (entry(level: #""write""#), "unknown level"),
+        (entry(level: "1"), "a number as level"), (entry(agent: "null"), "no agent"),
+        (entry(agent: "[]"), "a list as agent"), (entry(folder: "7"), "a number as folder"),
+        (entry(reason: "{}"), "an object as reason"), ("\"text\"", "a text as request"), ("null", "null as request"),
+    ] {
+        checkEqual(ids(line([bad, entry(id: #""aaaaaaaaaa""#)])), ["aaaaaaaaaa"], "dropped alone: \(what)")
+    }
+
+    let many = (1...5).map { entry(id: "\"000000000\($0)\"") }
+    checkEqual(ids(line(many)), ["0000000001", "0000000002", "0000000003"], "at most 3")
+    checkEqual(ids(line([entry(), entry()])), ["0123456789"], "one of each id")
+    checkEqual(ids(line(many) + "\n0000000001 0000000003\n"), ["0000000002", "0000000004", "0000000005"],
+               "answered ones are hidden")
+
+    for bad in ["", "Error: x", "[]", "{}", #"{"requests":{},"stops":[]}"#, #"{"requests":[]}"#,
+                String(line([entry()]).dropLast()), "noise\n" + line([entry()])] {
+        check(KarakosLogic.parseFolderRequests(bad) == nil, "cannot be read: \(bad.prefix(40))")
+    }
+    check(KarakosLogic.parseFolderRequests(line([entry(reason: "\"\(String(repeating: "x", count: 200_000))\"")])) == nil,
+          "huge output")
+
+    let long = String(repeating: "e\u{301}", count: 400)
+    let clipped = KarakosLogic.parseFolderRequests(line([entry(agent: "\"\(long)\"", folder: "\"\(long)\"", reason: "\"\(long)\"")]))?.requests.first
+    checkEqual(clipped?.agent.unicodeScalars.count, 60, "agent at most 60")
+    checkEqual(clipped?.folder?.unicodeScalars.count, 80, "folder at most 80")
+    checkEqual(clipped?.reason.unicodeScalars.count, 300, "reason at most 300")
+
+    checkEqual(KarakosLogic.cleanText("a\nb\tc\u{0}d\u{7F}e\u{85}f\u{2028}g\u{2029}h", limit: 80), "a b c d e f g h",
+               "controls and breaks become spaces")
+    for mark in ["\u{061C}", "\u{200B}", "\u{200F}", "\u{202A}", "\u{202E}", "\u{2060}", "\u{2066}", "\u{2069}", "\u{FEFF}"] {
+        checkEqual(KarakosLogic.cleanText("a\(mark)b", limit: 80), "ab",
+                   "mark \(mark.unicodeScalars.first!.value) removed")
+    }
+    let hidden = KarakosLogic.parseFolderRequests(line([entry(agent: #""\u202e\u200b ""#, folder: #""\ufeff""#)]))?.requests.first
+    checkEqual(hidden?.agent, "Karakos", "an empty name")
+    check(hidden != nil && hidden?.folder == nil, "an empty folder name is none")
+
+    let stops = KarakosLogic.parseFolderRequests(line([], stops: [
+        #"{"id":"0123456789","mount":"Recipes"}"#, #"{"id":"nope","mount":"Recipes"}"#,
+        #"{"id":"aaaaaaaaaa","mount":7}"#, #"{"id":"bbbbbbbbbb","mount":""}"#, "3",
+    ]))?.stops
+    checkEqual(stops, [FolderStop(id: "0123456789", mount: "Recipes")], "stops")
+
+    check(KarakosLogic.folderRequestsUnanswered("Warning: the virtual machine gave no answer about folder requests.\n"), "no answer")
+    check(!KarakosLogic.folderRequestsUnanswered(""), "an answer")
+}
+
+// 25. the menu with a waiting request
+do {
+    typealias Entry = KarakosLogic.MenuEntry
+    func titles(_ entries: [Entry]) -> [String] {
+        entries.map {
+            switch $0 {
+            case .status(let text): return text
+            case .separator: return "-"
+            case .item(let title, _, let enabled): return enabled ? title : "(\(title))"
+            }
+        }
+    }
+    let asking = KarakosLogic.menuEntries(state: .running, kind: .vm, asking: "Hearth")
+    checkEqual(titles(asking),
+               ["Hearth asks for a folder", "Answer…", "-", "Open dashboard", "Shared folders…", "-", "Stop", "-",
+                "Uninstall…", "Quit menu bar icon"], "menu with a request")
+    checkEqual(asking[1], .item(title: "Answer…", action: .answer, enabled: true), "answer first")
+    checkEqual(asking[3], .item(title: "Open dashboard", action: .dashboard, enabled: true), "dashboard after it")
+    checkEqual(KarakosLogic.menuShown(state: .running, kind: .vm, asking: "Hearth"), .asks, "the icon asks")
+    checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .vm, restart: .add(["Recipes"]), asking: "Hearth")),
+               titles(KarakosLogic.menuEntries(state: .running, kind: .vm, restart: .add(["Recipes"]))),
+               "during a restart the menu stays")
+    checkEqual(titles(KarakosLogic.menuEntries(state: .running, kind: .local, asking: "Hearth")),
+               titles(KarakosLogic.menuEntries(state: .running, kind: .local)), "nothing with Local Install")
+    for state in [MenuBarState.stopped, .starting, .setup, .trouble] {
+        checkEqual(KarakosLogic.menuShown(state: state, kind: .vm, asking: "Hearth"), state,
+                   "only a running machine asks (\(state.rawValue))")
+    }
+    check(MenuBarState.asks.showsQuestion && !MenuBarState.asks.showsBadge && MenuBarState.asks.showsRays, "the ? icon")
+}
+
+// 26. the window of a request: its button and its note
+do {
+    let look = FolderRequest(id: "0123456789", agent: "Hearth", folder: "Recipes", level: .look, reason: "r")
+    func listed(_ level: FolderLevel, _ state: String = "ok") -> SharedFolder {
+        SharedFolder(id: "0a1b2c3d", level: level, name: "Recipes", path: "/Users/maya/Recipes",
+                     mount: "Recipes", since: "2026-05-01", state: state)
+    }
+    func form(_ entry: SharedFolder?, level: FolderLevel) -> RequestForm {
+        var made = RequestForm(look, chosen: ChosenFolder(name: "Recipes", path: "/Users/maya/Recipes", listed: entry))
+        made.level = level
+        return made
+    }
+    let none = RequestForm(look)
+    checkEqual(none.level, .look, "starts with the asked level")
+    checkEqual(none.allowTitle, "Allow and restart", "title before a choice")
+    check(!none.canAllow && none.canRefuse, "off before a choice")
+    checkEqual(none.note, "Hearth cannot see the names of your folders, so it asks you to pick.", "note before a choice")
+
+    for (entry, level, grant, title, what) in [
+        (nil, FolderLevel.look, FolderGrant.add, "Allow and restart", "not listed"),
+        (listed(.look), .look, .shared(id: "0a1b2c3d"), "Allow", "listed with enough access"),
+        (listed(.change), .look, .shared(id: "0a1b2c3d"), "Allow", "listed with more access"),
+        (listed(.change), .change, .shared(id: "0a1b2c3d"), "Allow", "listed with the same access"),
+        (listed(.look), .change, .raise(id: "0a1b2c3d"), "Allow and restart", "a level to raise"),
+        (listed(.look, "pending"), .look, .apply(id: "0a1b2c3d"), "Allow and restart", "listed and not mounted yet"),
+    ] as [(SharedFolder?, FolderLevel, FolderGrant, String, String)] {
+        let made = form(entry, level: level)
+        checkEqual(made.grant, grant, "grant: \(what)")
+        checkEqual(made.allowTitle, title, "title: \(what)")
+        check(made.canAllow, "on: \(what)")
+        checkEqual(made.note, title == "Allow"
+            ? "This folder is shared already. Nothing restarts."
+            : "To add a folder, the virtual machine restarts. Karakos waits until Hearth has finished its current work.",
+                   "note: \(what)")
+    }
+
+    var ended = form(nil, level: .look)
+    ended.ended = true
+    check(!ended.canAllow && !ended.canRefuse, "an ended request takes no answer")
+    var busy = form(nil, level: .look)
+    busy.busy = true
+    check(!busy.canAllow && !busy.canRefuse, "no second press")
+    checkEqual(Copy.requestEnded, "This request has ended. Nothing was changed.", "ended text")
+
+    let same: (String, String) -> Bool = { $0.lowercased() == $1.lowercased() }
+    checkEqual(KarakosLogic.listedFolder(at: "/users/maya/recipes", in: [listed(.look)], same: same)?.id, "0a1b2c3d",
+               "another spelling of the same folder")
+    check(KarakosLogic.listedFolder(at: "/Users/maya/Recipes", in: [listed(.look, "missing")], same: same) == nil,
+          "a folder that is not found is not it")
+    check(KarakosLogic.listedFolder(at: "/Users/maya/Music", in: [listed(.look)], same: same) == nil, "another folder")
+}
+
+// 27. arguments and texts of a request
+do {
+    checkEqual(KarakosLogic.folderRequestsArguments(), ["folders", "requests", "--json"], "requests args")
+    checkEqual(KarakosLogic.folderSettleArguments(id: "0123456789", answer: .allowed(folderID: "0a1b2c3d", later: true)),
+               ["folders", "settle", "0123456789", "allowed", "0a1b2c3d", "--later"], "later args")
+    checkEqual(KarakosLogic.folderSettleArguments(id: "0123456789", answer: .allowed(folderID: "0a1b2c3d", later: false)),
+               ["folders", "settle", "0123456789", "allowed", "0a1b2c3d"], "allowed args")
+    checkEqual(KarakosLogic.folderSettleArguments(id: "0123456789", answer: .refused),
+               ["folders", "settle", "0123456789", "refused"], "refused args")
+    checkEqual(KarakosLogic.folderSettleArguments(id: "0123456789", answer: .failed),
+               ["folders", "settle", "0123456789", "failed"], "failed args")
+    checkEqual(KarakosLogic.folderStopsArguments(), ["folders", "stops", "--progress-json"], "stops args")
+    check(KarakosLogic.isFolderID("0a1b2c3d") && !KarakosLogic.isFolderID("--level"), "folder id")
+    checkEqual(KarakosLogic.askTitle(FolderRequest(id: "0123456789", agent: "Hearth", folder: "Family photos",
+                                                   level: .look, reason: "r")), "Hearth asks for Family photos", "row")
+    checkEqual(KarakosLogic.askTitle(FolderRequest(id: "0123456789", agent: "Hearth", folder: nil,
+                                                   level: .look, reason: "r")), "Hearth asks for a folder", "row without a name")
+    checkEqual(Copy.askedForName("Recipes"), "\"Recipes\" is what it asked for", "asked name")
+    checkEqual(Copy.unknownName("Hearth"), "Hearth does not know its name", "unknown name")
+    checkEqual(Copy.panelMessage("Hearth", folder: "Recipes"), "Hearth asks for \"Recipes\"", "panel with a name")
+    checkEqual(Copy.panelMessage("Hearth", folder: nil), "Choose the folder for Hearth", "panel without")
+}
+
 print("Tests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

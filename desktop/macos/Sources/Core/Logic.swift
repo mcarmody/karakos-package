@@ -291,7 +291,7 @@ public enum KarakosLogic {
     // MARK: The menu
 
     public enum MenuAction: Equatable {
-        case primary, sharedFolders, start, stop, uninstall, quit
+        case primary, answer, dashboard, sharedFolders, start, stop, uninstall, quit
     }
 
     public enum MenuEntry: Equatable {
@@ -300,14 +300,30 @@ public enum KarakosLogic {
         case item(title: String, action: MenuAction, enabled: Bool)
     }
 
+    /// What the icon and the menu show. `asking` is the agent of a waiting
+    /// request. A change of the folders goes before it.
+    public static func menuShown(state: MenuBarState, kind: InstallKind, restart: FolderChange? = nil,
+                                 asking: String? = nil) -> MenuBarState {
+        if restart != nil { return .restarting }
+        if asking != nil && state == .running && kind == .vm { return .asks }
+        return state
+    }
+
     /// The menu bar menu. `restart` is set while the folders are being changed.
-    public static func menuEntries(state: MenuBarState, kind: InstallKind, restart: FolderChange? = nil) -> [MenuEntry] {
-        let shown: MenuBarState = restart == nil ? state : .restarting
-        var entries: [MenuEntry] = [
-            .status(restart.map(Copy.menuRestartingLine(for:)) ?? Copy.menuStatusLine(for: shown)),
-        ]
+    public static func menuEntries(state: MenuBarState, kind: InstallKind, restart: FolderChange? = nil,
+                                   asking: String? = nil) -> [MenuEntry] {
+        let shown = menuShown(state: state, kind: kind, restart: restart, asking: asking)
+        var line = restart.map(Copy.menuRestartingLine(for:)) ?? Copy.menuStatusLine(for: shown)
+        if shown == .asks, let agent = asking {
+            line = Copy.asksHeading(agent)
+        }
+        var entries: [MenuEntry] = [.status(line)]
         if let primary = Copy.menuPrimaryAction(for: shown) {
-            entries.append(.item(title: primary, action: .primary, enabled: true))
+            entries.append(.item(title: primary, action: shown == .asks ? .answer : .primary, enabled: true))
+        }
+        if shown == .asks {
+            entries.append(.separator)
+            entries.append(.item(title: Copy.openDashboardButton, action: .dashboard, enabled: true))
         }
         if kind == .vm {
             if shown == .restarting { entries.append(.separator) }

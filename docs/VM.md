@@ -144,8 +144,13 @@ bash "$vm" folders apply --when-idle
 | `folders set ID --level look\|change` | Changes a level |
 | `folders remove ID` | Removes from the list |
 | `folders apply [--when-idle] [--progress-json]` | Makes the machine match the list, with a restart if something differs |
+| `folders requests --json` | The [folder requests](SHARED_FOLDERS.md) of the machine, after it sends the answers that are kept. Two lines: the machine's JSON, unchanged, and the ids of the answers that are still kept. The JSON is empty, with a warning, when the machine gives no usable answer in 15 seconds |
+| `folders settle REQUEST_ID allowed FOLDER_ID [--later]` | Answers a request with a folder of the list. `--later` only writes the answer down; `folders requests` sends it when the machine runs with the folder |
+| `folders settle REQUEST_ID refused` or `failed` | Answers a request |
+| `folders stops [--progress-json]` | Carries out **Stop sharing** from the dashboard: removes those folders and restarts once, without a wait |
 
 `add`, `set` and `remove` change the list only; run `folders apply` after them.
+The app uses `requests`, `settle` and `stops` to answer an agent.
 `create` also takes `--folder look:PATH` and `--folder change:PATH`, any number
 of times. It checks all of them before it downloads anything.
 

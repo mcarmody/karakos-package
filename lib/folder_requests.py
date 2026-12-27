@@ -142,6 +142,18 @@ def clean_name(value: Any) -> str:
     return _clip(redact.redact_text(text), MAX_NAME_CHARS)
 
 
+def clean_result_name(value: Any) -> str:
+    """The name of the folder that the owner gave. It is the computer's own name
+    of a folder, which may be long or hold "\\", so it is made to fit and never
+    refused: the request would otherwise not end."""
+    if not isinstance(value, str):
+        raise BadRequest("The folder name must be text.")
+    text = clean_text(value.replace("/", " ").replace("\\", " "))
+    if not _visible(text):
+        return "the folder"
+    return _clip(redact.redact_text(text), MAX_NAME_CHARS)
+
+
 def match_text(name: str) -> str:
     """The form of a name that two spellings share: case, spaces at the ends and
     invisible characters do not tell folders apart."""
@@ -316,7 +328,7 @@ def settle(conn: sqlite3.Connection, request_id: str, state: str, now: float, *,
         raise BadRequest("That is not a final state.")
     result_name = result_mount = result_level = None
     if state == "allowed":
-        result_name = clean_name(name)
+        result_name = clean_result_name(name)
         if not isinstance(mount, str) or not _MOUNT_RE.fullmatch(mount):
             raise BadRequest("The mount name is not acceptable.")
         if level not in LEVELS:

@@ -98,7 +98,28 @@ elif verb == "delete":
 elif verb == "shell":
     cmd = args[args.index("--") + 1:]
     text = " ".join(cmd)
-    if "write-test" in text:
+    if "guest-folders.sh" in text:
+        given = cmd[2:]
+        write("folders.log", json.dumps(given) + "\n", "a")
+        if read("no_script"):
+            sys.exit(127)
+        if read("hang"):
+            write("hang.pid", str(os.getpid()))
+            import time
+            time.sleep(60)
+        if given[0] == "requests":
+            if os.path.exists(path("requests.out")):
+                with open(path("requests.out"), "rb") as handle:
+                    sys.stdout.buffer.write(handle.read())
+            else:
+                print('{"requests":[],"stops":[]}')
+            sys.exit(int(read("requests_code") or 0))
+        if given[0] == "stopped":
+            listed = os.path.join(os.environ["KARAKOS_APP_SUPPORT"], "shared-folders.tsv")
+            with open(listed, encoding="utf-8") as handle:
+                write("list_at_stopped.log", json.dumps([given[1], handle.read()]) + "\n", "a")
+        sys.exit(int(read("settle_code") or 0))
+    elif "write-test" in text:
         script, _, point, level = cmd[2:]
         match = [m for m in mounts() if m["mountPoint"] == point]
         name = point.rsplit("/", 1)[1]

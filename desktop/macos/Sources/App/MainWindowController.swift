@@ -27,7 +27,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private var restartChange: FolderChange = .add([])
     private var restartSteps: [StepLine] = []
     private var restartWaiting = false
+    /// The agent whose request caused the restart that runs.
+    private var restartAsker: String?
     private var folderList: FolderListView?
+    /// The waiting requests of "manage". The app sets them.
+    private(set) var askRows: [AskRow] = []
+    /// The window of one request.
+    private(set) var requestForm: RequestForm?
 
     private var steps: [StepLine] = []
     private var progressPercent: Int? = nil
@@ -59,6 +65,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     var onRemoveFolder: ((Int) -> Void)?
     var onFolderLevel: ((Int, FolderLevel) -> Void)?
     var onRestartNow: (() -> Void)?
+    var onAnswer: ((String) -> Void)?
+    var onChooseForRequest: (() -> Void)?
+    var onAllowRequest: (() -> Void)?
+    var onRefuseRequest: (() -> Void)?
     var onSomewhereElse: (() -> Void)?
     var onCancelInstall: (() -> Void)?
     var onOpenSetupAgain: (() -> Void)?
@@ -176,16 +186,56 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         }
     }
 
+    func setAskRows(_ rows: [AskRow]) {
+        guard rows != askRows else { return }
+        askRows = rows
+        if currentState == .manage {
+            rebuildBody()
+        }
+    }
+
     /// The "restarting" window for a change that starts now.
-    func beginRestart(_ change: FolderChange) {
+    func beginRestart(_ change: FolderChange, asker: String? = nil) {
+        prepareRestart(change, asker: asker)
+        showState(.restarting, animate: true)
+    }
+
+    /// The same without the window, for a change that nobody started here.
+    func prepareRestart(_ change: FolderChange, asker: String? = nil) {
         restartChange = change
+        restartAsker = asker
         restartWaiting = false
         restartSteps = KarakosLogic.restartSteps(for: change)
-        showState(.restarting, animate: true)
+    }
+
+    // MARK: - A folder request
+
+    func showRequest(_ form: RequestForm) {
+        requestForm = form
+        showState(.request, animate: true)
+    }
+
+    /// Changes the request that the window holds, if it is still that one.
+    func updateRequest(_ id: String, _ change: (inout RequestForm) -> Void) {
+        guard var form = requestForm, form.request.id == id else { return }
+        change(&form)
+        guard form != requestForm else { return }
+        requestForm = form
+        if currentState == .request {
+            rebuildBody()
+        }
+    }
+
+    func clearRequest() {
+        requestForm = nil
     }
 
     func handleRestartEvent(_ event: ProgressEvent) {
         guard event.step == "idle" || event.step == "restart" else { return }
+        var event = event
+        if let asker = restartAsker, event.text == Copy.finishedWorkStep {
+            event = ProgressEvent(step: event.step, status: event.status, text: Copy.finishedStep(asker))
+        }
         KarakosLogic.applyProgressEvent(event, to: &restartSteps)
         if event.step == "idle" {
             restartWaiting = event.status == .running
@@ -312,7 +362,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let rightEdge = CGFloat(Layout.windowWidth) - right
         let bodyH = bodyContainer.bounds.height
 
-        let override = currentState == .failed ? failureBodyOverride : nil
+        if currentState == .request {
+            buildRequest()
+            window?.recalculateKeyViewLoop()
+            return
+        }
+
+        var override = currentState == .failed ? failureBodyOverride : nil
+        if currentState == .restarting, let asker = restartAsker {
+            override = Copy.restartingBody(asker)
+        }
         let title = currentState == .restarting ? Copy.restartingHeading(for: restartChange) : nil
         let body = addHeading(to: bodyContainer, state: currentState, override: override, title: title)
 
@@ -344,6 +403,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
 
         case .size:
             break   // a sheet: makeSizeContent()
+
+        case .request:
+            break   // above: buildRequest()
 
         case .folders:
             buildFolderList(left: left, top: body.frame.maxY + 12, width: contentW)
@@ -523,13 +585,162 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         let list = FolderListView(
             frame: NSRect(x: left, y: top, width: width, height: CGFloat(Layout.folderTableHeight)),
             rows: folderRows,
-            home: homePath
+            home: homePath,
+            asks: currentState == .manage ? askRows : []
         )
+        list.onAnswer = { [weak self] id in self?.onAnswer?(id) }
         list.onAdd = { [weak self] in self?.onAddFolders?() }
         list.onRemove = { [weak self] row in self?.onRemoveFolder?(row) }
         list.onLevel = { [weak self] row, level in self?.onFolderLevel?(row, level) }
         bodyContainer.addSubview(list)
         folderList = list
+    }
+
+    /// A text that somebody else may have written: plain, wrapping, and not
+    /// selectable.
+    private func makePlainText(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
+        let field = makeWrappingLabel(text, font: font, color: color, width: width)
+        field.isSelectable = false
+        field.allowsEditingTextAttributes = false
+        return field
+    }
+
+    /// The window of one request, with and without a chosen folder. The texts of
+    /// the agent may be long, so the window grows with them.
+    private func buildRequest() {
+        guard let form = requestForm else { return }
+        let request = form.request
+        let left = CGFloat(Layout.contentLeft)
+        let width = CGFloat(Layout.windowWidth) - left - CGFloat(Layout.contentRight)
+        let small = NSFont.systemFont(ofSize: CGFloat(Layout.helpSize))
+        let plain = NSFont.systemFont(ofSize: CGFloat(Layout.bodySize))
+
+        func place(_ view: NSView, x: CGFloat, y: CGFloat, in parent: NSView) {
+            view.frame.origin = NSPoint(x: x, y: y)
+            parent.addSubview(view)
+        }
+
+        let heading = makePlainText(Copy.asksHeading(request.agent),
+                                    font: .systemFont(ofSize: CGFloat(Layout.headingSize), weight: .semibold),
+                                    color: .labelColor, width: width)
+        place(heading, x: left, y: CGFloat(Layout.contentTop), in: bodyContainer)
+        var y = heading.frame.maxY + 10
+
+        if form.ended {
+            let text = makePlainText(Copy.requestEnded, font: plain, color: .secondaryLabelColor, width: width)
+            place(text, x: left, y: y, in: bodyContainer)
+            y = text.frame.maxY
+        } else {
+            let says = makePlainText(Copy.agentSays(request.agent), font: small, color: .secondaryLabelColor, width: width - 15)
+            place(says, x: left + 15, y: y, in: bodyContainer)
+            let reason = makePlainText(request.reason, font: plain, color: .labelColor, width: width - 15)
+            place(reason, x: left + 15, y: says.frame.maxY + 2, in: bodyContainer)
+            let bar = NSBox(frame: NSRect(x: left, y: y, width: 3, height: reason.frame.maxY - y))
+            bar.boxType = .custom
+            bar.borderWidth = 0
+            bar.fillColor = BrandMarkDrawing.color(BrandColors.glow)
+            bodyContainer.addSubview(bar)
+            y = reason.frame.maxY + 12
+
+            let panel = PanelView(frame: NSRect(x: left, y: y, width: width, height: 10))
+            let labelWidth: CGFloat = 98
+            let valueLeft = 14 + labelWidth + 6
+            let buttonTitle = form.chosen == nil ? Copy.chooseButton : Copy.changeLink
+            let choose = makeButton(title: buttonTitle, action: #selector(chooseForRequestClicked))
+            choose.isEnabled = !form.busy
+            let chooseWidth = max(CGFloat(Layout.buttonMinWidth), choose.intrinsicContentSize.width + 16)
+            choose.frame = NSRect(x: width - chooseWidth - 10, y: 8, width: chooseWidth, height: CGFloat(Layout.buttonHeight))
+            let valueWidth = width - valueLeft - chooseWidth - 18
+
+            place(makePlainText(Copy.folderLabel, font: plain, color: .secondaryLabelColor, width: labelWidth),
+                  x: 14, y: 13, in: panel)
+            var rowBottom: CGFloat
+            if let chosen = form.chosen {
+                let name = makePlainText(chosen.name, font: plain, color: .labelColor, width: valueWidth)
+                place(name, x: valueLeft, y: 13, in: panel)
+                let above = (chosen.path as NSString).deletingLastPathComponent
+                let parent = makePlainText(KarakosLogic.tildePath(above, home: homePath), font: small,
+                                           color: .secondaryLabelColor, width: valueWidth)
+                place(parent, x: valueLeft, y: name.frame.maxY + 1, in: panel)
+                rowBottom = parent.frame.maxY
+            } else {
+                let text = request.folder.map(Copy.askedForName) ?? Copy.unknownName(request.agent)
+                let value = makePlainText(text, font: plain, color: .labelColor, width: valueWidth)
+                place(value, x: valueLeft, y: 13, in: panel)
+                rowBottom = value.frame.maxY
+            }
+            panel.addSubview(choose)
+            rowBottom = max(rowBottom, choose.frame.maxY) + 8
+            panel.addSubview(LineView(frame: NSRect(x: 12, y: rowBottom, width: width - 24, height: 1)))
+
+            // A long name of an agent gets a line of its own.
+            let mayTop = rowBottom + 10
+            let may = makePlainText(Copy.agentMay(request.agent), font: plain, color: .secondaryLabelColor, width: width - 28)
+            let fits = (Copy.agentMay(request.agent) as NSString).size(withAttributes: [.font: plain]).width <= labelWidth - 6
+            if fits { may.frame.size.width = labelWidth }
+            place(may, x: 14, y: fits ? mayTop + 3 : mayTop, in: panel)
+            let popUpTop = fits ? mayTop : may.frame.maxY + 4
+            let popUp = NSPopUpButton(frame: NSRect(x: valueLeft, y: popUpTop, width: CGFloat(Layout.folderPopUpWidth), height: 24),
+                                      pullsDown: false)
+            popUp.addItems(withTitles: FolderLevel.allCases.map(\.title))
+            popUp.selectItem(at: FolderLevel.allCases.firstIndex(of: form.level) ?? 0)
+            popUp.target = self
+            popUp.action = #selector(requestLevelChosen)
+            popUp.isEnabled = !form.busy
+            popUp.setAccessibilityLabel(Copy.agentMay(request.agent))
+            panel.addSubview(popUp)
+            var bottom = popUp.frame.maxY
+            if form.level == .change {
+                let deleting = makePlainText(Copy.changeIncludesDeleting, font: small, color: .secondaryLabelColor,
+                                             width: width - valueLeft - 10)
+                place(deleting, x: valueLeft, y: bottom + 4, in: panel)
+                bottom = deleting.frame.maxY
+            }
+            panel.frame.size.height = bottom + 10
+            bodyContainer.addSubview(panel)
+
+            let note = makePlainText(form.note, font: small, color: .secondaryLabelColor, width: width)
+            place(note, x: left, y: panel.frame.maxY + 8, in: bodyContainer)
+            y = note.frame.maxY
+        }
+
+        let below = 16 + CGFloat(Layout.buttonHeight) + CGFloat(Layout.contentBottom)
+        let height = max(CGFloat(Layout.tallWindowHeight), CGFloat(Layout.bandHeight) + y + below)
+        updateWindowHeight(targetContentHeight: height, animate: false)
+        let buttonsY = bodyContainer.bounds.height - CGFloat(Layout.contentBottom) - CGFloat(Layout.buttonHeight)
+        let rightEdge = CGFloat(Layout.windowWidth) - CGFloat(Layout.contentRight)
+
+        // Escape closes the window and answers nothing.
+        let escape = NSButton(title: "", target: self, action: #selector(closeClicked))
+        escape.frame = .zero
+        escape.isTransparent = true
+        escape.refusesFirstResponder = true
+        escape.keyEquivalent = "\u{1b}"
+        escape.setAccessibilityElement(false)
+        bodyContainer.addSubview(escape)
+
+        if form.ended {
+            addButtons(
+                to: bodyContainer,
+                rightEdge: rightEdge,
+                y: buttonsY,
+                secondary: nil,
+                primary: (Copy.closeButton, #selector(closeClicked), false, true)
+            )
+            return
+        }
+        // Return allows only after a folder is chosen.
+        let allow = addButtons(
+            to: bodyContainer,
+            rightEdge: rightEdge,
+            y: buttonsY,
+            secondary: (Copy.refuseButton, #selector(refuseRequestClicked)),
+            primary: (form.allowTitle, #selector(allowRequestClicked), false, form.canAllow)
+        )
+        allow.isEnabled = form.canAllow
+        for case let button as NSButton in bodyContainer.subviews where button.title == Copy.refuseButton {
+            button.isEnabled = form.canRefuse
+        }
     }
 
     /// The heading and the sentence under it. Returns the sentence.
@@ -1000,6 +1211,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         onRestartNow?()
     }
 
+    @objc private func chooseForRequestClicked() {
+        onChooseForRequest?()
+    }
+
+    @objc private func requestLevelChosen(_ sender: NSPopUpButton) {
+        guard let form = requestForm else { return }
+        let level = FolderLevel.allCases[max(0, sender.indexOfSelectedItem)]
+        updateRequest(form.request.id) { $0.level = level }
+    }
+
+    @objc private func allowRequestClicked() {
+        onAllowRequest?()
+    }
+
+    @objc private func refuseRequestClicked() {
+        onRefuseRequest?()
+    }
+
     @objc private func somewhereElseClicked() {
         onSomewhereElse?()
     }
@@ -1131,12 +1360,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                                left: Copy.cancelButton, right: Copy.restartButton, to: path)
         }
         if name.hasPrefix("menu-"), let mbState = MenuBarState(rawValue: String(name.dropFirst(5))) {
-            return renderMenuPreview(mbState, kind: place, restart: mbState == .restarting ? change : nil, to: path)
+            return renderMenuPreview(mbState, kind: place, restart: mbState == .restarting ? change : nil,
+                                     asking: mbState == .asks ? "Hearth" : nil, to: path)
+        }
+        if name == "request" || name.hasPrefix("request-") {
+            requestForm = Self.exampleRequest(name)
+            guard requestForm != nil else {
+                fputs("Unknown state: \(name)\n", stderr)
+                return false
+            }
+            showState(.request, animate: false)
+            guard let content = window?.contentView else { return false }
+            return writeSnapshot(of: content, to: path)
         }
         let stateName: String
         switch name {
         case "folders-empty": stateName = "folders"
         case "manage-missing": stateName = "manage"
+        case "manage-asks":
+            stateName = "manage"
+            askRows = [
+                AskRow(id: "0000000001", title: "Hearth asks for Family photos", since: "4 minutes ago"),
+                AskRow(id: "0000000002", title: "Ledger asks for a folder", since: "1 hour ago"),
+            ]
         case "restarting-waiting": stateName = "restarting"
         default: stateName = name
         }
@@ -1171,6 +1417,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         }
         guard let content = window?.contentView else { return false }
         return writeSnapshot(of: content, to: path)
+    }
+
+    /// The invented requests of the pictures.
+    private static func exampleRequest(_ name: String) -> RequestForm? {
+        let photos = FolderRequest(id: "0123456789", agent: "Hearth", folder: "Family photos", level: .look,
+                                   reason: "I can look through it and pick the best school photos of each year.")
+        let chosen = ChosenFolder(name: "Family photos", path: "/Users/maya/Pictures/Family photos")
+        switch name {
+        case "request":
+            return RequestForm(photos)
+        case "request-unnamed":
+            return RequestForm(FolderRequest(id: "0123456789", agent: "Hearth", folder: nil, level: .look,
+                                             reason: "Where do you keep the invoices for the bakery? I would like to read them to total the year."))
+        case "request-chosen":
+            return RequestForm(photos, chosen: chosen)
+        case "request-change":
+            var form = RequestForm(photos, chosen: chosen)
+            form.level = .change
+            return form
+        case "request-ended":
+            var form = RequestForm(photos)
+            form.ended = true
+            return form
+        case "request-long":
+            func long(_ words: String, _ count: Int) -> String {
+                KarakosLogic.cleanText(String(repeating: words, count: count), limit: count)
+            }
+            return RequestForm(FolderRequest(
+                id: "0123456789",
+                agent: long("The very patient household librarian ", KarakosLogic.maxAgentName),
+                folder: long("Scanned letters and postcards ", KarakosLogic.maxFolderName),
+                level: .change,
+                reason: long("I would like to sort the old letters by year and write a short list of them. ", KarakosLogic.maxReason)))
+        default:
+            return nil
+        }
     }
 
     private func writeSnapshot(of view: NSView, to path: String) -> Bool {
@@ -1235,14 +1517,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         return writeSnapshot(of: card, to: path)
     }
 
-    private func renderMenuPreview(_ state: MenuBarState, kind place: InstallKind, restart: FolderChange?, to path: String) -> Bool {
+    private func renderMenuPreview(_ state: MenuBarState, kind place: InstallKind, restart: FolderChange?,
+                                   asking: String? = nil, to path: String) -> Bool {
         let width: CGFloat = 240
         let itemH: CGFloat = 24
         let stripH: CGFloat = 28
 
         let card = FlippedView(frame: NSRect(x: 6, y: stripH + 4, width: width - 12, height: 100))
         var y: CGFloat = 8
-        for entry in KarakosLogic.menuEntries(state: state, kind: place, restart: restart) {
+        // "asks" is shown for a machine that runs.
+        let entries = KarakosLogic.menuEntries(state: state == .asks ? .running : state, kind: place,
+                                               restart: restart, asking: asking)
+        for entry in entries {
             switch entry {
             case .status(let text):
                 let line = makeWrappingLabel(text, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, width: card.bounds.width - 24)
@@ -1254,7 +1540,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                 y += 7
             case .item(let title, let action, let enabled):
                 let label = NSTextField(labelWithString: title)
-                label.font = .systemFont(ofSize: 13, weight: action == .primary ? .medium : .regular)
+                let weight: NSFont.Weight = action == .answer ? .bold : (action == .primary ? .medium : .regular)
+                label.font = .systemFont(ofSize: 13, weight: weight)
                 label.textColor = enabled ? .labelColor : .tertiaryLabelColor
                 label.frame = NSRect(x: 12, y: y, width: card.bounds.width - 24, height: 18)
                 card.addSubview(label)

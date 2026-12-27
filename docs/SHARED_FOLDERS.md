@@ -7,9 +7,9 @@ that the owner chose. An agent can ask for one more.
 outside the virtual machine, and only that app can mount a folder. The part
 inside the machine only asks, and shows what is shared.
 
-The app in this release shares folders through **Shared folders…** in its menu,
-but does not fetch or answer requests yet. Until it does, a request can be
-refused in the dashboard, or ends after 24 hours.
+The Karakos app on the Mac fetches the requests about every 30 seconds while the
+virtual machine runs. The person answers in the app. It does not come to the
+front and shows no notification of its own.
 
 ## What an agent can ask
 
@@ -31,6 +31,13 @@ damaged one), both tools say so.
 
 ## Where the owner sees it
 
+- **App:** the menu bar icon gets a "?", the menu starts with **Answer…**, and
+  **Shared folders…** shows a row for each waiting request. The window shows
+  what the agent says. The owner always chooses the folder in the macOS file
+  panel, also when the agent named one, and picks **Look only** or **Look and
+  change**. **Allow and restart** adds the folder and restarts the virtual
+  machine after the current work. A folder that is shared already with enough
+  access needs no restart. **Refuse** takes one press.
 - **Discord:** one card in the channel of the turn, edited in place. It has no
   button. A turn without a Discord channel (the dashboard chat, a silent task)
   has no card.
@@ -65,6 +72,31 @@ when the server restarts in between.
   the owner by `OWNER_DISCORD_ID`; without that setting the 7 days always apply.
 - **Limits.** At most 3 requests wait at a time, and 1 for each agent. The same
   request again returns the one that waits.
+
+## How an answer reaches the machine
+
+The app calls `karakos-vm.sh folders settle`. The script writes the answer to
+`~/Library/Application Support/Karakos/folder-answers.tsv` first, then calls
+`guest-folders.sh` in the machine, and removes the line when the machine
+confirms it (exit `0` or `3`). An answer that did not arrive is sent again at
+the next fetch, for 48 hours. Until then the app hides that request.
+
+- For `allowed`, the name, mount and level are read from the Mac's own list when
+  the answer is sent, never from the request. If the folder is not in the list
+  any more, the answer is `failed`.
+- An `allowed` answer is written down before the restart, so that it is not lost
+  when the app ends. It is sent only when the machine runs with the folder.
+- A long name of a folder on the Mac, or one with `\`, is made to fit; the
+  request still ends.
+
+**Stop sharing** in the dashboard is carried out by `karakos-vm.sh folders
+stops`: the folder leaves the Mac's list, the machine is told, and one restart
+follows without a wait. The app asks nothing, because the owner confirmed it in
+the dashboard and it gives less access. Something in the machine could ask for
+this without the owner; the result is less access and one restart.
+
+What the app reads from the machine is shown as plain text only. It is limited
+in size and length, and control characters and direction marks are removed.
 
 ## The script that the app calls
 
