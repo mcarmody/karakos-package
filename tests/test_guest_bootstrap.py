@@ -14,7 +14,7 @@ UNIT = ROOT / "vm" / "karakos-setup.service"
 NATIVE_INSTALL = ROOT / "bin" / "native-install.sh"
 
 APT_PACKAGES = [
-    "git", "jq", "curl", "ca-certificates", "openssl", "lsof", "psmisc",
+    "git", "jq", "curl", "ca-certificates", "openssl", "lsof", "psmisc", "gh",
     "python3", "python3-venv", "python3-pip", "python3-dev", "build-essential", "python3-yaml", "dbus-user-session",
 ]
 

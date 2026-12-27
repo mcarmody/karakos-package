@@ -591,10 +591,10 @@ SECTIONS: tuple[Section, ...] = (
         fields=(
             Field(
                 key="memory_max_episodes",
-                label="Conversations recalled at once",
-                help="Maximum memory episodes included in recall.",
+                label="Conversations remembered per day",
+                help="The nightly pass keeps the fullest ones. 0 means no limit.",
                 type="int",
-                default="15",
+                default="0",
                 advanced=True,
                 env="MEMORY_MAX_EPISODES",
             ),

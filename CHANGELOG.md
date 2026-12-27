@@ -14,6 +14,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Dashboard on native, macOS and Windows installs: chat replies, History and Costs now read the database where the agent server writes it (`data/memory/agent-server.db`). They looked in `~/.karakos/data`, which only a manual setting corrected. Costs also shows the limits you set (`COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT`)
+- Agents may read a protected file with `sed`; only editing in place (`-i`) is refused
+- Memory: the number of conversations remembered per day has no limit by default (`MEMORY_MAX_EPISODES=0`; it was 15). The installer called this setting "Conversations recalled at once", which it never was. An existing `config/.env` keeps its value
+- The virtual machine setup installs `gh`, and `.venv/` is ignored by git
 - Browser sign-in service (`browser/`): an agent can have a saved login filled into an optional Steel browser and gets back only the result, never a value; `/logins` then offers to try a login. Off by default: `COMPOSE_PROFILES=browser` in Docker, `bin/karakos browser install` natively. Ships the `steel-sign-in` skill (`docs/SECRETS.md`, "Letting an agent sign in").
 - Website logins: the dashboard keeps logins encrypted (`/logins`), releases one only to a caller on the same machine for the matching site, shows a password only after a passkey check, and records every use. Passkeys also sign you in. `bin/login-ask.py` asks for a missing password, and a new hook stops agents reading the store or its key (`docs/SECRETS.md`, "Website logins"). Keep a copy of `config/secrets/logins-key` somewhere else: database backups leave it out.
 - Secrets page: a paste-only drop box in the dashboard (Settings, then Secrets) saves a named credential to `config/secrets` and never shows it again; `?name=` links pre-fill the name. An agent's `env:` can use `${secret:<name>}`, and agents are refused direct reads of the folder (`docs/SECRETS.md`).

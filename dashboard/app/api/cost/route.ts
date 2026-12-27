@@ -7,8 +7,9 @@ import { existsSync } from "fs";
 // Cost events are written to agent-server.db cost_events table.
 // We read directly from there.
 
-const DAILY_LIMIT = parseFloat(process.env.DAILY_COST_LIMIT || "20");
-const MONTHLY_LIMIT = parseFloat(process.env.MONTHLY_COST_LIMIT || "500");
+// Same names and defaults as bin/agent-server.py, which enforces them.
+const DAILY_LIMIT = parseFloat(process.env.COST_DAILY_LIMIT || "25");
+const MONTHLY_LIMIT = parseFloat(process.env.COST_MONTHLY_LIMIT || "500");
 
 export async function GET(request: NextRequest) {
   if (!isAuthenticated(request.cookies.get("karakos_session")?.value)) {

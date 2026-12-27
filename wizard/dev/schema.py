@@ -61,7 +61,7 @@ SECTIONS = [
     {"id": "github", "title": "GitHub", "intro": "Let Karakos read your repositories.", "optional": True, "check": "github", "fields": [
         f("github_token", "Access token", "secret", link="https://github.com/settings/personal-access-tokens"), f("github_repos", "Repositories", "multiline", "One on each line, as owner/name.")]},
     {"id": "memory", "title": "Memory", "intro": "The standard values suit most homes.", "optional": True, "check": "", "fields": [
-        f("memory_max_episodes", "Conversations recalled at once", "int", default="15", advanced=True), f("memory_decay_rate", "Forgetting rate", help="0 never forgets. 1 forgets quickly.", default="0.25", advanced=True),
+        f("memory_max_episodes", "Conversations remembered per day", "int", help="0 means no limit.", default="0", advanced=True), f("memory_decay_rate", "Forgetting rate", help="0 never forgets. 1 forgets quickly.", default="0.25", advanced=True),
         f("message_retention_days", "Keep messages for", "int", default="90", advanced=True), f("tool_audit_retention_days", "Keep the activity log for", "int", default="30", advanced=True)]},
     {"id": "network", "title": "Network", "intro": "Where the dashboard answers.", "optional": True, "check": "", "fields": [
         f("dashboard_port", "Dashboard port", "int", default="3000"), f("agent_server_port", "Agent server port", "int", default="18791", advanced=True),

@@ -131,7 +131,7 @@ The standard values suit most homes.
 
 | Key | Label | Type | Required | Default | Env | Notes |
 |---|---|---|---|---|---|---|
-| `memory_max_episodes` | Conversations recalled at once | `int` | no | `15` | `MEMORY_MAX_EPISODES` | Advanced. Maximum memory episodes included in recall. |
+| `memory_max_episodes` | Conversations remembered per day | `int` | no | `0` | `MEMORY_MAX_EPISODES` | Advanced. The nightly pass keeps the fullest ones. 0 means no limit. |
 | `memory_decay_rate` | Forgetting rate | `text` | no | `0.25` | `MEMORY_DECAY_RATE` | Advanced. 0 never forgets. 1 forgets quickly. |
 | `message_retention_days` | Keep messages for | `int` | no | `90` | `MESSAGE_RETENTION_DAYS` | Advanced. Days to keep stored message logs. |
 | `tool_audit_retention_days` | Keep the activity log for | `int` | no | `30` | `TOOL_AUDIT_RETENTION_DAYS` | Advanced. Days to keep stored tool audit records. |

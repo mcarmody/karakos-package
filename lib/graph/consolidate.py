@@ -46,7 +46,7 @@ def _cfg() -> dict:
     return {
         "decay_rate": float(env("MEMORY_DECAY_RATE", "0.25")),
         "cutoff": cutoff,
-        "max_episodes": int(env("MEMORY_MAX_EPISODES", "15")),
+        "max_episodes": int(env("MEMORY_MAX_EPISODES", "0")),
         "grace_days": float(env("MEMORY_PRUNE_GRACE_DAYS", "7")),
         "retention_days": float(env("MEMORY_ARCHIVE_RETENTION_DAYS", "30")),
         "dedup_cosine": float(env("MEMORY_DEDUP_COSINE", "0.95")),
@@ -156,7 +156,7 @@ def _pass_episodes(tx, store, now, messages_dir, score_fn, cfg, stats, log):
             drafts.append((seg, summary))
     skipped_empty = len(segments) - len(drafts)
     capped = 0
-    if len(drafts) > cfg["max_episodes"]:
+    if cfg["max_episodes"] > 0 and len(drafts) > cfg["max_episodes"]:  # 0: no limit
         # Keep the fullest conversations; chronological order is preserved and
         # the choice is deterministic, so a re-run selects the same ones.
         keep = sorted(sorted(range(len(drafts)), key=lambda i: (-len(drafts[i][1]), i))
