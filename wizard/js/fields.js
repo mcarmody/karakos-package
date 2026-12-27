@@ -8,7 +8,11 @@ const zoneList = () => { try { return Intl.supportedValuesOf("timeZone"); } catc
 export const localZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } };
 
 const PLACEHOLDER = {
-  system_name: "Hearth", owner_name: "Alex", location: "Portland, Oregon", mail_address: "alex@example.com",
+  system_name: "Hearth", owner_name: "Maya", location: "Port Ellery, Oregon",
+  household_members: "Names, allergies, pets.",
+  about_extra: "For example: I run a small bakery and start work at 4 in the morning.",
+  assistant_character: "No exclamation marks. If I am about to forget something, say so.",
+  mail_address: "alex@example.com",
   mail_imap_host: "imap.example.com", mail_smtp_host: "smtp.example.com",
   ha_url: "http://homeassistant.local:8123", caldav_url: "https://caldav.example.com",
   github_repos: "owner/name", calendar_links: "https://calendar.google.com/calendar/ical/…/basic.ics",
@@ -94,7 +98,16 @@ export function fieldView(field, { onChange = () => {}, label, help, link, place
   }
 
   let el;
-  if (f.type === "bool") {
+  if (f.type === "chips") {
+    const chosen = new Set((store.values[f.key] || "").replace(/\|/g, "\n").split("\n").map((x) => x.trim()).filter(Boolean));
+    const inputs = f.choices.map((c) => h("input", { type: "checkbox", name: f.key, value: c.value, checked: chosen.has(c.value), onchange: commit }));
+    read = () => inputs.filter((i) => i.checked).map((i) => i.value).join("\n");
+    focusEl = inputs[0];
+    el = h("fieldset", { class: "field", "data-key": f.key, "aria-describedby": described },
+      h("legend", { class: "label" }, label || f.label, h("span", { class: "opt" }, " optional")), helpEl,
+      h("div", { class: "chips" }, f.choices.map((c, i) => h("label", { class: "chip" }, inputs[i], icon("check"), c.label))),
+      err);
+  } else if (f.type === "bool") {
     const input = h("input", { type: "checkbox", role: "switch", id, name: f.key, "aria-describedby": described, checked: valueOf(f.key) === "true", onchange: commit });
     read = () => String(input.checked);
     focusEl = input;
@@ -105,10 +118,12 @@ export function fieldView(field, { onChange = () => {}, label, help, link, place
     const inputs = f.choices.map((c) => h("input", { type: "radio", name: id, value: c.value, checked: valueOf(f.key) === c.value, onchange: commit }));
     read = () => { const on = inputs.find((i) => i.checked); return on ? on.value : ""; };
     focusEl = inputs[0];
-    const long = f.choices.some((c) => c.label.length > 26) || f.choices.length < 3;
+    const hasSub = f.sublabels && Object.keys(f.sublabels).length > 0;
+    const isVoices = f.key === "assistant_voice";
+    const long = !isVoices && (f.choices.some((c) => c.label.length > 26) || f.choices.length < 3);
     el = h("fieldset", { class: "field", "data-key": f.key, "aria-describedby": described },
       h("legend", { class: "label" }, label || f.label), helpEl,
-      h("div", { class: `choices ${long ? "is-list" : ""}` }, f.choices.map((c, i) => h("label", { class: "choice" }, inputs[i], h("span", {}, c.label)))),
+      h("div", { class: `choices ${isVoices ? "voices" : long ? "is-list" : ""}` }, f.choices.map((c, i) => h("label", { class: "choice" }, inputs[i], h("span", {}, c.label, hasSub && f.sublabels[c.value] ? h("span", { class: "choice-sub" }, f.sublabels[c.value]) : null)))),
       err);
   } else {
     if (secret) drawSecret();

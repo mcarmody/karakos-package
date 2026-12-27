@@ -147,9 +147,12 @@ not wait. A duplicate `message_id` also returns 202, so a retry is safe. Then
 `process_agent_queue` takes the agent's lock, drains up to 20 queued messages
 into one turn, writes a single line of stream-json to the subprocess's stdin,
 and reads events back off stdout: assistant text accumulates into the queue
-row as it arrives, tool events drive the dashboard activity pill and throttled
-Discord tool lines (at most 12 a turn, ≥5s apart), and a `result` event closes
-the turn with cost and token counts. The reply is posted, the row is marked
+row as it arrives, tool events drive the dashboard activity pill and one
+Discord checklist card per turn (`lib/turn_card.py`, Components V2, edited in
+place at most every 5 seconds and at once for the final state), and a `result` event closes
+the turn with cost and token counts. One worker task per card does all of its
+Discord requests, so the turn never waits for them, except for up to 3 seconds
+at its end so that the card normally changes before the reply. The reply is posted, the row is marked
 complete, and the queue is re-checked before the lock is released.
 
 ## Agent server (`bin/agent-server.py`)
@@ -690,8 +693,8 @@ Hard delete is not an agent action. `taskboard.delete` tombstones a task with
   `lib/outbox.py` `resolve_attachments`). Only files inside `data/outgoing/` qualify (checked again at send time), capped by
   `MAX_ATTACHMENT_BYTES` (per file and in total) and `MAX_ATTACHMENTS_PER_MESSAGE`; a refused file is named in
   the reply and a file that vanishes before sending makes the row `dead`.
-- **Discord switches** (all off by default; `threads`, `reaction_notices`,
-  `edit_reroute`, `suppress_embeds`; `tool_streaming` is a per-channel override of
+- **Discord switches** (all off by default; `reaction_notices`,
+  `edit_reroute`, `suppress_embeds`, and `threads`, which no longer does anything; `tool_streaming` is a per-channel override of
   the agent's setting; `reactions` and `embeds` are on by default. `reactions` lets an agent answer
   `REACT: <emoji>` or use the `discord` tool's `react` action, `POST /react`. `embeds` turns a
   fenced `embed` block in a durable reply into Discord embeds: `lib/discord_embeds.py` splits it off

@@ -3,7 +3,7 @@
 import { h, icon, outLink } from "./dom.js";
 import { fieldView, localZone, needText } from "./fields.js";
 import { claudePanel, discordPanel, googlePanel, note } from "./signin.js";
-import { has, missing, store, valueOf, visible } from "./store.js";
+import { has, missing, save, store, valueOf, visible } from "./store.js";
 
 const APP_PASSWORD = {
   gmail: ["https://myaccount.google.com/apppasswords", "Google gives apps a separate password. Make one called Karakos and paste it here. Your account needs 2-Step Verification first."],
@@ -17,25 +17,47 @@ const allow = (title, rows) => [h("h2", {}, title), h("ul", { class: "allow" }, 
   h("li", { class: on ? "is-on" : "" }, icon(on ? "check" : "dash"), h("span", {}, text, h("span", { class: "sr" }, on ? " (yes)" : " (no)")))))];
 const money = (n) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: n % 1 ? 2 : 0 });
 
+const VOICE_SAMPLES = {
+  plain: "Dentist 9:30. Recital 4:00. Buy flowers before.",
+  warm: "A bit, but it fits. Dentist at 9:30, then nothing until Iris's recital at 4. You wanted to pick up flowers for that.",
+  dry: "Two things. Dentist at 9:30, Iris's recital at 4. Consider flowers, unless you enjoy explaining yourself.",
+  formal: "You have two appointments tomorrow: the dentist at 9:30 AM and Iris's recital at 4:00 PM. You noted that you would like to pick up flowers beforehand.",
+};
+
 const ASIDE = {
+  about: () => [
+    h("h2", {}, "What it does with this"),
+    h("p", {}, "It starts out knowing it, so your first conversation is not an interview."),
+    h("p", {}, "It is saved as plain text on this computer. Tell your assistant when something changes, and it corrects its notes."),
+  ],
+  assistant(v) {
+    const sys = v("system_name") || "Hearth";
+    const me = v("owner_name") || "Maya";
+    const voice = v("assistant_voice") || "warm";
+    return [
+      h("h2", {}, "How it will sound"),
+      h("div", { class: "talk" },
+        quote(me, "Is tomorrow busy?", true),
+        quote(sys, VOICE_SAMPLES[voice] || VOICE_SAMPLES.warm)),
+      h("p", { class: "cap" }, "An example in the voice you choose. You can change it at any time: just tell it."),
+    ];
+  },
   basics(v) {
     const zone = v("timezone") || localZone();
     let now = "";
     try { now = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone }).format(new Date()); } catch { /* not a time zone yet */ }
-    const sys = v("system_name") || "Hearth", me = v("owner_name") || "Alex", place = v("location");
+    const sys = v("system_name") || "Hearth", me = v("owner_name") || "Maya", place = v("location");
     return [h("h2", {}, "How it will sound"),
       quote(me, `${sys}, what time is it?`, true),
       quote(sys, now ? `It is ${now}${place ? ` in ${place.split(",")[0]}` : ""}, ${me}.` : "I do not know that time zone yet.")];
   },
   claude: () => allow("Your sign-in", [[true, "Stays on this computer"], [true, "Uses the Claude plan you already have"], [true, "Needs no separate key and brings no second bill"]]),
   discord: () => [h("h2", {}, "The page you are looking for"), portal()],
-  agents(v) {
-    const sys = v("primary_agent_name") || v("system_name") || "Hearth";
-    return [h("h2", {}, "Who does what"), h("ul", { class: "crew" }, [
-      [true, sys, "Talks with you and does the work"], [true, v("monitor_agent_name") || "monitor", "Watches that everything runs"],
-      [v("builder_enabled") === "true", "Builder", "Writes code when asked"], [v("reviewer_enabled") === "true", "Reviewer", "Checks what the builder made"],
-    ].map(([on, name, what]) => h("li", { class: on ? "is-on" : "" }, h("strong", {}, name), h("span", {}, on ? what : "Off"))))];
-  },
+  agents: () => [
+    h("h2", {}, "One or several?"),
+    h("p", {}, "One assistant can do all of this. A second agent helps when a job has its own channel, its own memory of what was said, or its own way of talking."),
+    h("p", {}, "Every agent uses your Claude plan. More agents use more of it."),
+  ],
   limits(v) {
     const day = Number(v("cost_daily_limit")), month = Number(v("cost_monthly_limit"));
     if (!(day > 0) || !(month > 0)) return null;
@@ -81,7 +103,158 @@ export function aside(sec, read) {
   return kids ? h("div", { class: "aside-in" }, kids) : null;
 }
 
-const HIDDEN = new Set(["google_refresh_token"]);
+function slugifyAgent(name) {
+  const raw = String(name || "").trim().toLowerCase();
+  if (!raw) return "";
+  let slug = raw.replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+  if (!slug || !/^[a-z]/.test(slug)) return "";
+  slug = slug.slice(0, 32).replace(/-+$/g, "");
+  return /^[a-z][a-z0-9-]*$/.test(slug) ? slug : "";
+}
+
+function parseExtraAgents(raw) {
+  if (!raw) return [];
+  try {
+    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Array.isArray(data) ? data : [];
+  } catch { return []; }
+}
+
+function zoneDisplayName(zone) {
+  if (!zone) return "Unknown";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longGeneric" }).formatToParts(new Date());
+    return parts.find((p) => p.type === "timeZoneName")?.value || zone;
+  } catch { return zone; }
+}
+
+function agentsPanel(views, onChange) {
+  const mainName = valueOf("system_name") || "Hearth";
+  const mainInitial = mainName[0].toUpperCase();
+  const listEl = h("div", {});
+  const editorWrap = h("div", { class: "editor" });
+  let editingIdx = -1;
+  let editorOpen = false;
+
+  const getAgents = () => parseExtraAgents(store.values.extra_agents || "");
+  const persist = async (agents) => {
+    const val = agents.length ? JSON.stringify(agents) : "";
+    store.values.extra_agents = val;
+    await save({ extra_agents: val });
+    onChange();
+    draw();
+  };
+
+  const nameInput = h("input", { class: "input", type: "text", name: "new_agent_name", placeholder: "Ledger", autocomplete: "off" });
+  const jobInput = h("textarea", { class: "input", name: "new_agent_job", rows: 3, placeholder: "Keep the bakery's books. Every Friday, list the invoices that are not paid yet." });
+  const voiceSelect = h("select", { class: "input", name: "new_agent_voice" },
+    h("option", { value: "" }, `Like ${mainName}`),
+    h("option", { value: "plain" }, "Plain"),
+    h("option", { value: "warm" }, "Warm"),
+    h("option", { value: "dry" }, "Dry"),
+    h("option", { value: "formal" }, "Formal"));
+  const channelSelect = h("select", { class: "input", name: "new_agent_channel" },
+    h("option", { value: "" }, "New channel"));
+  const edErr = h("p", { class: "err", role: "alert", hidden: true });
+  const edTitle = h("h2", {}, "New agent");
+  const addBtn = h("button", { type: "button", class: "btn main" }, "Add agent");
+
+  const updateChannelHint = () => {
+    const slug = slugifyAgent(nameInput.value) || "agent";
+    channelSelect.firstChild.textContent = `New channel #${slug}`;
+    addBtn.textContent = editingIdx >= 0 ? "Save changes" : nameInput.value.trim() ? `Add ${nameInput.value.trim()}` : "Add agent";
+  };
+  nameInput.addEventListener("input", () => { edErr.hidden = true; updateChannelHint(); });
+  jobInput.addEventListener("input", () => { edErr.hidden = true; });
+
+  const openEditor = (idx = -1) => {
+    editingIdx = idx;
+    editorOpen = true;
+    edErr.hidden = true;
+    if (idx >= 0) {
+      const a = getAgents()[idx];
+      edTitle.textContent = `Edit ${a.name}`;
+      nameInput.value = a.name || "";
+      jobInput.value = a.job || "";
+      voiceSelect.value = a.voice || "";
+    } else {
+      edTitle.textContent = "New agent";
+      nameInput.value = "";
+      jobInput.value = "";
+      voiceSelect.value = "";
+    }
+    updateChannelHint();
+    draw();
+    nameInput.focus();
+  };
+
+  addBtn.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    const job = jobInput.value.trim();
+    const voice = voiceSelect.value;
+    const slug = slugifyAgent(name);
+    const reserved = new Set([slugifyAgent(mainName), "monitor", "relay", "scheduler", "mcp-tools", "server"]);
+    const agents = getAgents();
+    if (!slug) { edErr.textContent = "Use letters or digits in the agent name."; edErr.hidden = false; nameInput.focus(); return; }
+    if (reserved.has(slug)) { edErr.textContent = "That name is already used. Choose another."; edErr.hidden = false; nameInput.focus(); return; }
+    if (agents.some((a, i) => i !== editingIdx && slugifyAgent(a.name) === slug)) { edErr.textContent = "That agent name is already used. Choose another."; edErr.hidden = false; nameInput.focus(); return; }
+    if (!job) { edErr.textContent = "Describe what this agent should do."; edErr.hidden = false; jobInput.focus(); return; }
+    const entry = { name, job, voice, channel_name: slug };
+    if (editingIdx >= 0) agents[editingIdx] = entry;
+    else agents.push(entry);
+    editorOpen = false;
+    editingIdx = -1;
+    await persist(agents);
+  });
+
+  const cancelBtn = h("button", { type: "button", class: "btn quiet", onclick: () => { editorOpen = false; editingIdx = -1; draw(); } }, "Cancel");
+  editorWrap.append(
+    edTitle,
+    h("div", { class: "field" }, h("label", { class: "label" }, "Name"), h("div", { class: "control" }, nameInput)),
+    h("div", { class: "field" }, h("label", { class: "label" }, "What is its job?"), h("p", { class: "help" }, "Write it as you would tell a person. This becomes its instructions."), h("div", { class: "control" }, jobInput)),
+    h("div", { class: "field" }, h("label", { class: "label" }, "How should it talk?"), h("div", { class: "control" }, voiceSelect)),
+    h("div", { class: "field" }, h("label", { class: "label" }, "Where you talk with it"), h("p", { class: "help" }, "It answers everything in its own channel."), h("div", { class: "control" }, channelSelect)),
+    edErr,
+    h("div", { class: "acts" }, cancelBtn, addBtn));
+
+  const addTrigger = h("div", { class: "acts" }, h("button", { type: "button", class: "btn quiet", onclick: () => openEditor(-1) }, "Add another agent"));
+
+  const mkRow = (avatar, name, desc, right, isFirst = false) =>
+    h("div", { class: "agent" },
+      h("span", { class: `avatar ${isFirst ? "is-first" : ""}`, "aria-hidden": "true" }, avatar),
+      h("div", {}, h("strong", {}, name), h("p", { class: "help" }, desc)),
+      right);
+
+  const builderToggle = views.builder_enabled?.el.querySelector("input");
+  const reviewerToggle = views.reviewer_enabled?.el.querySelector("input");
+  const switchFor = (input, label) => h("label", { class: "switch" }, input || h("input", { type: "checkbox", "aria-label": label }), h("span", { class: "track", "aria-hidden": "true" }));
+
+  function draw() {
+    const extras = getAgents();
+    const rows = [
+      mkRow(mainInitial, mainName, "Talks with you, does the work, and hands jobs to the others.", h("span", { class: "always" }, "Always on"), true),
+      mkRow("M", "Monitor", "Watches that everything runs, and warns you.", h("span", { class: "always" }, "Always on")),
+      mkRow("B", "Builder", "Writes and changes code when you ask for it.", switchFor(builderToggle, "Builder")),
+      mkRow("R", "Reviewer", "Checks what the builder made.", switchFor(reviewerToggle, "Reviewer")),
+      ...extras.map((a, idx) => mkRow(
+        (a.name || "A")[0].toUpperCase(),
+        a.name,
+        `${a.job} In #${slugifyAgent(a.name)}.`,
+        h("div", { class: "agent-actions" },
+          h("button", { type: "button", class: "text-btn", onclick: () => openEditor(idx) }, "Edit"),
+          h("button", { type: "button", class: "text-btn", onclick: async () => { const next = getAgents().filter((_, i) => i !== idx); await persist(next); } }, "Remove")))),
+    ];
+    listEl.replaceChildren(...rows);
+    editorWrap.hidden = !editorOpen;
+    addTrigger.hidden = editorOpen;
+  }
+
+  updateChannelHint();
+  draw();
+  return h("div", {}, listEl, editorWrap, addTrigger);
+}
+
+const HIDDEN = new Set(["google_refresh_token", "extra_agents"]);
 
 /** Builds the form for a section: {el, views, sync}. */
 export function sectionForm(sec, { onChange, ready }) {
@@ -115,7 +288,30 @@ export function sectionForm(sec, { onChange, ready }) {
 
   const el = h("div", { class: "fields" });
   const custom = {
-    claude: () => [claudePanel(views.claude_oauth_token), ...rest(["claude_oauth_token"])],
+    about: () => {
+      const tzView = views.timezone;
+      if (tzView && views.location) {
+        const tzInput = tzView.el.querySelector("input");
+        if (tzInput && !tzInput.value) tzInput.value = localZone();
+        const tzLabel = h("b", {}, zoneDisplayName(tzView.read() || localZone()));
+        const changeBtn = h("button", { type: "button", class: "text-btn tz-change" }, "Change");
+        let showTz = false;
+        tzView.el.hidden = true;
+        changeBtn.addEventListener("click", () => {
+          showTz = !showTz;
+          tzView.el.hidden = !showTz;
+          changeBtn.textContent = showTz ? "Done" : "Change";
+          if (showTz) tzView.focus();
+          else tzLabel.textContent = zoneDisplayName(tzView.read() || localZone());
+        });
+        if (tzInput) tzInput.addEventListener("change", () => { tzLabel.textContent = zoneDisplayName(tzView.read() || localZone()); });
+        const inferred = h("div", { class: "inferred" }, h("span", {}, "Time zone from this computer: ", tzLabel), changeBtn);
+        views.location.el.append(inferred);
+      }
+      return ["owner_name", "location", "timezone", "household_members", "help_topics", "about_extra"].map((k) => views[k]?.el).filter(Boolean);
+    },
+    claude: () => [claudePanel(views.claude_oauth_token), ...rest(["claude_oauth_token"], "Choose the models", true)],
+    agents: () => [agentsPanel(views, onChange)],
     discord: () => {
       for (const f of sec.fields) views[`${f.key}!`] = () => make(f, { help: "" });
       discord = discordPanel(views);
@@ -149,14 +345,14 @@ export function sectionForm(sec, { onChange, ready }) {
     },
   };
 
-  function rest(skip) {
+  function rest(skip, advTitle = "More settings", alwaysFold = false) {
     const mine = made.filter((v) => !skip.includes(v.field.key));
     const plain = mine.filter((v) => !v.field.advanced), adv = mine.filter((v) => v.field.advanced);
-    if (!plain.length) return adv.map((v) => v.el);
-    return [...plain.map((v) => v.el), adv.length ? more(adv) : null];
+    if (!plain.length && !alwaysFold) return adv.map((v) => v.el);
+    return [...plain.map((v) => v.el), adv.length ? more(adv, advTitle) : null];
   }
-  const more = (adv) => {
-    const det = h("details", { class: "more" }, h("summary", {}, icon("next"), "More settings"), h("div", { class: "more-body" }, adv.map((v) => v.el)));
+  const more = (adv, title = "More settings") => {
+    const det = h("details", { class: "more" }, h("summary", {}, icon("next"), title), h("div", { class: "more-body" }, adv.map((v) => v.el)));
     det.open = adv.some((v) => store.errors[v.field.key]);
     return det;
   };
@@ -168,7 +364,10 @@ export function sectionForm(sec, { onChange, ready }) {
   el.append(...(custom[sec.id] ? custom[sec.id]() : rest([])).filter(Boolean));
 
   function sync() {
-    for (const v of made) v.sync(read);
+    for (const v of made) {
+      if (sec.id === "about" && v.field.key === "timezone") continue;
+      v.sync(read);
+    }
     if (google) {
       const on = read("calendar_mode") === "google";
       google.hidden = !on;

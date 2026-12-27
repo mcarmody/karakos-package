@@ -36,6 +36,7 @@ SPLICE_RE = re.compile(r"^[ \t]*<!-- core:insert -->[ \t]*$", re.MULTILINE)
 WRAPPER_RE = re.compile(r"<!-- begin:(core|house-style) -->.*?<!-- end:\1 -->(\n?)", re.DOTALL)
 PLACEHOLDER_RE = re.compile(
     r"\{\{(AGENT_NAME|SYSTEM_NAME|OWNER_NAME|CHANNELS|OTHER_AGENTS|SHARD_ID)\}\}")
+LITERAL_RE = re.compile(r"<!-- begin:literal -->\n?(.*?)\n?<!-- end:literal -->", re.DOTALL)
 _SENTINEL = "\x00karakos-core\x00"
 
 
@@ -167,7 +168,19 @@ def compose_system_prompt(workspace, agent_id, shard_id=None, config=None):
     def _sub(m):
         v = values[m.group(1)]
         return v() if callable(v) else v
-    return PLACEHOLDER_RE.sub(_sub, result)
+
+    # Protect owner-provided literal blocks from placeholder substitution.
+    literals = []
+
+    def _stash_literal(m):
+        literals.append(m.group(1))
+        return f"\x00karakos-lit-{len(literals) - 1}\x00"
+
+    result = LITERAL_RE.sub(_stash_literal, result)
+    result = PLACEHOLDER_RE.sub(_sub, result)
+    for idx, text in enumerate(literals):
+        result = result.replace(f"\x00karakos-lit-{idx}\x00", text)
+    return result
 
 
 def generated_path(workspace, agent_id, shard_id=None):

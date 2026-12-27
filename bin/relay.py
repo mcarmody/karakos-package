@@ -40,6 +40,7 @@ import build_dispatcher  # noqa: E402
 import build_hosts  # noqa: E402
 import channel_context  # noqa: E402
 import discord_ux  # noqa: E402
+import turn_card  # noqa: E402
 import gateway_watch  # noqa: E402
 import registry as agent_registry  # noqa: E402
 import reply_classifier  # noqa: E402
@@ -1794,6 +1795,8 @@ class DiscordAdapter(discord.Client):
             return
 
         data = interaction.data or {}
+        if await self._route_card_stop(interaction, data.get("custom_id")):
+            return
         if await self._route_ask2(interaction, data.get("custom_id")):
             return
         parsed = ask_handler.parse_custom_id(data.get("custom_id"))
@@ -1820,6 +1823,54 @@ class DiscordAdapter(discord.Client):
         note = body.get("note") or ask_handler.resolution_note(outcome, None)
         log.info(f"ask {ask_id} click by {getattr(user, 'id', '?')} -> {outcome}")
         await self.ack_interaction(interaction, note, resolved=(outcome == "answered"))
+
+    async def _route_card_stop(self, interaction: discord.Interaction, custom_id) -> bool:
+        """Turn-card Stop button (`kcard:stop:<turn_id>`).
+
+        Only the owner's Discord id may stop a turn; anyone else receives an
+        ephemeral reply. Stops only the turn that the card belongs to, never a
+        newer turn.
+        """
+        turn_id = turn_card.parse_stop_custom_id(custom_id)
+        if turn_id is None:
+            return False
+
+        user = getattr(interaction, "user", None)
+        uid_raw = getattr(user, "id", 0) or 0
+        try:
+            uid = int(uid_raw)
+        except (TypeError, ValueError):
+            uid = 0
+
+        if not OWNER_DISCORD_ID or uid != OWNER_DISCORD_ID:
+            await self._card_stop_note(interaction, "Only the owner can stop this turn.")
+            log.info(f"turn-card stop denied turn={turn_id} user={uid_raw}")
+            return True
+
+        user_name = getattr(user, "display_name", None) or getattr(user, "name", "") or "Owner"
+        ok, detail, body = await self.agent_server_post_json(
+            "/turn-card/stop",
+            {"turn_id": turn_id, "user_id": str(uid), "user_name": str(user_name)},
+        )
+        if not ok:
+            log.warning(f"turn-card stop failed turn={turn_id}: {detail}")
+            await self._card_stop_note(interaction, "Could not reach the agent server.")
+            return True
+
+        outcome = (body or {}).get("outcome", "ended")
+        log.info(f"turn-card stop turn={turn_id} user={uid} -> {outcome}")
+        if outcome == "stopped":
+            await self._card_stop_note(interaction, "Stopping this turn.")
+        else:
+            await self._card_stop_note(interaction, "That turn has already ended.")
+        return True
+
+    async def _card_stop_note(self, interaction: discord.Interaction, note: str):
+        """Ephemeral reply for a turn-card Stop press."""
+        try:
+            await interaction.response.send_message(note, ephemeral=True)
+        except Exception as e:
+            log.warning(f"turn-card stop note failed: {type(e).__name__}")
 
     async def _route_ask2(self, interaction: discord.Interaction, custom_id) -> bool:
         """Non-blocking ask buttons (`kask2:<id>:<index>`, bin/ask.py).

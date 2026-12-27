@@ -93,6 +93,36 @@ sys.exit(1)
 PY_EOF
 }
 
+# python3 + PyYAML: setup writes config/agents.yaml through lib/registry.py. Reading an answers
+# file needs them too, so main() calls this before load_answers.
+ensure_python_yaml() {
+    if ! command -v python3 &> /dev/null; then
+        error "python3 not found. Install Python 3.9 or newer and re-run setup."
+        exit 1
+    fi
+    if ! python3 -c 'import yaml' &> /dev/null; then
+        log "PyYAML not found — installing..."
+        if command -v apt-get &> /dev/null; then
+            sudo apt-get install -y python3-yaml || true
+        elif command -v brew &> /dev/null; then
+            python3 -m pip install --user pyyaml || true
+        elif command -v dnf &> /dev/null; then
+            sudo dnf install -y python3-pyyaml || true
+        elif command -v pacman &> /dev/null; then
+            sudo pacman -S --noconfirm python-yaml || true
+        else
+            python3 -m pip install --user pyyaml || true
+        fi
+
+        if ! python3 -c 'import yaml' &> /dev/null; then
+            error "PyYAML installation failed. Install it, then re-run setup. An account without sudo needs an"
+            error "administrator for this: sudo apt-get install python3-yaml (Debian or Ubuntu), or python3 -m pip install pyyaml."
+            exit 1
+        fi
+        log "PyYAML installed"
+    fi
+}
+
 # Prerequisites check
 check_prerequisites() {
     log "Checking prerequisites..."
@@ -191,31 +221,7 @@ check_prerequisites() {
         log "jq installed"
     fi
 
-    # python3 + PyYAML: setup writes config/agents.yaml through lib/registry.py.
-    if ! command -v python3 &> /dev/null; then
-        error "python3 not found. Install Python 3.9 or newer and re-run setup."
-        exit 1
-    fi
-    if ! python3 -c 'import yaml' &> /dev/null; then
-        log "PyYAML not found — installing..."
-        if command -v apt-get &> /dev/null; then
-            sudo apt-get install -y python3-yaml
-        elif command -v brew &> /dev/null; then
-            python3 -m pip install --user pyyaml
-        elif command -v dnf &> /dev/null; then
-            sudo dnf install -y python3-pyyaml
-        elif command -v pacman &> /dev/null; then
-            sudo pacman -S --noconfirm python-yaml
-        else
-            python3 -m pip install --user pyyaml || true
-        fi
-
-        if ! python3 -c 'import yaml' &> /dev/null; then
-            error "PyYAML installation failed. Install it (python3 -m pip install pyyaml) and re-run setup."
-            exit 1
-        fi
-        log "PyYAML installed"
-    fi
+    ensure_python_yaml
 
     # Check ports: the chosen ones, when an answers file sets them.
     local dash_port agent_port
@@ -348,7 +354,13 @@ main() {
     echo "================================"
     echo
 
+    FIRST_INSTALL=0
+    if [ ! -f "$AGENTS_CONFIG" ]; then
+        FIRST_INSTALL=1
+    fi
+
     if [ -n "$ANSWERS_FILE" ]; then
+        ensure_python_yaml
         load_answers
     fi
 
@@ -611,13 +623,18 @@ EOF
             --channel general
     fi
 
-    # Fresh install only: create the graph memory schema (and stamp the empty
-    # data dir first). An existing data dir is left alone; the migrator owns it.
-    # Before anything below writes into data/: a folder with files and no stamp
-    # reads as Karakos 1.x data, and then nothing starts.
+    # Fresh install only: stamp the empty data dir, then create the graph memory schema. An
+    # existing data dir is left alone; the migrator owns it. Before anything below writes into
+    # data/: a folder with files and no stamp reads as Karakos 1.x data, and then nothing starts.
+    # The stamp needs only the standard library. The graph needs numpy, which a clean host does not
+    # have yet; the first boot (bin/native-bootstrap.sh) creates it then.
     if [ ! -e "${SCRIPT_DIR}/data" ] || [ -z "$(ls -A "${SCRIPT_DIR}/data" 2>/dev/null)" ]; then
-        (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
-            || warn "graph init failed; run: python3 -m lib.graph init"
+        python3 "${SCRIPT_DIR}/lib/migrate/guard.py" stamp --fresh "${SCRIPT_DIR}/data" \
+            || { error "could not stamp ${SCRIPT_DIR}/data"; exit 1; }
+        if python3 -c 'import numpy' &> /dev/null; then
+            (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
+                || warn "graph init failed; run: python3 -m lib.graph init"
+        fi
     fi
 
     # Create channels.json
@@ -631,7 +648,7 @@ EOF
 
     echo "$CHANNELS_JSON" | jq '.' > "$CHANNELS_CONFIG"
 
-    # Optional builder and reviewer agents requested via --answers.
+    # Optional builder, reviewer, and custom extra agents requested via --answers.
     if [ -n "$ANSWERS_FILE" ]; then
         if [ "$(get_state builder_enabled)" = "true" ]; then
             WORKSPACE_ROOT="${SCRIPT_DIR}" bash "${SCRIPT_DIR}/bin/create-agent.sh" \
@@ -641,6 +658,71 @@ EOF
             WORKSPACE_ROOT="${SCRIPT_DIR}" bash "${SCRIPT_DIR}/bin/create-agent.sh" \
                 --template reviewer reviewer || warn "could not register reviewer agent"
         fi
+        ANSWERS_FILE="$ANSWERS_FILE" WORKSPACE_ROOT="${SCRIPT_DIR}" CHANNELS_CONFIG="$CHANNELS_CONFIG" \
+        PRIMARY_MODEL="$PRIMARY_MODEL" python3 - <<'PY' || warn "extra agents step reported errors"
+import json, os, subprocess, sys
+from pathlib import Path
+
+ws = Path(os.environ["WORKSPACE_ROOT"])
+sys.path.insert(0, str(ws / "lib"))
+import setup_answers as sa
+from connectors import discord as discord_conn
+
+answers, _ = sa.load(os.environ["ANSWERS_FILE"])
+items, _ = sa.parse_extra_agents(answers.get("extra_agents", ""))
+if not items:
+    sys.exit(0)
+
+channels_path = Path(os.environ["CHANNELS_CONFIG"])
+channels_data = json.loads(channels_path.read_text(encoding="utf-8")) if channels_path.exists() else {"channels": {}}
+token = answers.get("discord_bot_token", "")
+guild_id = answers.get("discord_server_id", "")
+failures = []
+
+for item in items:
+    display = str(item.get("name", "")).strip()
+    slug = sa.slugify_agent_name(display)
+    job = str(item.get("job", "")).strip()
+    voice = str(item.get("voice", "")).strip()
+    ch_name = str(item.get("channel_name", "")).strip() or slug
+    ch_id = str(item.get("channel_id", "")).strip()
+    if not slug or not job:
+        failures.append(f"{display or '(unnamed)'}: invalid name or empty job")
+        continue
+    if not ch_id and token and guild_id:
+        try:
+            made = discord_conn.create_channel(token, guild_id, ch_name)
+            ch_id = str(made.get("id", ""))
+        except Exception:
+            failures.append(
+                f"{display} was not made, because its Discord channel could not be created. "
+                "Ask your assistant to add it later."
+            )
+            continue
+    if ch_id:
+        channels_data.setdefault("channels", {})[ch_name] = {"id": ch_id}
+        channels_path.write_text(json.dumps(channels_data, indent=2) + "\n", encoding="utf-8")
+    cmd = [
+        "bash", str(ws / "bin" / "create-agent.sh"),
+        "--template", "custom",
+        "--model", os.environ.get("PRIMARY_MODEL", "sonnet"),
+        "--display-name", display,
+        "--job", job,
+        "--voice", voice,
+        "--channel", ch_name,
+        slug,
+    ]
+    env = dict(os.environ, WORKSPACE_ROOT=str(ws))
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if res.returncode != 0:
+        failures.append(f"{display}: could not create agent")
+
+fail_file = ws / "config" / "extra-agent-failures.json"
+if failures:
+    fail_file.write_text(json.dumps(failures, indent=2) + "\n", encoding="utf-8")
+elif fail_file.exists():
+    fail_file.unlink()
+PY
     fi
 
     # Build queue database (spec 3.3): same schema function the migrator uses.
@@ -669,6 +751,15 @@ EOF
             template="agents/templates/primary.md"
             # First-boot onboarding: the primary only.
             cp "agents/templates/onboarding.md" "agents/${agent}/onboarding.md"
+            if [ -n "$ANSWERS_FILE" ]; then
+                MARK_FLAG=()
+                if [ "$FIRST_INSTALL" = 1 ]; then
+                    MARK_FLAG=(--mark-first-message)
+                fi
+                python3 "${SCRIPT_DIR}/lib/persona_files.py" "$ANSWERS_FILE" \
+                    --workspace "${SCRIPT_DIR}" --agent "${agent}" ${MARK_FLAG[@]+"${MARK_FLAG[@]}"} \
+                    || warn "could not write initial persona files"
+            fi
         else
             template="agents/templates/monitor.md"
         fi

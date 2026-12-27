@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry  # noqa: E402  (slugify_id and the reserved monitor ids live there)
 import settings_schema as schema  # noqa: E402
 
-_ALL_FIELDS = schema.iter_fields()
+_ALL_FIELDS = schema.iter_all_fields()
 _FIELD_MAP = {f.key: f for f in _ALL_FIELDS}
 
 # Derived from lib/settings_schema.py. Kept under the existing module-level names.
@@ -40,6 +40,7 @@ FIELDS = {
 SECRET_FIELDS = {f.key for f in _ALL_FIELDS if schema.is_secret(f)}
 SNOWFLAKES = tuple(f.key for f in _ALL_FIELDS if f.type == "snowflake")
 MONEY = tuple(f.key for f in _ALL_FIELDS if f.type == "money")
+FREE_TEXT_FIELDS = frozenset({"household_members", "about_extra", "assistant_character"})
 
 _PORT_FIELDS = {"mail_imap_port", "mail_smtp_port", "dashboard_port", "agent_server_port"}
 _FRACTION_FIELDS = {"cost_warning_threshold"}
@@ -47,6 +48,40 @@ _NON_NEGATIVE_FLOAT_FIELDS = {"memory_decay_rate"}
 _NON_NEGATIVE_INT_FIELDS = {"outage_alert_after_s", "memory_max_episodes"}
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CTRL_NO_NL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+_AGENT_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+_VALID_VOICES = frozenset(v for v, _ in schema.VOICE_CHOICES)
+
+
+def slugify_agent_name(name: str) -> str:
+    """Convert a typed agent name (e.g. 'Ledger') to an id ('ledger').
+
+    Returns '' when nothing valid remains (never falls back to 'karakos').
+    """
+    raw = str(name or "").strip().lower()
+    if not raw:
+        return ""
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw)
+    slug = re.sub(r"-+", "-", slug).strip("-")
+    if not slug or not slug[0].isalpha():
+        return ""
+    slug = slug[:32].rstrip("-")
+    return slug if _AGENT_SLUG_RE.match(slug) else ""
+
+
+def parse_extra_agents(raw) -> tuple[list[dict] | None, str | None]:
+    """Parse ``extra_agents`` from a list or JSON string. -> (items, error)."""
+    if raw in (None, "", []):
+        return [], None
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None, "'extra_agents' must be a JSON list of agents"
+    else:
+        data = raw
+    if not isinstance(data, list):
+        return None, "'extra_agents' must be a list"
+    return data, None
 
 _TIMEZONES: frozenset[str] | None = None
 
@@ -84,7 +119,18 @@ def resolve(raw, env):
         literal, ref = raw.get(field), raw.get(_env_key(field))
         value = None
         if literal not in (None, ""):
-            if isinstance(literal, bool):
+            if fdef.type == "chips" and isinstance(literal, list):
+                if not all(isinstance(x, str) for x in literal):
+                    errors.append(f"'{field}' must be a list of strings")
+                    continue
+                value = "\n".join(x.strip() for x in literal if x.strip())
+            elif fdef.type == "agents":
+                items, err = parse_extra_agents(literal)
+                if err:
+                    errors.append(err)
+                    continue
+                value = json.dumps(items) if items else ""
+            elif isinstance(literal, bool):
                 if fdef.type == "bool":
                     value = "true" if literal else "false"
                 else:
@@ -162,15 +208,78 @@ def validate(values):
         if fdef is not None and not schema.is_visible(fdef, values):
             # Hidden fields (show_if not met) are never required or validated.
             continue
+        if fdef is not None and fdef.type == "agents":
+            items, err = parse_extra_agents(value)
+            if err:
+                errors.append(err)
+                continue
+            seen_slugs: set[str] = set()
+            primary_id = registry.slugify_id(values.get("primary_agent_name") or values.get("system_name") or "")
+            monitor_id = registry.slugify_id(values.get("monitor_agent_name") or "monitor")
+            if values.get("primary_agent_name") or values.get("system_name"):
+                seen_slugs.add(primary_id)
+            seen_slugs.add(monitor_id)
+            for idx, item in enumerate(items, 1):
+                if not isinstance(item, dict):
+                    errors.append(f"'extra_agents' item {idx} must be an object")
+                    continue
+                name = str(item.get("name", "")).strip()
+                if not name:
+                    errors.append(f"'extra_agents' item {idx} needs a name")
+                    continue
+                if _CTRL_RE.search(name):
+                    errors.append(f"'extra_agents' item {idx} name contains a control character")
+                    continue
+                slug = slugify_agent_name(name)
+                if not slug:
+                    errors.append(f"'extra_agents' item {idx} name {name!r} leaves nothing usable after conversion")
+                    continue
+                if slug in registry.RESERVED_MONITOR_IDS:
+                    errors.append(f"'extra_agents' item {idx} name {name!r} is reserved")
+                    continue
+                if slug in seen_slugs:
+                    errors.append(f"'extra_agents' item {idx} name {name!r} is a duplicate ({slug})")
+                    continue
+                seen_slugs.add(slug)
+                job = str(item.get("job", "")).replace("\r\n", "\n").strip()
+                if not job:
+                    errors.append(f"'extra_agents' item {idx} ({name}) needs a job")
+                    continue
+                if _CTRL_NO_NL_RE.search(job):
+                    errors.append(f"'extra_agents' item {idx} ({name}) job contains a control character")
+                    continue
+                if len(job) > schema.FREE_TEXT_MAX:
+                    errors.append(f"'extra_agents' item {idx} ({name}) job is too long (max {schema.FREE_TEXT_MAX} characters)")
+                    continue
+                voice = str(item.get("voice", "")).strip().lower()
+                if voice and voice not in _VALID_VOICES:
+                    opts = ", ".join(sorted(_VALID_VOICES))
+                    errors.append(f"'extra_agents' item {idx} ({name}) voice must be one of {opts} or empty")
+            continue
+
+        if fdef is not None and fdef.type == "chips":
+            if _CTRL_NO_NL_RE.search(value):
+                errors.append(f"'{field}' contains a control character")
+                continue
+            allowed = {v for v, _ in fdef.choices}
+            for item in [ln.strip() for ln in value.replace("|", "\n").split("\n") if ln.strip()]:
+                if allowed and item not in allowed:
+                    errors.append(f"'{field}' contains unknown topic {_fmt_val(field, item)}")
+            continue
+
         if fdef is not None and fdef.type == "multiline":
             if _CTRL_NO_NL_RE.search(value):
                 errors.append(f"'{field}' contains a control character")
                 continue
-            for i, line in enumerate(value.split("\n"), 1):
-                if "|" in line:
-                    errors.append(f"'{field}' item {i} contains '|' which cannot be stored in .env")
-                elif _CTRL_RE.search(line):
-                    errors.append(f"'{field}' item {i} contains a control character")
+            if field in FREE_TEXT_FIELDS and len(value) > schema.FREE_TEXT_MAX:
+                errors.append(f"'{field}' must be at most {schema.FREE_TEXT_MAX} characters")
+                continue
+            if field not in FREE_TEXT_FIELDS:
+                for i, line in enumerate(value.split("\n"), 1):
+                    if "|" in line:
+                        errors.append(f"'{field}' item {i} contains '|' which cannot be stored in .env")
+                    elif _CTRL_RE.search(line):
+                        errors.append(f"'{field}' item {i} contains a control character")
         else:
             if _CTRL_RE.search(value):
                 errors.append(f"'{field}' contains a control character or newline")

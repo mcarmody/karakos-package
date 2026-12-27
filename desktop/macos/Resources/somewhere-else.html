@@ -47,11 +47,16 @@ logging the other one out stops Karakos. After a restart, sign in to it again.</
 gets its own.</p>
 
 <h2>A Linux user</h2>
+<p>Do steps 1 to 4 from an account with <code>sudo</code>. The new account cannot do them itself.</p>
 <ol>
-  <li>Create the user with <code>useradd</code> or <code>adduser</code>.</li>
+  <li>Install what Karakos needs. On Debian or Ubuntu:
+    <pre><code>sudo apt-get install git jq openssl python3-venv \
+  python3-yaml build-essential systemd-container</code></pre>
+    Also install Node.js with npm, and the Claude CLI, where every account can reach them, such as
+    <code>/usr/local/bin</code>.</li>
+  <li>Create the user: <code>sudo useradd -m &lt;user&gt;</code></li>
   <li>Let its services run without a login: <code>sudo loginctl enable-linger &lt;user&gt;</code></li>
-  <li>Open a real session with <code>sudo machinectl shell &lt;user&gt;@</code> or
-      <code>ssh &lt;user&gt;@localhost</code>. A plain <code>su</code> is not enough.</li>
+  <li>Open a session as that user: <code>sudo machinectl shell &lt;user&gt;@</code></li>
   <li>Check that <code>systemctl --user show-environment</code> answers.</li>
   <li>In that session, get the Karakos files and run <code>bash install.sh --native</code>.</li>
 </ol>

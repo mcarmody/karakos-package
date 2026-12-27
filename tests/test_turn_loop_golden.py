@@ -39,6 +39,7 @@ def _scrub(value, workspace):
     s = re.sub(r"\((pid|PID) \d+\)", "(PID <n>)", s)
     s = re.sub(r"\d\d:\d\d UTC", "<hh:mm> UTC", s)
     s = re.sub(r"session=[0-9a-f]{8}", "session=<sid8>", s)
+    s = re.sub(r"turn=[0-9a-f]{16}", "turn=<tid>", s)
     s = re.sub(r"\d{8}-\d{6}", "<stamp>", s)
     s = re.sub(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?Z?", "<ts>", s)
     s = re.sub(r"\b1[78]\d{8}\b", "<epoch>", s)

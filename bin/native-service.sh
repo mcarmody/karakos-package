@@ -86,7 +86,9 @@ linux_service() {
                 --home "$WORKSPACE_ROOT" --python "$PY_VENV" --out "$UNIT_DIR" >/dev/null
             systemctl --user daemon-reload
             systemctl --user enable karakos.target >/dev/null
-            if command -v loginctl >/dev/null 2>&1; then
+            # An administrator may have enabled it already; an account without sudo is refused if it asks again.
+            if command -v loginctl >/dev/null 2>&1 \
+                && [ "$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null)" != "yes" ]; then
                 loginctl enable-linger "$USER" 2>/dev/null \
                     || echo "WARNING: could not enable linger; units stop at logout" >&2
             fi

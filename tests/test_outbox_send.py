@@ -725,7 +725,8 @@ def _posts_to_messages(func):
 
 
 def test_only_guarded_functions_post_channel_messages():
-    allowed = {"_post_direct", "outbox_send_row", "post_discord_payload"}
+    allowed = {"_post_direct", "outbox_send_row", "post_discord_payload",
+               "post_discord_card"}
     seen = set()
     for path in [AGENT_SERVER, *sorted((PACKAGE_ROOT / "lib").glob("*.py"))]:
         tree = _tree(path)
@@ -736,13 +737,9 @@ def test_only_guarded_functions_post_channel_messages():
                 src = ast.get_source_segment(path.read_text(), func)
                 if "/messages" not in src:
                     continue   # not a channel-messages URL (e.g. an interaction callback)
-                if func.name == "ux_create_thread":
-                    # 6.2: creates a thread on a message; carries no content.
-                    assert '/threads"' in src and '"content"' not in src
-                    continue
                 assert func.name in allowed, f"{path.name}:{func.name} posts to channel messages unguarded"
                 seen.add(func.name)
-                if func.name == "post_discord_payload":
+                if func.name in ("post_discord_payload", "post_discord_card"):
                     assert _calls_to(func, "has_visible"), "payload path lost its empty check"
                 else:
                     assert any(isinstance(c.func, ast.Attribute) and

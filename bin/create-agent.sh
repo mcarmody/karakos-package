@@ -16,21 +16,33 @@ MODEL="sonnet"
 DISCORD_TOKEN=""
 EPHEMERAL=false
 MAX_TURNS=200
+DISPLAY_NAME=""
+CUSTOM_JOB=""
+CUSTOM_VOICE=""
+CHANNEL_NAME=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --template)       TEMPLATE="$2"; shift 2 ;;
         --model)          MODEL="$2"; shift 2 ;;
         --discord-token)  DISCORD_TOKEN="$2"; shift 2 ;;
+        --display-name)   DISPLAY_NAME="$2"; shift 2 ;;
+        --job)            CUSTOM_JOB="$2"; shift 2 ;;
+        --voice)          CUSTOM_VOICE="$2"; shift 2 ;;
+        --channel)        CHANNEL_NAME="$2"; shift 2 ;;
         --ephemeral)      EPHEMERAL=true; shift ;;
         --max-turns)      MAX_TURNS="$2"; shift 2 ;;
         --help|-h)
             echo "Usage: create-agent.sh [OPTIONS] AGENT_NAME"
             echo ""
             echo "Options:"
-            echo "  --template NAME        Base template: primary, monitor, builder, reviewer (default: primary)"
+            echo "  --template NAME        Base template: primary, monitor, builder, reviewer, custom (default: primary)"
             echo "  --model MODEL          Claude model: opus, sonnet, haiku (default: sonnet)"
             echo "  --discord-token TOKEN  Discord bot token (optional)"
+            echo "  --display-name NAME    Display name shown in agents.yaml (optional)"
+            echo "  --job TEXT             Job description for custom template"
+            echo "  --voice TEXT           Voice description for custom template"
+            echo "  --channel NAME         Channel name for this agent (optional)"
             echo "  --ephemeral            Don't persist to agents.yaml"
             echo "  --max-turns N          Max agentic turns (default: 200)"
             exit 0
@@ -93,6 +105,10 @@ echo "Creating agent: $AGENT_NAME (template=$TEMPLATE, model=$MODEL)"
 
 # Create directory structure
 AGENT_DIR="$WORKSPACE_ROOT/agents/$AGENT_NAME"
+CREATED_AGENT_DIR=false
+CREATED_INBOX_DIR=false
+[[ ! -d "$AGENT_DIR" ]] && CREATED_AGENT_DIR=true
+[[ ! -d "$WORKSPACE_ROOT/inbox/$AGENT_NAME" ]] && CREATED_INBOX_DIR=true
 mkdir -p "$AGENT_DIR/persona" "$AGENT_DIR/inbox" "$AGENT_DIR/journal"
 
 # Load system config
@@ -142,6 +158,32 @@ fi
 # {{AGENT_NAME}}, {{CHANNELS}} and the rest at every spawn.
 cp "$TEMPLATE_PATH" "$AGENT_DIR/SYSTEM_PROMPT.md"
 
+# For custom agents, substitute job and voice safely using Python (no shell expansion).
+if [[ "$TEMPLATE" == "custom" ]]; then
+    PROMPT_PATH="$AGENT_DIR/SYSTEM_PROMPT.md" \
+    REGISTRY_LIB="$REGISTRY_LIB" \
+    CUSTOM_JOB="$CUSTOM_JOB" \
+    CUSTOM_VOICE="$CUSTOM_VOICE" \
+    python3 - <<'PY'
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.environ["REGISTRY_LIB"])
+import settings_schema as schema
+
+p = Path(os.environ["PROMPT_PATH"])
+text = p.read_text(encoding="utf-8")
+job = os.environ.get("CUSTOM_JOB", "").strip() or "Help with tasks in your assigned channel."
+job_block = f"<!-- begin:literal -->\n{job}\n<!-- end:literal -->"
+voice = os.environ.get("CUSTOM_VOICE", "").strip()
+voice_desc = schema.VOICE_DESCRIPTIONS.get(voice, voice)
+voice_text = f"Voice: {voice_desc}" if voice else "Talk like the main assistant."
+text = text.replace("{{CUSTOM_JOB}}", job_block).replace("{{CUSTOM_VOICE}}", voice_text)
+p.write_text(text, encoding="utf-8")
+PY
+fi
+
 # Create empty voice.md for user customization
 touch "$AGENT_DIR/persona/voice.md"
 
@@ -170,13 +212,15 @@ echo "  System prompt generated from $TEMPLATE template"
 # Register in agents.yaml (unless ephemeral). write_agent appends/edits via
 # lib/registry.py, validates the result, and preserves existing comments.
 if [[ "$EPHEMERAL" == "false" ]]; then
-    REGISTRY_LIB="$REGISTRY_LIB" \
+    if ! REGISTRY_LIB="$REGISTRY_LIB" \
     WORKSPACE_ROOT="$WORKSPACE_ROOT" \
     AGENT_NAME="$AGENT_NAME" \
+    DISPLAY_NAME="$DISPLAY_NAME" \
     TEMPLATE="$TEMPLATE" \
     MODEL="$MODEL" \
     MAX_TURNS="$MAX_TURNS" \
     DISCORD_TOKEN="$DISCORD_TOKEN" \
+    CHANNEL_NAME="$CHANNEL_NAME" \
     python3 - <<'PY'
 import os
 import sys
@@ -185,15 +229,19 @@ sys.path.insert(0, os.environ['REGISTRY_LIB'])
 import registry
 
 agent_name = os.environ['AGENT_NAME']
+display_name = os.environ.get('DISPLAY_NAME', '').strip() or agent_name
 template = os.environ['TEMPLATE']
 role = template if template in ('builder', 'reviewer') else 'custom'
 entry = {
-    'name': agent_name,
+    'name': display_name,
     'role': role,
     'model': os.environ['MODEL'],
     'max_turns': int(os.environ['MAX_TURNS']),
     'system_prompt': f'agents/{agent_name}/SYSTEM_PROMPT.md',
 }
+channel_name = os.environ.get('CHANNEL_NAME', '').strip()
+if channel_name:
+    entry['shards'] = [{'id': agent_name, 'channels': [channel_name]}]
 
 if os.environ.get('DISCORD_TOKEN', ''):
     # Note: user must add the actual token to .env
@@ -207,6 +255,15 @@ except registry.RegistryError as e:
     print(e, file=sys.stderr)
     sys.exit(1)
 PY
+    then
+        if [[ "$CREATED_AGENT_DIR" == "true" ]]; then
+            rm -rf "$AGENT_DIR"
+        fi
+        if [[ "$CREATED_INBOX_DIR" == "true" ]]; then
+            rm -rf "$WORKSPACE_ROOT/inbox/$AGENT_NAME"
+        fi
+        exit 1
+    fi
     echo "  Registered in agents.yaml"
 fi
 
