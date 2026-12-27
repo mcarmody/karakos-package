@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `Karakos.app` 0.2.0 offers **Virtual Machine** or **Local Install**. Local Install runs Karakos directly on the Mac, for the current account, without Homebrew, Terminal or an administrator password (`bin/mac/karakos-local.sh`, `docs/NATIVE.md`).
 - Native install on macOS 13 or newer (Apple silicon and Intel) now runs Karakos directly under launchd without Docker or a VM.
 - Settings that contain a single quote are now written in double quotes in `config/.env` so Linux systemd `EnvironmentFile=` reads them back unchanged; saving such a setting again corrects it.
 
