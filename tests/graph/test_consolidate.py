@@ -25,7 +25,9 @@ def iso(dt):
 def _env(monkeypatch):
     for k in ("MEMORY_DECAY_RATE", "MEMORY_CUTOFF", "MEMORY_MAX_EPISODES", "MEMORY_PRUNE_GRACE_DAYS",
               "MEMORY_ARCHIVE_RETENTION_DAYS", "MEMORY_DEDUP_COSINE", "MEMORY_DEDUP_MAX_PER_RUN",
-              "MEMORY_ENTITY_STALE_DAYS", "MEMORY_EMBED_MAX_PER_RUN"):
+              "MEMORY_ENTITY_STALE_DAYS", "MEMORY_EMBED_MAX_PER_RUN",
+              "MEMORY_DELETE_ARCHIVED_DAYS", "KARAKOS_RECALL_LIMIT", "KARAKOS_RECALL_MAX_CHARS",
+              "KARAKOS_RECALL_HOOK_MODE"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("KARAKOS_SEMANTIC_RECALL", "0")  # no model unless a test opts in
 
@@ -181,7 +183,16 @@ def test_fresh_low_score_episode_survives_in_grace_window(store, tmp_path):
     assert row(store, a)["archived_at"] is None
 
 
-def test_old_low_score_episode_is_archived_not_deleted(store, tmp_path):
+def test_old_low_score_episode_is_kept_by_default(store, tmp_path):
+    a = add_episode(store, "old", importance=2.0, age_days=400)
+    stats = go(store, tmp_path)
+    assert stats["prune"]["archived"] == 0 and stats["prune"]["deleted"] == 0
+    stats = go(store, tmp_path, now=NOW + timedelta(days=400))
+    assert stats["prune"]["deleted"] == 0 and row(store, a)["archived_at"] is None
+
+
+def test_with_the_setting_old_low_score_episode_is_archived_not_deleted(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", "30")
     a = add_episode(store, "old", importance=2.0, age_days=10)
     stats = go(store, tmp_path)
     assert stats["prune"]["archived"] == 1 and stats["prune"]["deleted"] == 0
@@ -197,6 +208,7 @@ def test_same_run_episode_survives(store, tmp_path):
 
 def test_grace_period_is_from_inserted_at_and_configurable(store, tmp_path, monkeypatch):
     # created long ago but inserted yesterday: inside grace
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", "30")
     a = add_episode(store, "backfill", importance=1.0, age_days=60, inserted_days=1)
     go(store, tmp_path)
     assert row(store, a)["archived_at"] is None
@@ -211,7 +223,8 @@ def test_high_score_old_episode_never_archived(store, tmp_path):
     assert row(store, a)["archived_at"] is None
 
 
-def test_archive_then_retention_delete(store, tmp_path):
+def test_archive_then_retention_delete(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", "30")
     a = add_episode(store, "old", importance=2.0, age_days=10)
     go(store, tmp_path)
     assert row(store, a)["archived_at"]
@@ -224,7 +237,8 @@ def test_archive_then_retention_delete(store, tmp_path):
 
 
 
-def test_retention_never_deletes_an_archived_fact(store, tmp_path):
+def test_retention_never_deletes_an_archived_fact(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", "30")
     """Only episodes this job archived are hard-deleted; a fact archived by
     anything else stays."""
     f = store.add_observation("the boiler code is 4471", kind="fact", importance=5.0,
@@ -238,6 +252,7 @@ def test_retention_never_deletes_an_archived_fact(store, tmp_path):
 
 def test_recall_ignores_archived_rows(store, tmp_path):
     a = add_episode(store, "zebra stampede notes", importance=2.0, age_days=10)
+    store.forget_observation(a)
     go(store, tmp_path)
     assert row(store, a)["archived_at"]
     res = store.recall("zebra stampede")
@@ -347,7 +362,14 @@ def set_seen(store, eid, dt):
         conn.execute("UPDATE entities SET last_seen_at=? WHERE id=?", (iso(dt), eid))
 
 
-def test_entity_archive_and_importance_recompute(store, tmp_path):
+def test_empty_entity_is_kept_by_default(store, tmp_path):
+    ghost, _ = store.add_entity("ghost")
+    set_seen(store, ghost, NOW - timedelta(days=4000))
+    assert go(store, tmp_path)["entities"]["archived"] == 0
+
+
+def test_entity_archive_and_importance_recompute(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_ENTITY_STALE_DAYS", "180")
     stale, _ = store.add_entity("ghost")
     kept_edge, _ = store.add_entity("linked")
     store.add_edge("linked", "other", "knows")
@@ -445,6 +467,7 @@ def test_dry_run_leaves_file_byte_identical_and_calls_no_model(store, tmp_path, 
     store.add_entity("ghost")
     set_seen(store, 1, NOW - timedelta(days=400))
     monkeypatch.setattr(C, "_haiku_once", lambda *a: pytest.fail("model called in dry run"))
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", "30")
     before = store.path.read_bytes()
     stats = C.run(store, now=NOW, messages_dir=tmp_path / "messages", dry_run=True)
     assert store.path.read_bytes() == before
@@ -479,3 +502,79 @@ def test_failed_pass_rolls_back_its_own_writes(store, tmp_path, monkeypatch):
     assert "decay" in stats["errors"]
     with store.read() as conn:
         assert conn.execute("SELECT COUNT(*) FROM meta WHERE key='half'").fetchone()[0] == 0
+
+
+# -- age changes only the order --------------------------------------------
+
+def test_a_note_of_400_days_is_found_and_ranks_below_a_new_one(store, tmp_path):
+    from lib.graph.recall import recall_for_prompt
+    old = add_episode(store, "marmalade recipe from the market", importance=8.0, age_days=400)
+    new = add_episode(store, "marmalade recipe from the neighbour", importance=8.0, age_days=1)
+    stats = go(store, tmp_path)
+    assert stats["decay"]["moved_back"] == 1
+    assert row(store, old)["importance"] < row(store, new)["importance"]
+    assert row(store, old)["archived_at"] is None
+    found = recall_for_prompt(store, "marmalade recipe")["results"]
+    assert [r["id"] for r in found] == [new, old]
+    assert go(store, tmp_path)["decay"]["moved_back"] == 0        # counted once
+
+
+# -- the one-time return ----------------------------------------------------
+
+def archive_by_age(store, oid, when=NOW - timedelta(days=50)):
+    """What the old prune pass wrote: archived_at, and no record."""
+    with store.write() as conn:
+        conn.execute("UPDATE observations SET archived_at=? WHERE id=?", (iso(when), oid))
+
+
+def test_age_archived_notes_come_back_once_and_others_stay(store, tmp_path, caplog):
+    aged = add_episode(store, "aged note", importance=2.0, age_days=60)
+    forgotten = add_episode(store, "forgotten note", importance=2.0, age_days=60)
+    keeper = add_episode(store, "joined note", importance=5.0, age_days=60)
+    joined = add_episode(store, "joined  NOTE", importance=2.0, age_days=60)
+    important = add_episode(store, "archived above the cutoff", importance=9.0, age_days=1)
+    a_fact = store.add_observation("an archived fact", importance=2.0, embed=False)[0]
+    store.forget_observation(forgotten)
+    for oid in (aged, joined, important, a_fact):
+        archive_by_age(store, oid)
+    with store.write() as conn:
+        conn.execute("UPDATE observations SET superseded_by=? WHERE id=?", (keeper, joined))
+
+    with caplog.at_level("INFO", logger="graph-consolidate"):
+        stats = go(store, tmp_path)
+    assert stats["prune"]["returned"] == 1
+    assert "brought back 1 note" in caplog.text
+    assert row(store, aged)["archived_at"] is None
+    for oid in (forgotten, joined, important, a_fact):
+        assert row(store, oid)["archived_at"] is not None, oid
+    assert row(store, joined)["superseded_by"] == keeper
+
+    archive_by_age(store, aged)                       # anything archived later stays
+    assert go(store, tmp_path, now=NOW + timedelta(days=1))["prune"]["returned"] == 0
+    assert row(store, aged)["archived_at"] is not None
+
+
+def test_return_works_on_a_graph_that_never_had_the_audit_table(store, tmp_path):
+    aged = add_episode(store, "aged note", importance=2.0, age_days=60)
+    archive_by_age(store, aged)
+    with store.write() as conn:
+        conn.execute("DROP TABLE memory_audit")
+    assert go(store, tmp_path)["prune"]["returned"] == 1
+    assert row(store, aged)["archived_at"] is None
+
+
+def test_a_dry_run_does_not_use_up_the_return(store, tmp_path):
+    aged = add_episode(store, "aged note", importance=2.0, age_days=60)
+    archive_by_age(store, aged)
+    assert go(store, tmp_path, dry_run=True)["prune"]["returned"] == 1
+    assert row(store, aged)["archived_at"] is not None
+    assert go(store, tmp_path)["prune"]["returned"] == 1
+
+
+@pytest.mark.parametrize("value", ["soon", "-1", "nan"])
+def test_an_unusable_delete_setting_deletes_nothing(store, tmp_path, monkeypatch, value):
+    monkeypatch.setenv("MEMORY_DELETE_ARCHIVED_DAYS", value)
+    a = add_episode(store, "old", importance=2.0, age_days=400)
+    stats = go(store, tmp_path)
+    assert stats["errors"] == {} and stats["prune"]["archived"] == 0
+    assert row(store, a)["archived_at"] is None

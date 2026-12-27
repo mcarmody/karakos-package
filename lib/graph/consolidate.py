@@ -25,6 +25,7 @@ _log = logging.getLogger("graph-consolidate")
 
 EMBED_BATCH = 50
 META_KEY = "last_consolidation"
+RETURN_KEY = "age_archive_returned"   # set once the one-time return has run
 
 SCORE_PROMPT = """Score the importance of this conversation excerpt on a scale of 1-10.
 
@@ -40,6 +41,21 @@ Excerpt: {summary}
 Respond with ONLY a number 1-10."""
 
 
+def _optional_days(name: str):
+    """A day count that is off unless set. Anything unusable leaves it off."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        days = float(raw)
+    except ValueError:
+        days = -1.0
+    if not days >= 0:
+        _log.warning(f"{name}={raw!r} is not a number of days; ignored")
+        return None
+    return days
+
+
 def _cfg() -> dict:
     env = os.environ.get
     cutoff = float(env("MEMORY_CUTOFF", "6.0"))
@@ -48,10 +64,10 @@ def _cfg() -> dict:
         "cutoff": cutoff,
         "max_episodes": int(env("MEMORY_MAX_EPISODES", "0")),
         "grace_days": float(env("MEMORY_PRUNE_GRACE_DAYS", "7")),
-        "retention_days": float(env("MEMORY_ARCHIVE_RETENTION_DAYS", "30")),
+        "delete_archived_days": _optional_days("MEMORY_DELETE_ARCHIVED_DAYS"),
         "dedup_cosine": float(env("MEMORY_DEDUP_COSINE", "0.95")),
         "dedup_max": int(env("MEMORY_DEDUP_MAX_PER_RUN", "200")),
-        "entity_stale_days": float(env("MEMORY_ENTITY_STALE_DAYS", "180")),
+        "entity_stale_days": _optional_days("MEMORY_ENTITY_STALE_DAYS"),
         "embed_max": int(env("MEMORY_EMBED_MAX_PER_RUN", "500")),
         "score_timeout": float(env("MEMORY_SCORE_TIMEOUT", "20")),
         "score_retry_timeout": float(env("MEMORY_SCORE_RETRY_TIMEOUT", "60")),
@@ -206,8 +222,10 @@ def _pass_episodes(tx, store, now, messages_dir, score_fn, cfg, stats, log):
 # -- decay / archive -------------------------------------------------------
 
 def _pass_decay(tx, store, now, messages_dir, score_fn, cfg, stats, log):
-    """importance = base_importance - days/4 * rate, idempotent. Episodes only."""
-    decayed = 0
+    """importance = base_importance - days/4 * rate, idempotent. Episodes only.
+    Importance only orders recall; `moved_back` counts the notes that dropped
+    below the cutoff in this run."""
+    decayed = moved_back = 0
     with tx.write() as conn:
         rows = conn.execute(
             "SELECT id, importance, base_importance, created_at FROM observations "
@@ -222,36 +240,70 @@ def _pass_decay(tx, store, now, messages_dir, score_fn, cfg, stats, log):
             if r["importance"] is None or abs(new - r["importance"]) > 1e-9:
                 conn.execute("UPDATE observations SET importance=? WHERE id=?", (new, r["id"]))
                 decayed += 1
-    return {"decayed": decayed}
+                if new < cfg["cutoff"] and (r["importance"] is None
+                                            or r["importance"] >= cfg["cutoff"]):
+                    moved_back += 1
+    return {"decayed": decayed, "moved_back": moved_back}
+
+
+def _return_age_archived(conn, now, cfg, log) -> int:
+    """Once per database: bring back the notes that earlier versions archived
+    for their age. That pass archived live low-score episodes and nothing else,
+    and wrote no record. Every other way of archiving an observation is a
+    request to forget, which memory_audit records (a graph without that table
+    has had none). So: archived episodes, not joined into another, below the
+    cutoff, and never forgotten."""
+    if conn.execute("SELECT 1 FROM meta WHERE key=?", (RETURN_KEY,)).fetchone():
+        return 0
+    sql = ("UPDATE observations SET archived_at=NULL WHERE kind='episode' "
+           "AND archived_at IS NOT NULL AND superseded_by IS NULL AND importance < ?")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='memory_audit'").fetchone():
+        sql += (" AND id NOT IN (SELECT target_id FROM memory_audit WHERE action='forget' "
+                "AND target_type='observation' AND target_id IS NOT NULL)")
+    returned = conn.execute(sql, (cfg["cutoff"],)).rowcount
+    conn.execute("INSERT INTO meta(key, value) VALUES (?, ?)",
+                 (RETURN_KEY, json.dumps({"at": _iso(now), "returned": returned})))
+    log.info(f"brought back {returned} note(s) that were archived for their age")
+    return returned
 
 
 def _pass_prune(tx, store, now, messages_dir, score_fn, cfg, stats, log):
-    grace_cutoff = now - timedelta(days=cfg["grace_days"])
-    keep_until = now - timedelta(days=cfg["retention_days"])
+    """Nothing is archived or deleted for its age, unless
+    MEMORY_DELETE_ARCHIVED_DAYS is set: then, as in earlier versions, low-score
+    notes past the grace period are archived, and archived notes are deleted
+    that many days later."""
     archived = deleted = 0
     with tx.write() as conn:
-        for r in conn.execute(
-                "SELECT id, inserted_at FROM observations WHERE kind='episode' "
-                "AND archived_at IS NULL AND importance < ?", (cfg["cutoff"],)).fetchall():
-            ins = _parse(r["inserted_at"])
-            if ins is None or ins > grace_cutoff:
-                continue  # unknown age: leave it; inside grace: never touched
-            conn.execute("UPDATE observations SET archived_at=? WHERE id=?",
-                         (_iso(now), r["id"]))
-            archived += 1
-        # Episodes only: this pass archived them. Any other kind with archived_at
-        # set was archived by something else and is not this job's to delete.
-        for r in conn.execute("SELECT id, archived_at FROM observations "
-                              "WHERE kind='episode' AND archived_at IS NOT NULL").fetchall():
-            at = _parse(r["archived_at"])
-            if at is None or at > keep_until:
-                continue
-            if conn.execute("SELECT 1 FROM observations WHERE superseded_by=? LIMIT 1",
-                            (r["id"],)).fetchone():
-                continue  # a merge keeper still referenced by its losers
-            conn.execute("DELETE FROM observations WHERE id=?", (r["id"],))
-            deleted += 1
-    return {"archived": archived, "deleted": deleted}
+        returned = _return_age_archived(conn, now, cfg, log)
+        keep_days = cfg["delete_archived_days"]
+        if keep_days is not None:
+            grace_cutoff = now - timedelta(days=cfg["grace_days"])
+            for r in conn.execute(
+                    "SELECT id, inserted_at FROM observations WHERE kind='episode' "
+                    "AND archived_at IS NULL AND importance < ?", (cfg["cutoff"],)).fetchall():
+                ins = _parse(r["inserted_at"])
+                if ins is None or ins > grace_cutoff:
+                    continue  # unknown age: leave it; inside grace: never touched
+                conn.execute("UPDATE observations SET archived_at=? WHERE id=?",
+                             (_iso(now), r["id"]))
+                archived += 1
+            # Episodes only. Any other kind with archived_at set was archived by
+            # something else and is not this job's to delete.
+            keep_until = now - timedelta(days=keep_days)
+            for r in conn.execute(
+                    "SELECT id, archived_at FROM observations "
+                    "WHERE kind='episode' AND archived_at IS NOT NULL").fetchall():
+                at = _parse(r["archived_at"])
+                if at is None or at > keep_until:
+                    continue
+                if conn.execute("SELECT 1 FROM observations WHERE superseded_by=? LIMIT 1",
+                                (r["id"],)).fetchone():
+                    continue  # a merge keeper still referenced by its losers
+                conn.execute("DELETE FROM observations WHERE id=?", (r["id"],))
+                deleted += 1
+    return {"archived": archived, "deleted": deleted, "returned": returned,
+            "delete_after_days": keep_days}
 
 
 # -- dedup -----------------------------------------------------------------
@@ -357,7 +409,9 @@ def _pass_dedup(tx, store, now, messages_dir, score_fn, cfg, stats, log):
 # -- entity upkeep ---------------------------------------------------------
 
 def _pass_entities(tx, store, now, messages_dir, score_fn, cfg, stats, log):
-    stale_before = now - timedelta(days=cfg["entity_stale_days"])
+    # an entity with no facts or links is kept, unless MEMORY_ENTITY_STALE_DAYS says
+    stale_days = cfg["entity_stale_days"]
+    stale_before = None if stale_days is None else now - timedelta(days=stale_days)
     archived = recomputed = 0
     with tx.write() as conn:
         for e in conn.execute("SELECT id, importance, last_seen_at, created_at FROM entities "
@@ -377,7 +431,7 @@ def _pass_entities(tx, store, now, messages_dir, score_fn, cfg, stats, log):
                             (e["id"], e["id"])).fetchone():
                 continue
             seen = _parse(e["last_seen_at"]) or _parse(e["created_at"])
-            if seen is not None and seen < stale_before:
+            if stale_before is not None and seen is not None and seen < stale_before:
                 conn.execute("UPDATE entities SET archived_at=?, updated_at=? WHERE id=?",
                              (_iso(now), _iso(now), e["id"]))
                 archived += 1
