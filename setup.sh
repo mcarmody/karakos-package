@@ -613,13 +613,18 @@ EOF
             --channel general
     fi
 
-    # Fresh install only: create the graph memory schema (and stamp the empty
-    # data dir first). An existing data dir is left alone; the migrator owns it.
-    # Before anything below writes into data/: a folder with files and no stamp
-    # reads as Karakos 1.x data, and then nothing starts.
+    # Fresh install only: stamp the empty data dir, then create the graph memory schema. An
+    # existing data dir is left alone; the migrator owns it. Before anything below writes into
+    # data/: a folder with files and no stamp reads as Karakos 1.x data, and then nothing starts.
+    # The stamp needs only the standard library. The graph needs numpy, which a clean host does not
+    # have yet; the first boot (bin/native-bootstrap.sh) creates it then.
     if [ ! -e "${SCRIPT_DIR}/data" ] || [ -z "$(ls -A "${SCRIPT_DIR}/data" 2>/dev/null)" ]; then
-        (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
-            || warn "graph init failed; run: python3 -m lib.graph init"
+        python3 "${SCRIPT_DIR}/lib/migrate/guard.py" stamp --fresh "${SCRIPT_DIR}/data" \
+            || { error "could not stamp ${SCRIPT_DIR}/data"; exit 1; }
+        if python3 -c 'import numpy' &> /dev/null; then
+            (cd "${SCRIPT_DIR}" && python3 -m lib.graph init "${SCRIPT_DIR}/data") \
+                || warn "graph init failed; run: python3 -m lib.graph init"
+        fi
     fi
 
     # Create channels.json

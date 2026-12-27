@@ -301,12 +301,40 @@ def test_setup_sh_accepts_answers_and_never_prompts_in_that_mode():
 
 def test_setup_sh_stamps_the_data_folder_before_anything_writes_into_it():
     text = (ROOT / "setup.sh").read_text()
-    stamp = text.index("-m lib.graph init \"${SCRIPT_DIR}/data\"")
+    stamp = text.index('lib/migrate/guard.py" stamp --fresh "${SCRIPT_DIR}/data"')
+    assert stamp < text.index("-m lib.graph init \"${SCRIPT_DIR}/data\"")
     assert stamp < text.index("lib/buildq.py\" init")
     # An agent is registered on its channels, so the channels come first.
     channels = text.index("jq '.' > \"$CHANNELS_CONFIG\"")
     agents = text.index("bin/create-agent.sh")
     assert stamp < channels < agents
+
+
+def test_a_host_without_numpy_still_gets_a_stamped_data_folder(tmp_path):
+    """Runs setup.sh's own stamp block with a python3 that has no numpy, as on a clean machine, then lets
+    the build queue write its database. Unstamped, the native install refused to start (exit 78)."""
+    text = (ROOT / "setup.sh").read_text()
+    a = text.index("    # Fresh install only: ")
+    block = text[a:text.index("    # Create channels.json", a)]
+    shutil.copytree(ROOT / "lib", tmp_path / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "numpy.py").write_text("raise ModuleNotFoundError(\"No module named 'numpy'\")\n")
+    (stubs / "python3").write_text(f"#!/bin/sh\nPYTHONPATH='{stubs}' exec '{sys.executable}' \"$@\"\n")
+    (stubs / "python3").chmod(0o755)
+    script = f"""set -euo pipefail
+SCRIPT_DIR='{tmp_path}'
+error() {{ echo "error: $*"; }}
+warn() {{ echo "warn: $*"; }}
+{block}
+python3 "$SCRIPT_DIR/lib/buildq.py" init --db "$SCRIPT_DIR/data/build-queue.db"
+python3 "$SCRIPT_DIR/lib/migrate/guard.py" check "$SCRIPT_DIR/data"
+"""
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                       env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr and "warn" not in r.stdout
+    assert (tmp_path / "data" / "build-queue.db").exists()
 
 
 def test_install_sh_pins_main_and_passes_answers_through():
