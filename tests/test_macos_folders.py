@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(
 
 BLOCKED = ("This folder cannot be shared. It holds macOS's or Karakos's own files. "
            "Choose a folder inside it instead.")
+GUEST_SHARED = "/home/{}/shared".format("karakos")  # the guest's own user, as the script names it
 ROLLBACK = "The folder could not be added. Karakos runs without it."
 SYSTEM_PLACES = ["System", "Library", "Applications", "usr", "bin", "sbin", "private", "opt", "dev", "cores"]
 
@@ -463,7 +464,7 @@ def test_create_checks_every_folder_before_the_first_download(mac):
 def test_create_mounts_the_folders_and_a_second_create_keeps_them(mac):
     one, two = mac.folder("Recipes"), mac.folder("Family: photos")
     mac.machine(f"change:{one}")
-    assert mac.config() == [{"location": str(one), "mountPoint": "/home/karakos/shared/Recipes", "writable": True}]
+    assert mac.config() == [{"location": str(one), "mountPoint": f"{GUEST_SHARED}/Recipes", "writable": True}]
     config = yaml.safe_load((mac.lima_home / "karakos" / "lima.yaml").read_text())
     assert config["containerd"] == {"system": False, "user": False} and config["portForwards"]
     # The same folder again, as after a try that stopped: no second entry, and no higher level.
