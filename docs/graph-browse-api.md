@@ -1,8 +1,8 @@
 # Graph browse API (`GET /graph/*`)
 
 Read-only HTTP read path for the memory graph (`data/memory/graph.db`), served by the
-agent server for the dashboard's memory browser (step 5.5). All four routes are `GET`
-and need `Authorization: Bearer <AGENT_SERVER_TOKEN>`.
+agent server for the dashboard's memory browser (step 5.5). All routes are `GET`
+except the recall preview, and need `Authorization: Bearer <AGENT_SERVER_TOKEN>`.
 
 **Read-only.** The handlers open the database with `mode=ro` and `PRAGMA query_only=ON`,
 never create a schema, never touch `last_seen_at`, and never select the `embedding`
@@ -12,7 +12,10 @@ columns. They run in the server's executor, so a slow query does not block other
 `release/2.0`; 7.2 documents them in EXTENDING.
 
 **`private`.** Observation, entity and edge (neighbour) rows carry `private`, a
-boolean: the row's own flag. These routes are owner-only and do not filter on it. An
+boolean: the row's own flag. The four browse routes are owner-only and do not filter on it.
+The map and the recall preview leave private rows and their counts out unless the
+caller asks for them (`include_private`), which the dashboard does only for an
+account that may read the list. An
 observation is also hidden from shared channels when its entity or a mentioned entity
 is private, and an edge when either endpoint is.
 
@@ -152,5 +155,51 @@ come from `/graph/observations?entity=<id>`. `aliases` are the stored normalised
   "neighbors": [{"id": 2, "name": "Beta", "kind": "thing", "relation": "knows",
                  "weight": 1.0, "direction": "out", "private": false}],
   "counts": {"fact": 1, "episode": 0, "pattern": 0}
+}
+```
+
+## `GET /graph/map`
+
+Entities as discs and the links between them, for the memory map. `?include_private=1`
+includes private rows; without it they are absent from the entities, the links and
+every count. Positions are computed by the server: the same data gives the same
+positions, adding a fact moves little, and discs do not overlap. The layout is
+cached until the graph changes. `group` is `People`, `Work`, `Things` or `Places`,
+from the free-text `kind`; an unknown kind is in `Things`. `facts` counts the facts
+an entity owns or is mentioned in; `total_facts` counts each fact once. At most
+3,000 entities are sent, those with the most facts, and `omitted` says how many are
+left out.
+
+```json
+{
+  "entities": [{"id": 1, "name": "Alpha", "kind": "thing", "group": "Things", "facts": 1,
+                "radius": 5.3, "x": -4.1, "y": 2.0, "latest": ["2026-10-03T12:29:56Z"]}],
+  "links": [{"source": 1, "target": 2, "weight": 1.0}],
+  "total_entities": 2,
+  "total_facts": 1,
+  "omitted": 0
+}
+```
+
+## `POST /graph/recall-preview`
+
+The facts an agent would get for a message, from the same function the prompt hook
+uses. It writes nothing and does not count as a use of a fact. Body:
+`{"message": "<at most 2000 characters>", "include_private": false}`. `score` is
+relative to the best result; `map_entity` and `place` name the disc and the dot
+(0 is the newest) that show the fact on the map. An install with its own recall
+source (`KARAKOS_RECALL_SOURCE`, `config/recall-source`) answers with
+`"override": true` and no results.
+
+```json
+{
+  "results": [{"id": 1, "kind": "fact", "subkind": null, "content": "alpha prefers green tea",
+               "entity_id": 1, "subject": "Alpha", "importance": 5.0, "domain": null,
+               "agent": "a", "private": false, "score": 1.0, "map_entity": 1, "place": 0,
+               "created_at": "2026-10-03T12:29:56Z"}],
+  "rendered": "- [fact] Alpha: alpha prefers green tea",
+  "mode": "keyword",
+  "limit": 40,
+  "max_chars": 12000
 }
 ```
