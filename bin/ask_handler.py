@@ -349,6 +349,34 @@ class AskRegistry:
         ask.answered_at = now
         return "answered", ask
 
+    def answer_text(self, ask_id: str, text: str, user_id: Any = None,
+                    user_name: Optional[str] = None,
+                    now: Optional[float] = None) -> Tuple[str, Optional[PendingAsk]]:
+        """Resolve a question with words of the person's own (the dashboard's
+        "Answer…"). Same outcomes as `answer`; `answer_index` is -1."""
+        now = time.time() if now is None else now
+        ask = self._asks.get(ask_id)
+        if ask is None:
+            return "unknown", None
+        if ask.answered:
+            return "already", ask
+        if ask.expired or now >= ask.expires_at:
+            ask.expired = True
+            return "expired", ask
+        if not ask.may_answer(user_id):
+            return "forbidden", ask
+        if not str(text or "").strip():
+            return "bad_index", ask
+        ask.answer_index = -1
+        ask.answer_label = str(text).strip()[:MAX_QUESTION_LEN]
+        ask.answered_by = user_name or (str(user_id) if user_id is not None else None)
+        ask.answered_at = now
+        return "answered", ask
+
+    def in_channel(self, channel_id: str) -> List[PendingAsk]:
+        """Every question this process still holds for one channel."""
+        return [a for a in self._asks.values() if a.channel_id == str(channel_id)]
+
     def sweep(self, now: Optional[float] = None) -> List[PendingAsk]:
         """Drop resolved/expired questions. Returns the ones that expired
         without an answer, so the caller can put the agent's beacon back."""

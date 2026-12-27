@@ -65,15 +65,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           use, where bottom:0 has always been reliable.) */}
       <div className="flex flex-col flex-1 overflow-hidden min-w-0">
         {/* Gutters 20/28/34px.
-            Chat keeps the same gutter but becomes a non-scrolling flex
+            Chat and Memory are full-bleed; chat is a non-scrolling flex
             column instead of a scrolling block — see isChat comment above. */}
         <main
           className={
-            isChat
-              ? "flex-1 overflow-hidden flex flex-col min-h-0 p-5 sm:p-7 lg:p-[34px]"
-              : isMemory
-                ? "flex-1 overflow-hidden flex flex-col min-h-0"
-                : "flex-1 overflow-auto p-5 sm:p-7 lg:p-[34px]"
+            isChat || isMemory
+              ? "flex-1 overflow-hidden flex flex-col min-h-0"
+              : "flex-1 overflow-auto p-5 sm:p-7 lg:p-[34px]"
           }
           style={isChat || isMemory ? undefined : { overscrollBehavior: "contain" }}
         >

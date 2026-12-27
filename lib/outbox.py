@@ -99,6 +99,10 @@ def open_store(path) -> sqlite3.Connection:
     ensure_column(conn, "outbox", "attachments", "TEXT DEFAULT '[]'")
     ensure_column(conn, "outbox", "allowed_mentions", "TEXT")
     ensure_column(conn, "outbox", "embeds", "TEXT")
+    ensure_column(conn, "outbox", "via_webhook", "TEXT")
+    # A post whose outcome is unknown: when it was first tried, and how.
+    ensure_column(conn, "outbox", "in_doubt_at", "REAL")
+    ensure_column(conn, "outbox", "in_doubt_via", "TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_outbox_qmid ON outbox(queue_message_id)")
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     try:
@@ -221,7 +225,7 @@ def _older_active(conn, agent, channel_id):
 
 def enqueue(conn, agent, channel_id, content, reply_to=None, flags=0, claimed=False,
             now=None, content_sha=None, chunks_total=None, queue_message_id=None,
-            attachments=None, allowed_mentions=None, embeds=None):
+            attachments=None, allowed_mentions=None, embeds=None, via_webhook=None):
     """Insert a row. `claimed` (inline owner) is honoured only when no older
     pending/sending row exists for (agent, channel). `attachments` is a list of
     already-validated file paths (see `resolve_attachments`), sent with the
@@ -237,13 +241,14 @@ def enqueue(conn, agent, channel_id, content, reply_to=None, flags=0, claimed=Fa
         conn.execute(
             "INSERT INTO outbox(id, created_at, updated_at, agent, channel_id, reply_to, content,"
             " flags, status, chunks_total, next_attempt_at, content_sha, queue_message_id,"
-            " attachments, allowed_mentions, embeds)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " attachments, allowed_mentions, embeds, via_webhook)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, now, now, agent, str(channel_id), reply_to, content, flags,
              "sending" if claimed else "pending", chunks_total, now, sha, queue_message_id,
              json.dumps([str(a) for a in (attachments or [])]),
              json.dumps(allowed_mentions) if allowed_mentions is not None else None,
-             json.dumps(embeds) if embeds else None))
+             json.dumps(embeds) if embeds else None,
+             json.dumps(via_webhook) if via_webhook else None))
         _event(conn, rid, "enqueued", now, detail="claimed inline" if claimed else "queued")
         conn.execute("COMMIT")
     except BaseException:
@@ -283,13 +288,44 @@ def record_chunk(conn, rid, message_id, now=None):
             return False
         ids = json.loads(r["message_ids"] or "[]") + [message_id]
         conn.execute("UPDATE outbox SET message_ids=?, chunks_done=?, updated_at=?, last_status=200,"
-                     " last_error=NULL WHERE id=?", (json.dumps(ids), r["chunks_done"] + 1, now, rid))
+                     " last_error=NULL, in_doubt_at=NULL, in_doubt_via=NULL WHERE id=?",
+                     (json.dumps(ids), r["chunks_done"] + 1, now, rid))
         _event(conn, rid, "chunk_delivered", now, 200, f"chunk {r['chunks_done'] + 1}")
         conn.execute("COMMIT")
         return True
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+
+
+def mark_in_doubt(conn, rid, via, now=None):
+    """Note a post before it is made, for a sender with no nonce. The time of
+    the first unanswered try is kept."""
+    conn.execute("UPDATE outbox SET in_doubt_at=COALESCE(in_doubt_at, ?), in_doubt_via=?"
+                 " WHERE id=?", (_now(now), via, rid))
+
+
+def clear_in_doubt(conn, rid):
+    """Discord answered: the post is known not to have been made."""
+    conn.execute("UPDATE outbox SET in_doubt_at=NULL, in_doubt_via=NULL WHERE id=?", (rid,))
+
+
+def find_mirror(conn, message_id):
+    """The row that sends a dashboard message (`via_webhook.message_id`)."""
+    return _row(conn.execute(
+        "SELECT * FROM outbox WHERE via_webhook IS NOT NULL"
+        " AND json_extract(via_webhook, '$.message_id') = ? ORDER BY created_at DESC LIMIT 1",
+        (str(message_id),)).fetchone())
+
+
+def echo_candidates(conn, channel_id, since):
+    """Rows whose posts may come back from the gateway: dashboard messages and
+    answers to queue rows. The one in flight first."""
+    return [_row(r) for r in conn.execute(
+        "SELECT * FROM outbox WHERE channel_id=? AND status != 'discarded' AND created_at >= ?"
+        " AND (via_webhook IS NOT NULL OR queue_message_id IS NOT NULL)"
+        " ORDER BY CASE status WHEN 'sending' THEN 0 ELSE 1 END, created_at, rowid",
+        (str(channel_id), since))]
 
 
 def mark_delivered(conn, rid, now=None):
@@ -419,6 +455,15 @@ def retry(conn, rid, now=None) -> bool:
     now = _now(now)
     return _operator(conn, rid, now, ("dead", "discarded"), "pending", "retried_manually",
                      ", attempts=0, dead_reason=NULL, last_error=NULL, next_attempt_at=?", (now,))
+
+
+def restart(conn, rid, now=None) -> bool:
+    """Retry a dead row as if it were new: its age counts from now, so it is
+    sent after what was queued since."""
+    now = _now(now)
+    return _operator(conn, rid, now, ("dead",), "pending", "retried_manually",
+                     ", attempts=0, dead_reason=NULL, last_error=NULL, next_attempt_at=?,"
+                     " created_at=?", (now, now))
 
 
 def discard(conn, rid, now=None) -> bool:

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
 import { agentAllowed, permissionsFor } from "@/lib/permissions";
+import { queueRowAllowed } from "@/lib/visibleChannels";
 import { AGENT_SERVER_DB } from "@/lib/db";
 import { isPassResponse } from "@/lib/chatAttachments";
 
@@ -26,14 +27,12 @@ export async function GET(request: NextRequest) {
     const db = await open({ filename: AGENT_SERVER_DB, driver: sqlite3.Database });
     const row = await db.get<{
       agent: string | null;
+      channel_id?: string | null;
       response: string | null;
       processed: number;
       created_at: string;
-      posted_at: string | null;
-    }>(
-      "SELECT agent, response, processed, created_at, posted_at FROM message_queue WHERE message_id = ?",
-      messageId
-    );
+      processed_at?: string | null;
+    }>("SELECT * FROM message_queue WHERE message_id = ?", messageId);
     await db.close();
 
     if (!row) {
@@ -42,7 +41,7 @@ export async function GET(request: NextRequest) {
 
     // Per-account agent allowlist — same boundary as /api/chat/stream.
     const perms = permissionsFor(sessionUser(session));
-    if (!agentAllowed(perms, row.agent || "")) {
+    if (!agentAllowed(perms, row.agent || "") || !(await queueRowAllowed(session, row))) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     return NextResponse.json({
@@ -54,7 +53,7 @@ export async function GET(request: NextRequest) {
       // this is how the client still learns the turn is over and draws its
       // boundary — the case that matters most, since a stream that dies
       // silently looks identical to a turn that ended silently.
-      turnEndedAt: row.processed >= 2 ? row.posted_at ?? row.created_at : null,
+      turnEndedAt: row.processed >= 2 ? row.processed_at ?? row.created_at : null,
     });
   } catch (error) {
     return NextResponse.json(

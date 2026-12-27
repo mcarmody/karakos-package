@@ -190,7 +190,8 @@ def test_relay_shows_untagged_sibling_posts_but_not_strangers(relay):
         reply_gate=SimpleNamespace(note_agent_post=lambda *a: None, note_message=lambda *a, **k: None),
         capture_message=noop, get_channel_name=lambda c: None,
         resolve_channel=lambda ch: (None, None), allow_bot_message=refuse,
-        guest_budget=SimpleNamespace(reset=lambda *a: None))
+        guest_budget=SimpleNamespace(reset=lambda *a: None),
+        _record_chat_message=lambda *a: None)
     relay.maybe_reload_config = lambda: None
     relay.channels_config = {"channels": {}}
 
