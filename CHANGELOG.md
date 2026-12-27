@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **After upgrading, more facts come back to agents, and old notes are kept.** Recall now returns every fact that passes a relevance cut-off (ceiling 40 facts and 12,000 characters) instead of at most 6, and nothing is archived or deleted because of its age. The first nightly run brings back notes that were archived for their age; set `MEMORY_DELETE_ARCHIVED_DAYS` to have the old deletion back. `MEMORY_ARCHIVE_RETENTION_DAYS` is no longer read
+- Dashboard: `/memory` opens on a map of everything remembered, with a search that shows what an agent would recall for a message, and a "How it works" tab
 - Discord shows one checklist card for each turn, in place of a line for each tool call: what the agent is doing in plain words, how far the list has got, and how the turn ended, with a Stop button for the owner. The `ux.threads` setting no longer does anything. Turn the card off with `tool_streaming: false` in `agents.yaml` or `ux.tool_streaming: false` in `channels.json`.
 - Native install on macOS 13 or newer (Apple silicon and Intel) now runs Karakos directly under launchd without Docker or a VM.
 - Settings that contain a single quote are now written in double quotes in `config/.env` so Linux systemd `EnvironmentFile=` reads them back unchanged; saving such a setting again corrects it.

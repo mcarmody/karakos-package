@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from lib.graph import browse
+from lib.graph import map as graph_map
 from tests.graph.helpers import _fresh_embedder, store  # noqa: F401,E402  (fixtures)
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "graph-browse-api.md"
@@ -21,7 +22,7 @@ def shape(v):
 def examples():
     text = DOC.read_text()
     out = [json.loads(m) for m in re.findall(r"```json\n(.*?)\n```", text, re.S)]
-    assert len(out) == 4
+    assert len(out) == 6
     return out
 
 
@@ -38,7 +39,9 @@ def test_doc_examples_match_real_output(store, tmp_path):
     real = [browse.handle("status", {}, data)[1],
             browse.handle("observations", {"limit": "1"}, data)[1],
             browse.handle("entities", {}, data)[1],
-            browse.handle("entity", {}, data, store.get_entity("Alpha")["id"])[1]]
+            browse.handle("entity", {}, data, store.get_entity("Alpha")["id"])[1],
+            graph_map.handle_map({}, data)[1],
+            graph_map.handle_recall_preview({"message": "what tea does Alpha prefer?"}, data)[1]]
     # observations example documents a non-null `next`; real has one row only
     real[1]["next"] = "b:1"
     for doc, got in zip(examples(), real):
