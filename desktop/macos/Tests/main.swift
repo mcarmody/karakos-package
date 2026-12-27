@@ -55,7 +55,7 @@ do {
 // 3. launchAction (script-to-state table)
 do {
     let absent = VMStatus.example
-    checkEqual(KarakosLogic.launchAction(from: absent), .showWindow(.size, needsStart: false), "absent -> size")
+    checkEqual(KarakosLogic.launchAction(from: absent), .showWindow(.welcome, needsStart: false), "absent -> welcome")
 
     let runningNoSetup = VMStatus(
         state: "running", setupDone: false, dashboardURL: "", version: "",
@@ -219,9 +219,108 @@ do {
         check(!Copy.body(for: st).isEmpty, "body non-empty for \(st.rawValue)")
     }
     checkEqual(Copy.menuQuitIcon, "Quit menu bar icon", "exact mac quit menu copy")
-    checkEqual(Copy.lanHelp, "Other devices on your network can open the dashboard. They still need its password.", "exact lan help copy")
+    checkEqual(Copy.lanLabel, "Open the dashboard from other devices at home", "exact lan label copy")
+    checkEqual(Copy.lanHelp, "They still need its password.", "exact lan help copy")
     check(KarakosLogic.safeWebURL(from: "http://127.0.0.1:3000") != nil, "http url allowed")
     check(KarakosLogic.safeWebURL(from: "file:///etc/passwd") == nil, "file url rejected")
+}
+
+// 14. the choice at launch, in each combination
+do {
+    func s(_ state: String) -> VMStatus {
+        let base = VMStatus.example
+        return VMStatus(state: state, setupDone: true, dashboardURL: base.dashboardURL,
+                        version: base.version, defaults: base.defaults, host: base.host)
+    }
+    let none = s("absent")
+    for stored in [InstallKind.vm, InstallKind.local, nil] {
+        let name = stored?.rawValue ?? "nothing"
+        check(KarakosLogic.installedKind(vm: none, local: none, stored: stored) == nil, "neither, stored \(name)")
+        check(KarakosLogic.installedKind(vm: nil, local: nil, stored: stored) == nil, "no answer, stored \(name)")
+        for state in ["running", "stopped", "starting"] {
+            checkEqual(KarakosLogic.installedKind(vm: s(state), local: none, stored: stored), .vm, "vm only (\(state)), stored \(name)")
+            checkEqual(KarakosLogic.installedKind(vm: none, local: s(state), stored: stored), .local, "local only (\(state)), stored \(name)")
+        }
+        checkEqual(KarakosLogic.installedKind(vm: nil, local: s("running"), stored: stored), .local, "local, vm unread, stored \(name)")
+        checkEqual(KarakosLogic.installedKind(vm: s("running"), local: nil, stored: stored), .vm, "vm, local unread, stored \(name)")
+    }
+    checkEqual(KarakosLogic.installedKind(vm: s("running"), local: s("stopped"), stored: .local), .local, "both, stored local")
+    checkEqual(KarakosLogic.installedKind(vm: s("running"), local: s("stopped"), stored: .vm), .vm, "both, stored vm")
+    checkEqual(KarakosLogic.installedKind(vm: s("running"), local: s("stopped"), stored: nil), .vm, "both, nothing stored")
+}
+
+// 15. the script and the arguments for each kind
+do {
+    checkEqual(KarakosLogic.script(for: .vm).path, "bin/vm/karakos-vm.sh", "vm script")
+    checkEqual(KarakosLogic.script(for: .vm).override, "KARAKOS_VM_SCRIPT", "vm script variable")
+    checkEqual(KarakosLogic.script(for: .local).path, "bin/mac/karakos-local.sh", "local script")
+    checkEqual(KarakosLogic.script(for: .local).override, "KARAKOS_LOCAL_SCRIPT", "local script variable")
+    checkEqual(KarakosLogic.buildLocalCreateArguments(lan: false, folders: []),
+               ["create", "--progress-json"], "local args, no folders")
+    checkEqual(KarakosLogic.buildLocalCreateArguments(lan: true, folders: ["Documents", "Desktop"]),
+               ["create", "--progress-json", "--lan", "--ask-folders", "Desktop,Documents"], "local args with lan and folders")
+    checkEqual(KarakosLogic.buildLocalCreateArguments(lan: false, folders: ["Downloads", "Music"]),
+               ["create", "--progress-json", "--ask-folders", "Downloads"], "only the three names")
+    checkEqual(GuardedFolder.all.filter(\.checked).map(\.name), ["Desktop", "Documents"], "checked at the start")
+    checkEqual(KarakosLogic.buildCreateArguments(memory: 4, disk: 30, cpus: 2, lan: false).contains("--ask-folders"), false, "no folders for the vm")
+    checkEqual(KarakosLogic.buildUninstallArguments(), ["uninstall", "--yes", "--progress-json"], "uninstall is the same")
+}
+
+// 16. the order of the windows
+do {
+    func order(_ kind: InstallKind) -> [AppState] {
+        var states: [AppState] = [.welcome]
+        while let next = KarakosLogic.nextState(after: states[states.count - 1], kind: kind) {
+            states.append(next)
+        }
+        return states
+    }
+    checkEqual(order(.vm), [.welcome, .whereToLive, .progress, .browser, .done], "vm order")
+    checkEqual(order(.local), [.welcome, .whereToLive, .foldersLocal, .progress, .browser, .done], "local order")
+    checkEqual(KarakosLogic.previousState(before: .whereToLive), .welcome, "back from where")
+    checkEqual(KarakosLogic.previousState(before: .foldersLocal), .whereToLive, "back from folders")
+    checkEqual(AppState.welcome.windowHeight, 440, "welcome height")
+    checkEqual(AppState.whereToLive.windowHeight, 500, "where height")
+    checkEqual(AppState.foldersLocal.windowHeight, 440, "folders height")
+    checkEqual(AppState.progress.windowHeight, 344, "progress height")
+    checkEqual(Layout.windowWidth, 520, "window width")
+}
+
+// 17. no Local Install text speaks of a virtual machine or another system
+do {
+    var texts: [String] = []
+    for state in [AppState.foldersLocal, .progress, .browser, .done, .failed, .unsupported, .uninstall, .removing, .gone] {
+        texts.append(Copy.heading(for: state, kind: .local))
+        texts.append(Copy.body(for: state, kind: .local, accountName: "maya"))
+    }
+    texts += [Copy.cardTitle(for: .local), Copy.cardText(for: .local), Copy.removingWait(for: .local),
+              Copy.foldersEverythingElse, Copy.foldersProgramName, Copy.cancelHeading, Copy.cancelBody,
+              Copy.browserWait, Copy.setupPageMissing, Copy.uninstallFailed, Copy.startFailed, Copy.noStatus,
+              Copy.confirmLabel]
+    texts += Copy.exampleProgressSteps(for: .local).map(\.text)
+    for text in texts {
+        for word in ["virtual machine", "linux", "ubuntu"] {
+            check(!text.lowercased().contains(word), "local text must not say \(word): \(text)")
+        }
+    }
+    check(!Copy.body(for: .failed, kind: .vm).contains("Ubuntu"), "failure text names no download")
+    check(Copy.body(for: .uninstall, kind: .vm).contains("virtual machine"), "vm uninstall names the virtual machine")
+    checkEqual(Copy.body(for: .whereToLive, accountName: "maya"), "Both run in your own account, maya.", "account name")
+    checkEqual(Copy.accountName(full: "Maya Example", short: "maya"), "Maya Example", "full name first")
+    checkEqual(Copy.accountName(full: "", short: "maya"), "maya", "short name when empty")
+}
+
+// 18. render names
+do {
+    let a = KarakosLogic.renderTarget("where-local-dark")
+    check(a.state == "where" && a.kind == .local && a.dark, "where-local-dark")
+    let b = KarakosLogic.renderTarget("folders-local")
+    check(b.state == "folders-local" && b.kind == .local && !b.dark, "folders-local is a state of its own")
+    let c = KarakosLogic.renderTarget("menu-running-dark")
+    check(c.state == "menu-running" && c.kind == .vm && c.dark, "menu-running-dark")
+    for name in ["welcome", "where", "folders-local", "size", "progress"] {
+        check(AppState(rawValue: KarakosLogic.renderTarget(name).state) != nil, "\(name) is a state")
+    }
 }
 
 print("Tests: \(passed) passed, \(failed) failed")

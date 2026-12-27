@@ -157,6 +157,10 @@ def resolve(raw, env):
                 )
                 continue
             value = default
+            # ./setup.sh writes DASHBOARD_BIND from this variable; an answers
+            # file that says nothing must not take it back.
+            if field == "dashboard_lan" and env.get("KARAKOS_DASHBOARD_BIND") == "0.0.0.0":
+                value = "true"
         if value is None:
             values[field] = None
         elif fdef.type == "multiline":

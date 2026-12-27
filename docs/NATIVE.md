@@ -107,6 +107,34 @@ The copy runs as root inside a throwaway container and the files are then `chown
 
 macOS 13 or newer (Apple silicon or Intel) can run Karakos directly under launchd, without a VM or Docker. It installs for the current account only, creates no account, uses no `sudo`, and writes plists only under `~/Library/LaunchAgents`.
 
+### With the app
+
+Open `Karakos.app`, choose **Local Install** and follow its windows. It needs no Homebrew, Terminal or administrator password. The app runs `bin/mac/karakos-local.sh`, which:
+
+1. Asks macOS for Apple's command line tools when they are missing (choose Install in the window that macOS opens).
+2. Downloads its own copies of uv, Python 3.12, Node, jq and the Claude CLI at pinned versions (checked against SHA-256 sums, except the Claude CLI, which comes from npm).
+3. Lets macOS ask about the Desktop, Documents and Downloads folders, if you ticked them. In its question macOS calls the program `python3.12`. A refusal is fine.
+4. Downloads Karakos, builds it, and opens the setup pages in your browser.
+
+At least 8 GB of free space is needed. A finished step is skipped when you try again.
+
+| Path | What it holds |
+|---|---|
+| `~/karakos` | Karakos with its settings, memory and conversations |
+| `~/.karakos-local/` | Its own tools, the setup logs, a copy of the script, and the Claude folder of the agents (`CLAUDE_CONFIG_DIR`): your own `~/.claude` is neither read nor changed |
+| `~/Library/LaunchAgents/` | `io.karakos.setup.plist` and one `org.karakos.*.plist` per service |
+| `~/.config/karakos-setup/` | Saved drafts of the setup pages |
+
+To uninstall, choose **Uninstall…** in the menu bar icon, or run `bash ~/.karakos-local/bin/karakos-local.sh uninstall`. This deletes `~/karakos`, `~/.karakos-local`, the setup drafts and the launch agents. Your other files, also those that Karakos changed, and your Discord messages stay. It only deletes a `~/karakos` that this installer made.
+
+The same script has `status`, `start`, `stop`, `setup-url`, `url`, `password`, `logs` and `upgrade`. Upgrade a Local Install with `bash ~/.karakos-local/bin/karakos-local.sh upgrade`, not with `make upgrade-native`: the script keeps the separate Claude folder and its own tools.
+
+Changing from Local Install to the [virtual machine](VM.md), or back, means installing again: uninstall one, then install the other. Nothing is carried over.
+
+### From Terminal
+
+The rest of this section installs from Terminal, with tools you provide yourself.
+
 Prerequisites: Python 3.11 or 3.12, `git`, `node` and `npm`, and the Claude CLI (`claude`) on `PATH`. If any is missing, `install.sh --native` and `setup.sh --native` name the missing item and stop without installing anything.
 
 ### Install, status, stop, uninstall

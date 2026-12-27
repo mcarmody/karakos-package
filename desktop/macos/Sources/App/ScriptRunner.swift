@@ -7,26 +7,28 @@ final class ScriptRunner {
     private let lock = NSLock()
     private var cancelled = false
 
-    static func bundledScriptURL() -> URL {
-        if let override = ProcessInfo.processInfo.environment["KARAKOS_VM_SCRIPT"], !override.isEmpty {
+    static func bundledScriptURL(for kind: InstallKind) -> URL {
+        let script = KarakosLogic.script(for: kind)
+        if let override = ProcessInfo.processInfo.environment[script.override], !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
         if let resourceURL = Bundle.main.resourceURL {
-            let candidate = resourceURL.appendingPathComponent("bin/vm/karakos-vm.sh")
+            let candidate = resourceURL.appendingPathComponent(script.path)
             if FileManager.default.fileExists(atPath: candidate.path) {
                 return candidate
             }
         }
         // Fallback for running the unbundled binary during development
-        return URL(fileURLWithPath: "bin/vm/karakos-vm.sh")
+        return URL(fileURLWithPath: script.path)
     }
 
     func run(
+        kind: InstallKind,
         arguments: [String],
         onLine: @escaping (String) -> Void,
         onExit: @escaping (Int32) -> Void
     ) {
-        let scriptURL = Self.bundledScriptURL()
+        let scriptURL = Self.bundledScriptURL(for: kind)
         let proc = Process()
         // Run via /bin/bash with an explicit argument list — never build a shell string.
         proc.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -159,8 +161,8 @@ final class ScriptRunner {
         }
     }
 
-    static func runSync(arguments: [String], timeout: TimeInterval = 15) -> (code: Int32, stdout: String, stderr: String) {
-        let scriptURL = bundledScriptURL()
+    static func runSync(kind: InstallKind, arguments: [String], timeout: TimeInterval = 15) -> (code: Int32, stdout: String, stderr: String) {
+        let scriptURL = bundledScriptURL(for: kind)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/bash")
         proc.arguments = [scriptURL.path] + arguments

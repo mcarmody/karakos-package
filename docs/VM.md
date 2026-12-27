@@ -2,6 +2,8 @@
 
 On macOS and Windows, Karakos installs inside a private Ubuntu 24.04 machine
 and runs natively inside it (`systemd --user` units, no Docker required).
+`Karakos.app` offers this and a [Local Install](NATIVE.md#local-install-on-a-mac)
+directly on the Mac.
 
 - **macOS:** a Lima VM using Apple's Virtualization framework (`vmType: "vz"`),
   managed by `bin/vm/karakos-vm.sh` (or the `Karakos.app` wrapper in

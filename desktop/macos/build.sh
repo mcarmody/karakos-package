@@ -25,6 +25,7 @@ APP_SOURCES=(
     "${SCRIPT_DIR}/Sources/App/MarkView.swift"
     "${SCRIPT_DIR}/Sources/App/MenuBarIcon.swift"
     "${SCRIPT_DIR}/Sources/App/ScriptRunner.swift"
+    "${SCRIPT_DIR}/Sources/App/Views.swift"
     "${SCRIPT_DIR}/Sources/App/MainWindowController.swift"
     "${SCRIPT_DIR}/Sources/App/AppDelegate.swift"
     "${SCRIPT_DIR}/Sources/App/main.swift"
@@ -91,6 +92,7 @@ build_app() {
     mkdir -p \
         "${APP_DIR}/Contents/MacOS" \
         "${APP_DIR}/Contents/Resources/bin/vm" \
+        "${APP_DIR}/Contents/Resources/bin/mac" \
         "${APP_DIR}/Contents/Resources/vm/lima"
 
     cp "${bin_universal}" "${APP_DIR}/Contents/MacOS/Karakos"
@@ -105,6 +107,11 @@ build_app() {
     chmod 0755 "${APP_DIR}/Contents/Resources/bin/vm/karakos-vm.sh"
     cp "${REPO_ROOT}/vm/lima/karakos.yaml" "${APP_DIR}/Contents/Resources/vm/lima/karakos.yaml"
     chmod 0644 "${APP_DIR}/Contents/Resources/vm/lima/karakos.yaml"
+    # The script of Local Install, and the page behind "Install it somewhere else…".
+    cp "${REPO_ROOT}/bin/mac/karakos-local.sh" "${APP_DIR}/Contents/Resources/bin/mac/karakos-local.sh"
+    chmod 0755 "${APP_DIR}/Contents/Resources/bin/mac/karakos-local.sh"
+    cp "${SCRIPT_DIR}/Resources/somewhere-else.html" "${APP_DIR}/Contents/Resources/somewhere-else.html"
+    chmod 0644 "${APP_DIR}/Contents/Resources/somewhere-else.html"
 
     codesign --force --deep --sign - "${APP_DIR}"
     ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "${ZIP_PATH}"
@@ -117,14 +124,21 @@ render_all() {
     mkdir -p "${render_dir}"
     local app_bin="${APP_DIR}/Contents/MacOS/Karakos"
     local states=(
+        welcome
+        where
+        where-local
         size
+        folders-local
         progress
+        progress-local
         cancel
         browser
         done
         failed
+        failed-local
         unsupported
         uninstall
+        uninstall-local
         removing
         gone
         menu-running
@@ -135,6 +149,7 @@ render_all() {
     )
     for st in "${states[@]}"; do
         "${app_bin}" --state "${st}" --render "${render_dir}/mac-${st}.png"
+        "${app_bin}" --state "${st}-dark" --render "${render_dir}/mac-${st}-dark.png"
     done
     ls -la "${render_dir}"
 }

@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Native (no-Docker) install for a dedicated host. Run from the checkout after
 # ./setup.sh --native has written config/. Safe to re-run.
-#   bin/native-install.sh [--skip-dashboard] [--no-start]
+#   bin/native-install.sh [--skip-dashboard] [--no-start] [--prepare]
+# --prepare builds the Python environment and the dashboard, then stops: it needs no config/.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
 cd "$WORKSPACE_ROOT"
 
-SKIP_DASH=0; NO_START=0
+SKIP_DASH=0; NO_START=0; PREPARE=0
 for a in "$@"; do
     case "$a" in
         --skip-dashboard) SKIP_DASH=1 ;;
         --no-start) NO_START=1 ;;
-        -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --prepare) PREPARE=1 ;;
+        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "native-install: unknown option $a" >&2; exit 2 ;;
     esac
 done
@@ -46,7 +48,7 @@ case "$OS" in
         die "unsupported OS: $OS"
         ;;
 esac
-[ -f config/.env ] || die "config/.env missing; run ./setup.sh --native first"
+[ "$PREPARE" = 1 ] || [ -f config/.env ] || die "config/.env missing; run ./setup.sh --native first"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -92,6 +94,11 @@ if [ "$SKIP_DASH" = 0 ]; then
         mkdir -p dashboard/.next
         printf '%s\n' "$DASH_HASH" > "$DASH_STAMP"
     fi
+fi
+
+if [ "$PREPARE" = 1 ]; then
+    say "Prepared. Setup comes next: ./setup.sh --native"
+    exit 0
 fi
 
 # --- one-time setup the container entrypoint would do ---
