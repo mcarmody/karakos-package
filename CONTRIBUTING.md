@@ -83,11 +83,10 @@ may still show `main`, so name the base explicitly.
    do not force-push a branch under review.
 6. The maintainer reviews and merges. Do not merge your own PR.
 
-Note `config/protected-paths.json`: some paths (`system/`, `config/`,
-`bin/agent-server.py`, `bin/relay.py`, `bin/entrypoint.sh`,
-`bin/scheduler.py`, `.karakos/`, `Dockerfile`) are tier-1 protected in
-deployed instances — changes there get extra scrutiny since they affect
-process lifecycle and security boundaries. In a deployed install the pre-commit
+Note `config/protected-paths.json`: the paths in its first list (secrets and
+the guard rules: `system/`, `.karakos/`, `config/.env`, `config/secrets/`,
+`config/hooks.json` and a few more) are tier-1 protected in deployed instances.
+Changes there get extra scrutiny because they affect security boundaries. In a deployed install the pre-commit
 hook refuses them; if you are an agent and one blocks you, stop and report the path.
 
 ## Release process

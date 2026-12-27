@@ -58,14 +58,14 @@ def log_lines(root):
 
 
 def test_tier1_edit_denied_with_exact_reason_and_logged(root):
-    out = decision(run(root, edit(root / "bin" / "relay.py")))
+    out = decision(run(root, edit(root / "bin" / "hooks-sync.py")))
     assert out["hookEventName"] == "PreToolUse"
     assert out["permissionDecision"] == "deny"
-    assert out["permissionDecisionReason"] == REASON.format("bin/relay.py")
+    assert out["permissionDecisionReason"] == REASON.format("bin/hooks-sync.py")
     (rec,) = log_lines(root)
     assert set(rec) == {"ts", "agent", "tool", "path", "tier", "decision"}
     assert (rec["agent"], rec["tool"], rec["path"], rec["tier"], rec["decision"]) == \
-        ("marvin", "Edit", "bin/relay.py", 1, "deny")
+        ("marvin", "Edit", "bin/hooks-sync.py", 1, "deny")
 
 
 @pytest.mark.parametrize("tool,key", [("Write", "file_path"), ("MultiEdit", "file_path"),
@@ -76,10 +76,10 @@ def test_other_edit_tools_denied(root, tool, key):
 
 
 def test_no_agent_env_does_nothing(root):
-    res = run(root, edit(root / "bin" / "relay.py"), agent=None)
+    res = run(root, edit(root / "bin" / "hooks-sync.py"), agent=None)
     assert res.stdout == ""
     assert log_lines(root) == []
-    assert run(root, edit(root / "bin" / "relay.py"), agent="").stdout == ""
+    assert run(root, edit(root / "bin" / "hooks-sync.py"), agent="").stdout == ""
 
 
 def test_override_allowed_without_log(root):
@@ -96,6 +96,36 @@ def test_tier2_allowed_and_logged(root):
     assert set(rec) == {"ts", "agent", "tool", "path", "tier", "decision"}
 
 
+@pytest.mark.parametrize("path", [
+    "system/hooks/x.py", ".karakos/config.json", "config/.env", "config/secrets/a-token",
+    "config/protected-paths.json", "config/hooks.json", "config/claude-settings.json",
+    "config/secrets-allow.txt", "bin/hooks-sync.py", "lib/paths.py"])
+def test_secrets_and_guard_rules_are_denied(root, path):
+    assert decision(run(root, edit(root / path)))["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("path", [
+    "config/agents.yaml", "config/channels.json", "config/governor.yaml", "bin/relay.py",
+    "bin/agent-server.py", "bin/scheduler.py", "bin/entrypoint.sh", "Dockerfile"])
+def test_own_settings_and_programs_are_editable_and_logged(root, path):
+    assert run(root, edit(root / path)).stdout == ""
+    (rec,) = log_lines(root)
+    assert (rec["path"], rec["tier"], rec["decision"]) == (path, 2, "allow")
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf config", "mv config old", "chmod -R 777 lib", "rm -r bin/",
+    "cp /tmp/new/hooks.json config", "mv /tmp/new/protected-paths.json config/",
+    "cp -r /tmp/new/. config", "cp -r /tmp/new/system .", "cp -t config /tmp/new/hooks.json"])
+def test_guard_rules_cannot_be_replaced_through_their_folder(root, cmd):
+    (root / "bin").mkdir()
+    assert decision(run(root, bash(cmd, cwd=root)))["permissionDecision"] == "deny"
+
+
+def test_copy_of_a_settings_file_into_config_is_allowed(root):
+    assert run(root, bash("cp /tmp/new/channels.json config/", cwd=root)).stdout == ""
+
+
 def test_unprotected_path_allowed(root):
     assert run(root, edit(root / "notes" / "a.md")).stdout == ""
     assert log_lines(root) == []
@@ -103,53 +133,53 @@ def test_unprotected_path_allowed(root):
 
 def test_outside_root_allowed(root, tmp_path_factory):
     other = tmp_path_factory.mktemp("elsewhere")
-    res = run(root, edit(other / "bin" / "relay.py"))
+    res = run(root, edit(other / "bin" / "hooks-sync.py"))
     assert res.stdout == "" and log_lines(root) == []
 
 
 def test_bash_sed_in_place_denied(root):
-    res = run(root, bash("sed -i s/a/b/ bin/relay.py", cwd=root))
-    assert decision(res)["permissionDecisionReason"] == REASON.format("bin/relay.py")
+    res = run(root, bash("sed -i s/a/b/ bin/hooks-sync.py", cwd=root))
+    assert decision(res)["permissionDecisionReason"] == REASON.format("bin/hooks-sync.py")
 
 
 @pytest.mark.parametrize("cmd", [
-    "sed -n 1,40p bin/relay.py", "sed s/a/b/ bin/relay.py", "sed -E -e s/i/x/ bin/relay.py",
-    "sed -nes/i/x/p bin/relay.py"])
+    "sed -n 1,40p bin/hooks-sync.py", "sed s/a/b/ bin/hooks-sync.py", "sed -E -e s/i/x/ bin/hooks-sync.py",
+    "sed -nes/i/x/p bin/hooks-sync.py"])
 def test_bash_sed_that_only_reads_is_allowed(root, cmd):
     assert run(root, bash(cmd, cwd=root)).stdout == "" and log_lines(root) == []
 
 
 @pytest.mark.parametrize("cmd", [
-    "sed -i.bak s/a/b/ bin/relay.py", "sed -ni 1p bin/relay.py", "sed -Ei s/a/b/ bin/relay.py",
-    "sed --in-place=.bak s/a/b/ bin/relay.py", "sed -e s/a/b/ bin/relay.py -i",
-    "sed $UNSET_OPTS s/a/b/ bin/relay.py"])
+    "sed -i.bak s/a/b/ bin/hooks-sync.py", "sed -ni 1p bin/hooks-sync.py", "sed -Ei s/a/b/ bin/hooks-sync.py",
+    "sed --in-place=.bak s/a/b/ bin/hooks-sync.py", "sed -e s/a/b/ bin/hooks-sync.py -i",
+    "sed $UNSET_OPTS s/a/b/ bin/hooks-sync.py"])
 def test_bash_every_spelling_of_sed_in_place_denied(root, cmd):
     assert decision(run(root, bash(cmd, cwd=root)))["permissionDecision"] == "deny"
 
 
 def test_bash_relative_path_defaults_to_root(root):
-    assert decision(run(root, bash("rm bin/relay.py")))["permissionDecision"] == "deny"
+    assert decision(run(root, bash("rm bin/hooks-sync.py")))["permissionDecision"] == "deny"
 
 
 def test_bash_cwd_changes_resolution(root):
     (root / "bin").mkdir()
-    assert run(root, bash("rm relay.py", cwd=root / "notes")).stdout == ""
-    assert decision(run(root, bash("rm relay.py", cwd=root / "bin")))["permissionDecision"] == "deny"
+    assert run(root, bash("rm hooks-sync.py", cwd=root / "notes")).stdout == ""
+    assert decision(run(root, bash("rm hooks-sync.py", cwd=root / "bin")))["permissionDecision"] == "deny"
 
 
 def test_bash_read_is_allowed(root):
-    assert run(root, bash("cat bin/relay.py", cwd=root)).stdout == ""
+    assert run(root, bash("cat bin/hooks-sync.py", cwd=root)).stdout == ""
 
 
 def test_bash_cp_from_config_denied(root):
-    res = run(root, bash("cp config/agents.yaml /tmp/x", cwd=root))
-    assert decision(res)["permissionDecisionReason"] == REASON.format("config/agents.yaml")
+    res = run(root, bash("cp config/hooks.json /tmp/x", cwd=root))
+    assert decision(res)["permissionDecisionReason"] == REASON.format("config/hooks.json")
 
 
 def test_bash_dd_of_and_wrapped_and_chained(root):
-    assert decision(run(root, bash("dd if=/dev/zero of=bin/relay.py")))["permissionDecision"] == "deny"
+    assert decision(run(root, bash("dd if=/dev/zero of=bin/hooks-sync.py")))["permissionDecision"] == "deny"
     assert decision(run(root, bash("echo hi && sudo tee system/hooks/x.py")))["permissionDecision"] == "deny"
-    assert decision(run(root, bash("bash -c 'mv a.txt bin/scheduler.py'")))["permissionDecision"] == "deny"
+    assert decision(run(root, bash("bash -c 'mv a.txt bin/hooks-sync.py'")))["permissionDecision"] == "deny"
 
 
 def test_bash_tier2_logged_with_bash_tool(root):
@@ -159,7 +189,7 @@ def test_bash_tier2_logged_with_bash_tool(root):
 
 
 def test_bash_redirection_is_a_known_gap(root):
-    assert run(root, bash("echo x > bin/relay.py", cwd=root)).stdout == ""
+    assert run(root, bash("echo x > bin/hooks-sync.py", cwd=root)).stdout == ""
 
 
 @pytest.mark.parametrize("raw", ["", "not json", "[]", "null", '{"tool_name": "Edit"}',
@@ -172,16 +202,16 @@ def test_malformed_or_missing_fields_fail_open(root, raw):
 
 def test_symlink_to_protected_file_denied(root):
     (root / "bin").mkdir()
-    (root / "bin" / "relay.py").write_text("x")
+    (root / "bin" / "hooks-sync.py").write_text("x")
     link = root / "notes-link.py"
-    link.symlink_to(root / "bin" / "relay.py")
+    link.symlink_to(root / "bin" / "hooks-sync.py")
     res = run(root, edit(link))
-    assert decision(res)["permissionDecisionReason"] == REASON.format("bin/relay.py")
+    assert decision(res)["permissionDecisionReason"] == REASON.format("bin/hooks-sync.py")
 
 
 def test_missing_config_allows_with_stderr_line(root):
     (root / "config" / "protected-paths.json").unlink()
-    res = run(root, edit(root / "bin" / "relay.py"))
+    res = run(root, edit(root / "bin" / "hooks-sync.py"))
     assert res.stdout == ""
     assert len(res.stderr.strip().splitlines()) == 1
 

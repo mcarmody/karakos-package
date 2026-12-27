@@ -97,11 +97,11 @@ Fixes to the Karakos platform itself (`bin/`, `lib/`, `mcp/`, docs, installer) g
 
 These files require owner approval and are blocked by pre-commit hook:
 - system/
-- config/
-- bin/agent-server.py
-- bin/relay.py
-- Dockerfile
-- .karakos/config.json
+- .karakos/
+- config/.env and config/secrets/
+- config/protected-paths.json, config/hooks.json, config/claude-settings.json, config/secrets-allow.txt
+- bin/hooks-sync.py
+- lib/paths.py
 
 If you need to modify these, note it in the PR description and request owner review.
 

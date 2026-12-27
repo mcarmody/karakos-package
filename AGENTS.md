@@ -61,12 +61,13 @@ full-suite load and pass alone.
 
 `config/protected-paths.json`, enforced by a git pre-commit hook (`system/install-hooks.sh`,
 installed by `bin/entrypoint.sh` into the container workspace only: a clone on the host is not
-blocked, so PR review is the gate there). They guard process lifecycle,
-safety hooks and secrets, so an agent cannot edit the rules that constrain it.
+blocked, so PR review is the gate there). An agent may configure
+its whole system, except the secrets, the logins and the rules that guard them.
 
-- **Tier 1, blocked:** `system/`, `config/`, `.karakos/`, `Dockerfile`, `bin/agent-server.py`,
-  `bin/relay.py`, `bin/entrypoint.sh`, `bin/scheduler.py`, `bin/hooks-sync.py`.
-- **Tier 2, review required:** the rest of `bin/`, `agents/templates/`, `agents/CORE.md`,
+- **Tier 1, blocked:** `system/`, `.karakos/`, `config/.env`, `config/secrets/`,
+  `config/protected-paths.json`, `config/hooks.json`, `config/claude-settings.json`,
+  `config/secrets-allow.txt`, `bin/hooks-sync.py`, `lib/paths.py` (the guards import it).
+- **Tier 2, allowed and logged; a PR needs review:** the rest of `bin/` and `config/`, `Dockerfile`, `agents/templates/`, `agents/CORE.md`,
   `agents/HOUSE_STYLE.md`, `mcp/tools-server.py`.
 - Always writable: `agents/*/persona/`, `agents/*/journal/`, `agents/*/inbox/`.
 

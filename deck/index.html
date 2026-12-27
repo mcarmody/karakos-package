@@ -94,7 +94,7 @@
       <li><b>Dashboard.</b> Ops board, chat, agents, fleet, memory, history and costs at <code>localhost:3000</code>.</li>
       <li><b>More agents on demand.</b> Builder (spec in, pull request out) and reviewer templates; parallel shards that share memory.</li>
       <li><b>Your own tools.</b> Drop a script and a <code>tools.json</code> into <code>skills/</code>.</li>
-      <li><b>Guarded self-modification.</b> Agents can improve the system; lifecycle and security files stay locked.</li>
+      <li><b>Guarded self-modification.</b> Agents can improve the system; secrets and guard rules stay locked.</li>
       <li><b>Onboarding.</b> A new agent starts by learning who you are.</li>
     </ul>
   </div>
@@ -185,7 +185,7 @@ bin/create-agent.sh --template builder \
     </div>
     <ul>
       <li><b>Your own tools:</b> drop <code>tools.json</code> and a script in <code>skills/&lt;name&gt;/</code>, and the tool server picks it up at start.</li>
-      <li><b>Fenced self-modification:</b> builders can change the system, but <code>config/protected-paths.json</code> blocks the files that own lifecycle and security.</li>
+      <li><b>Fenced self-modification:</b> builders can change the system, but <code>config/protected-paths.json</code> blocks the secrets and the rules that guard them.</li>
       <li><b>Onboarding:</b> a fresh agent starts by learning who you are.</li>
     </ul>
   </div>
