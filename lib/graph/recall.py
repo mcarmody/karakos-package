@@ -9,9 +9,26 @@ from lib.graph.schema import has_private_columns
 from lib.graph.store import norm, observation_private_sql
 
 DEFAULT_WEIGHTS = {"vec": 0.50, "kw": 0.15, "name": 0.15, "imp": 0.20}
+DEFAULT_PROMPT_LIMIT = 40
+DEFAULT_PROMPT_MAX_CHARS = 12000
+DEFAULT_PROMPT_MIN_SCORE = 0.42
 FTS_LIMIT = 50
 NAME_OBS_CAP = 500
 _TOKEN = re.compile(r"\w+", re.UNICODE)
+_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+    "can", "could", "did", "do", "does", "done", "for", "from", "get", "got",
+    "had", "has", "have", "he", "hello", "her", "here", "hey", "hi", "him",
+    "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "know",
+    "like", "may", "me", "might", "morning", "my", "nice", "night", "no",
+    "not", "now", "of", "ok", "okay", "on", "or", "our", "out", "please",
+    "re", "say", "she", "should", "so", "some", "sounds", "sure", "tell",
+    "thank", "thanks", "that", "the", "their", "them", "then", "there",
+    "these", "they", "this", "those", "to", "too", "up", "us", "very", "was",
+    "we", "well", "were", "what", "when", "where", "which", "who", "whom",
+    "why", "will", "with", "would", "yeah", "yep", "yes", "you", "your",
+    "afternoon", "evening", "bye", "cheers", "cool", "great", "good",
+})
 
 
 def scan_limit() -> int:
@@ -95,11 +112,11 @@ def _row(r, signals, score, private=False):
             "signals": {k: (None if v is None else round(v, 4)) for k, v in signals.items()}}
 
 
-def _name_matches(conn, query, hide_private=False):
+def _name_matches(conn, query, hide_private=False, tokens=None):
     """{entity_id: signal} from exact 1-4 word spans (1.0) and long-token contains (0.6)."""
     own = " AND private = 0" if hide_private else ""
     joined = " AND e.private = 0" if hide_private else ""
-    words = norm(query).split()
+    words = norm(query).split() if tokens is None else [w.lower() for w in tokens]
     spans = {" ".join(words[i:i + n]) for n in range(1, 5) for i in range(len(words) - n + 1)}
     hits = {}
     for s in spans:
@@ -118,7 +135,8 @@ def _name_matches(conn, query, hide_private=False):
 
 
 def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
-           mode="auto", weights=None, include_private=False) -> dict:
+           mode="auto", weights=None, include_private=False,
+           min_score=None, strip_stopwords=False) -> dict:
     """Without include_private, effectively private observations and private
     entities are left out silently, as if they did not exist."""
     try:
@@ -129,6 +147,12 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
     if isinstance(kinds, str):
         kinds = [kinds]
     wts = parse_weights(weights, parse_weights(os.environ.get("KARAKOS_RECALL_WEIGHTS")))
+
+    raw_tokens = _TOKEN.findall(query)
+    if strip_stopwords:
+        search_tokens = [t for t in raw_tokens if len(t) >= 2 and t.lower() not in _STOPWORDS]
+    else:
+        search_tokens = raw_tokens
 
     with store.read() as conn:
         conn.execute("BEGIN")  # one snapshot for the column check and the queries
@@ -164,6 +188,10 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
                                      _imp01(r["importance"]), r["id"] in priv) for r in rows],
                     "entities": []}
 
+        if strip_stopwords and not search_tokens and entity_id is None:
+            return {"mode": "keyword", "reason": "no_meaningful_tokens",
+                    "results": [], "entities": []}
+
         # --- decide vector availability (ask the DB before the model) ---
         reason = None
         qvec = None
@@ -193,7 +221,7 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
 
         # --- FTS ---
         kw_raw = {}
-        tokens = _TOKEN.findall(query)
+        tokens = search_tokens
         if tokens:
             match = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
             try:
@@ -211,7 +239,7 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
             lo, hi = min(kw_raw.values()), max(kw_raw.values())
             for i, v in kw_raw.items():
                 kw[i] = 1.0 if hi == lo else (v - lo) / (hi - lo)
-        elif query:
+        elif query and not strip_stopwords:
             # substring floor (the 1.x behaviour) when FTS finds nothing
             for r in conn.execute(f"SELECT * FROM observations o WHERE {where} AND "
                                   "content LIKE ? ESCAPE '\\' ORDER BY importance DESC LIMIT ?",
@@ -220,7 +248,8 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
                 cand.setdefault(r["id"], r)
 
         # --- entity names ---
-        ent_hits = _name_matches(conn, query, hide_private=hide)
+        ent_hits = _name_matches(conn, query, hide_private=hide,
+                                 tokens=search_tokens if strip_stopwords else None)
         name_sig = {}
         for eid, sig in ent_hits.items():
             for r in conn.execute(
@@ -248,6 +277,8 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
         present = {k: wts[k] for k, v in sig.items() if v is not None}
         total = sum(present.values())
         score = sum(wts[k] * sig[k] for k in present) / total if total > 0 else 0.0
+        if min_score is not None and score < min_score:
+            continue
         try:
             imp = float(r["importance"])
         except (TypeError, ValueError):
@@ -258,6 +289,130 @@ def recall(store, query, limit=10, kinds=None, entity=None, domain=None,
            "results": [t[3] for t in scored[:limit]], "entities": ents}
     if qvec is None:
         out["reason"] = reason or "embedder_unavailable"
+    return out
+
+
+def _prompt_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def render_recall_block(results, max_chars: int) -> str:
+    """Format recall results into the hook injection block under max_chars."""
+    lines = []
+    total = 0
+    for r in results:
+        text = " ".join(str(r.get("content") or "").split())
+        subject = r.get("subject") or r.get("subkind") or r.get("domain") or "note"
+        tag = f"{r.get('kind')}, private" if r.get("private") else r.get("kind")
+        line = f"- [{tag}] {subject}: {text}"
+        if total + len(line) + 1 > max_chars:
+            room = max_chars - total - 1
+            if room > 40 and not lines:
+                lines.append(line[:room].rstrip())
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)
+
+
+def _attach_subjects_and_places(store, results, include_private=False):
+    """Attach owning entity name (`subject`) and dot index (`place`) read-only."""
+    if not results:
+        return []
+    ids = {r["entity_id"] for r in results if r.get("entity_id") is not None}
+    names = {}
+    places = {}
+    if ids:
+        with store.read() as conn:
+            conn.execute("BEGIN")
+            flagged = has_private_columns(conn)
+            hide = flagged and not include_private
+            where, args = _filters(None, None, None, hide_private=hide)
+            ph = ",".join("?" * len(ids))
+            id_list = list(ids)
+            for row in conn.execute(
+                    f"SELECT id, name FROM entities WHERE id IN ({ph})", id_list):
+                names[row["id"]] = row["name"]
+            for eid in id_list:
+                obs_rows = conn.execute(
+                    f"SELECT o.id FROM observations o WHERE {where} AND o.entity_id = ? "
+                    "ORDER BY o.created_at DESC, o.id DESC",
+                    (*args, eid)).fetchall()
+                for idx, orow in enumerate(obs_rows):
+                    places[(eid, orow["id"])] = idx
+    out = []
+    for r in results:
+        eid = r.get("entity_id")
+        out.append({
+            **r,
+            "subject": names.get(eid) if eid is not None else None,
+            "place": places.get((eid, r["id"])) if eid is not None else None,
+        })
+    return out
+
+
+def recall_for_prompt(store, message: str, *, limit=None, max_chars=None,
+                      mode: str = "keyword", include_private: bool = False,
+                      min_score=None) -> dict:
+    """Shared recall entry point for both inject-recall.py and /graph/recall-preview.
+
+    Reads only: writes nothing and does not update any use/last_seen counter.
+    Uses relevance cut-off (`min_score`) with safety ceilings of 40 facts and
+    12,000 characters unless KARAKOS_RECALL_LIMIT / KARAKOS_RECALL_MAX_CHARS
+    are set (or explicit overrides are passed).
+    """
+    eff_limit = (DEFAULT_PROMPT_LIMIT if limit is None else max(1, min(int(limit), 100)))
+    if limit is None:
+        eff_limit = max(1, min(_prompt_int_env("KARAKOS_RECALL_LIMIT", DEFAULT_PROMPT_LIMIT), 100))
+    eff_max_chars = (DEFAULT_PROMPT_MAX_CHARS if max_chars is None else max(1, int(max_chars)))
+    if max_chars is None:
+        eff_max_chars = _prompt_int_env("KARAKOS_RECALL_MAX_CHARS", DEFAULT_PROMPT_MAX_CHARS)
+    eff_min_score = DEFAULT_PROMPT_MIN_SCORE if min_score is None else float(min_score)
+
+    res = recall(
+        store,
+        message,
+        limit=eff_limit,
+        mode=mode,
+        include_private=include_private,
+        min_score=eff_min_score,
+        strip_stopwords=True,
+    )
+    enriched = _attach_subjects_and_places(
+        store, res.get("results", []), include_private=include_private
+    )
+    # Trim results to match the exact character ceiling used for rendering
+    kept = []
+    total = 0
+    for r in enriched:
+        text = " ".join(str(r.get("content") or "").split())
+        subject = r.get("subject") or r.get("subkind") or r.get("domain") or "note"
+        tag = f"{r.get('kind')}, private" if r.get("private") else r.get("kind")
+        line = f"- [{tag}] {subject}: {text}"
+        if total + len(line) + 1 > eff_max_chars:
+            if not kept and eff_max_chars - total - 1 > 40:
+                kept.append(r)
+            break
+        kept.append(r)
+        total += len(line) + 1
+    rendered = render_recall_block(enriched, eff_max_chars)
+    out = {
+        "mode": res.get("mode", "keyword"),
+        "results": kept,
+        "entities": res.get("entities", []),
+        "rendered": rendered,
+        "min_score": eff_min_score,
+        "limit": eff_limit,
+        "max_chars": eff_max_chars,
+    }
+    if "reason" in res:
+        out["reason"] = res["reason"]
     return out
 
 

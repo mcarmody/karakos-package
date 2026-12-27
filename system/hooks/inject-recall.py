@@ -30,9 +30,11 @@ Recall source, in order:
        - Path is a plain (non-exec) file -> its contents are read verbatim,
                                            every turn, as a static block.
   2. Otherwise the knowledge graph (lib/graph, data/memory/graph.db) is
-     queried with the prompt text: KARAKOS_RECALL_LIMIT results (default 6)
-     rendered as "- [kind] subject: text" lines, capped at
-     KARAKOS_RECALL_MAX_CHARS (default 2400). An uninitialised or broken
+     queried with the prompt text via lib.graph.recall.recall_for_prompt:
+     every result passing the relevance cut-off, best first, rendered as
+     "- [kind] subject: text" lines, up to a safety ceiling of
+     KARAKOS_RECALL_LIMIT (default 40) results and KARAKOS_RECALL_MAX_CHARS
+     (default 12000) characters. An uninitialised or broken
      graph, an error, or a timeout (KARAKOS_RECALL_TIMEOUT_S, default 10,
      enforced with signal.alarm) yields no block, never an error.
      Private facts are included only when the agent server says this shard's
@@ -103,8 +105,8 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
-RECALL_LIMIT = _int_env("KARAKOS_RECALL_LIMIT", 6)
-RECALL_MAX_CHARS = _int_env("KARAKOS_RECALL_MAX_CHARS", 2400)
+RECALL_LIMIT = _int_env("KARAKOS_RECALL_LIMIT", 40)
+RECALL_MAX_CHARS = _int_env("KARAKOS_RECALL_MAX_CHARS", 12000)
 HOOK_MODE = os.environ.get("KARAKOS_RECALL_HOOK_MODE", "fast").strip().lower()
 FULL_MODE_EMBED_BUDGET_S = "6"
 
@@ -156,21 +158,11 @@ def _on_alarm(signum, frame):
 
 
 def _render(results, max_chars: int) -> str:
-    lines = []
-    total = 0
-    for r in results:
-        text = " ".join(str(r.get("content") or "").split())
-        subject = r.get("subject") or r.get("subkind") or r.get("domain") or "note"
-        tag = f"{r.get('kind')}, private" if r.get("private") else r.get("kind")
-        line = f"- [{tag}] {subject}: {text}"
-        if total + len(line) + 1 > max_chars:
-            room = max_chars - total - 1
-            if room > 40 and not lines:
-                lines.append(line[:room].rstrip())
-            break
-        lines.append(line)
-        total += len(line) + 1
-    return "\n".join(lines)
+    for root in (Path(__file__).resolve().parents[2], WORKSPACE_ROOT):
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+    from lib.graph.recall import render_recall_block
+    return render_recall_block(results, max_chars)
 
 
 def _turn_is_private() -> bool:
@@ -198,7 +190,7 @@ def _graph_query(prompt_text: str) -> str:
     for root in (Path(__file__).resolve().parents[2], WORKSPACE_ROOT):
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
-    from lib.graph.recall import recall
+    from lib.graph.recall import recall_for_prompt
     from lib.graph.store import open_graph
     store = open_graph(WORKSPACE_ROOT / "data", create=False)
     if HOOK_MODE == "full":
@@ -206,9 +198,15 @@ def _graph_query(prompt_text: str) -> str:
         mode = "auto"
     else:
         mode = "keyword"
-    res = recall(store, prompt_text, limit=RECALL_LIMIT, mode=mode,
-                 include_private=_turn_is_private())
-    return _render(_with_subjects(store, res.get("results", [])), RECALL_MAX_CHARS)
+    res = recall_for_prompt(
+        store,
+        prompt_text,
+        limit=RECALL_LIMIT,
+        max_chars=RECALL_MAX_CHARS,
+        mode=mode,
+        include_private=_turn_is_private(),
+    )
+    return res.get("rendered", "")
 
 
 def _with_subjects(store, results):

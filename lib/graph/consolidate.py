@@ -25,6 +25,7 @@ _log = logging.getLogger("graph-consolidate")
 
 EMBED_BATCH = 50
 META_KEY = "last_consolidation"
+UNARCHIVE_META_KEY = "unarchived_age_episodes_v1"
 
 SCORE_PROMPT = """Score the importance of this conversation excerpt on a scale of 1-10.
 
@@ -43,12 +44,15 @@ Respond with ONLY a number 1-10."""
 def _cfg() -> dict:
     env = os.environ.get
     cutoff = float(env("MEMORY_CUTOFF", "6.0"))
+    raw_delete_days = env("MEMORY_DELETE_ARCHIVED_DAYS", "").strip()
+    delete_archived_days = float(raw_delete_days) if raw_delete_days else None
     return {
         "decay_rate": float(env("MEMORY_DECAY_RATE", "0.25")),
         "cutoff": cutoff,
         "max_episodes": int(env("MEMORY_MAX_EPISODES", "0")),
         "grace_days": float(env("MEMORY_PRUNE_GRACE_DAYS", "7")),
         "retention_days": float(env("MEMORY_ARCHIVE_RETENTION_DAYS", "30")),
+        "delete_archived_days": delete_archived_days,
         "dedup_cosine": float(env("MEMORY_DEDUP_COSINE", "0.95")),
         "dedup_max": int(env("MEMORY_DEDUP_MAX_PER_RUN", "200")),
         "entity_stale_days": float(env("MEMORY_ENTITY_STALE_DAYS", "180")),
@@ -226,32 +230,69 @@ def _pass_decay(tx, store, now, messages_dir, score_fn, cfg, stats, log):
 
 
 def _pass_prune(tx, store, now, messages_dir, score_fn, cfg, stats, log):
-    grace_cutoff = now - timedelta(days=cfg["grace_days"])
-    keep_until = now - timedelta(days=cfg["retention_days"])
-    archived = deleted = 0
+    """Age changes only ranking (in _pass_decay); nothing is archived or deleted
+    by default.
+
+    Once per database (recorded under meta.unarchived_age_episodes_v1), episodes
+    that were archived by the old age-prune pass come back. The observations
+    table has no archive_reason column, so we only restore kind='episode' rows
+    with superseded_by IS NULL and importance < cutoff that have no 'forget'
+    entry in memory_audit. Archived facts/patterns, superseded duplicates, and
+    forgotten episodes stay archived.
+
+    Setting MEMORY_DELETE_ARCHIVED_DAYS brings back hard deletion of archived
+    episodes older than that many days.
+    """
+    archived = deleted = restored = 0
     with tx.write() as conn:
-        for r in conn.execute(
-                "SELECT id, inserted_at FROM observations WHERE kind='episode' "
-                "AND archived_at IS NULL AND importance < ?", (cfg["cutoff"],)).fetchall():
-            ins = _parse(r["inserted_at"])
-            if ins is None or ins > grace_cutoff:
-                continue  # unknown age: leave it; inside grace: never touched
-            conn.execute("UPDATE observations SET archived_at=? WHERE id=?",
-                         (_iso(now), r["id"]))
-            archived += 1
-        # Episodes only: this pass archived them. Any other kind with archived_at
-        # set was archived by something else and is not this job's to delete.
-        for r in conn.execute("SELECT id, archived_at FROM observations "
-                              "WHERE kind='episode' AND archived_at IS NOT NULL").fetchall():
-            at = _parse(r["archived_at"])
-            if at is None or at > keep_until:
-                continue
-            if conn.execute("SELECT 1 FROM observations WHERE superseded_by=? LIMIT 1",
-                            (r["id"],)).fetchone():
-                continue  # a merge keeper still referenced by its losers
-            conn.execute("DELETE FROM observations WHERE id=?", (r["id"],))
-            deleted += 1
-    return {"archived": archived, "deleted": deleted}
+        already = conn.execute(
+            "SELECT value FROM meta WHERE key=?", (UNARCHIVE_META_KEY,)
+        ).fetchone()
+        if already is None:
+            has_audit = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_audit'"
+            ).fetchone() is not None
+            if has_audit:
+                rows = conn.execute(
+                    "SELECT o.id FROM observations o "
+                    "WHERE o.kind='episode' AND o.archived_at IS NOT NULL "
+                    "AND o.superseded_by IS NULL "
+                    "AND (o.importance IS NULL OR o.importance < ?) "
+                    "AND NOT EXISTS ("
+                    "  SELECT 1 FROM memory_audit a "
+                    "  WHERE a.action='forget' AND a.target_type='observation' "
+                    "  AND a.target_id=o.id"
+                    ")",
+                    (cfg["cutoff"],),
+                ).fetchall()
+                ts_now = _iso(now)
+                for r in rows:
+                    conn.execute(
+                        "UPDATE observations SET archived_at=NULL, updated_at=? WHERE id=?",
+                        (ts_now, r["id"]),
+                    )
+                    restored += 1
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                (UNARCHIVE_META_KEY, json.dumps({"at": _iso(now), "restored": restored})),
+            )
+            log.info(f"one-time return: restored {restored} age-archived episode(s)")
+
+        delete_days = cfg.get("delete_archived_days")
+        if delete_days is not None:
+            keep_until = now - timedelta(days=delete_days)
+            for r in conn.execute(
+                    "SELECT id, archived_at FROM observations "
+                    "WHERE kind='episode' AND archived_at IS NOT NULL").fetchall():
+                at = _parse(r["archived_at"])
+                if at is None or at > keep_until:
+                    continue
+                if conn.execute("SELECT 1 FROM observations WHERE superseded_by=? LIMIT 1",
+                                (r["id"],)).fetchone():
+                    continue  # a merge keeper still referenced by its losers
+                conn.execute("DELETE FROM observations WHERE id=?", (r["id"],))
+                deleted += 1
+    return {"archived": archived, "deleted": deleted, "restored": restored}
 
 
 # -- dedup -----------------------------------------------------------------

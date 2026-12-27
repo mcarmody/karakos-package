@@ -208,8 +208,90 @@ async function getJson<T>(path: string): Promise<MemoryResult<T>> {
 
 const withQuery = (path: string, query?: string) => (query ? `${path}?${query}` : path);
 
+export interface MapEntity {
+  id: number;
+  name: string;
+  kind: string;
+  group: "People" | "Work" | "Things" | "Places";
+  facts: number;
+  radius: number;
+  x: number;
+  y: number;
+  latest: string[];
+}
+
+export interface MapLink {
+  source: number;
+  target: number;
+  weight: number;
+}
+
+export interface GraphMap {
+  entities: MapEntity[];
+  links: MapLink[];
+  total_entities: number;
+  total_facts: number;
+  omitted: number;
+  groups: string[];
+  cached?: boolean;
+  elapsed_ms?: number;
+}
+
+export interface RecallPreviewItem {
+  id: number;
+  kind: MemoryKind;
+  subkind: string | null;
+  content: string;
+  entity_id: number | null;
+  subject: string | null;
+  place: number | null;
+  importance: number | null;
+  domain: string | null;
+  agent: string | null;
+  created_at: string | null;
+  score: number;
+  private: boolean;
+  signals: Record<string, number | null>;
+}
+
+export interface RecallPreviewResult {
+  mode: string;
+  reason?: string;
+  results: RecallPreviewItem[];
+  entities: { id: number; name: string; kind: string; summary: string | null; signal: number }[];
+  rendered: string;
+  min_score: number;
+  limit: number;
+  max_chars: number;
+}
+
 export const fetchGraphStatus = () => getJson<GraphStatus>("/graph/status");
 /** `query` is the string from parseMemoryFilter. */
 export const fetchObservations = (query?: string) => getJson<ObservationPage>(withQuery("/graph/observations", query));
 export const fetchEntities = (query?: string) => getJson<EntityPage>(withQuery("/graph/entities", query));
 export const fetchEntity = (id: number | string) => getJson<EntityDetail>(`/graph/entities/${encodeURIComponent(String(id))}`);
+export const fetchGraphMap = () => getJson<GraphMap>("/graph/map");
+
+export async function fetchRecallPreview(message: string): Promise<MemoryResult<RecallPreviewResult>> {
+  let res: Response;
+  try {
+    res = await agentFetch("/graph/recall-preview", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, status: 502, error: "agent-server unavailable" };
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (res.ok && body !== null) return { ok: true, body: body as RecallPreviewResult };
+  const errBody = body && typeof body === "object" ? (body as { error?: string; detail?: string }) : undefined;
+  return { ok: false, status: res.status, error: errBody?.error ?? `HTTP ${res.status}`, body: errBody };
+}
