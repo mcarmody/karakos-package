@@ -326,9 +326,12 @@ authenticate_claude_unattended() {
     CLAUDE_OAUTH_TOKEN=$(get_state claude_oauth_token)
     if [ -n "$CLAUDE_OAUTH_TOKEN" ]; then
         log "Using claude_oauth_token from the answers file"
-        # docker-compose.yml bind-mounts these; a missing file would become a directory
-        mkdir -p "$HOME/.claude"
-        [ -e "$HOME/.claude.json" ] || echo '{}' > "$HOME/.claude.json"
+        # docker-compose.yml bind-mounts these; a missing file would become a directory.
+        # A Mac without Docker mounts nothing, and the account's own Claude files stay as they are.
+        if [ "$NATIVE" != 1 ] || [ "$(uname -s)" != "Darwin" ]; then
+            mkdir -p "$HOME/.claude"
+            [ -e "$HOME/.claude.json" ] || echo '{}' > "$HOME/.claude.json"
+        fi
     elif [ -d "$HOME/.claude" ] && [ -e "$HOME/.claude.json" ]; then
         log "Using the existing claude login in $HOME/.claude"
     else
@@ -507,6 +510,13 @@ main() {
     SESSION_SECRET=$(openssl rand -hex 32)
     DASHBOARD_PASSWORD=$(openssl rand -base64 16)
 
+    # An installer that was asked to open the dashboard to the home network says
+    # so here. Anything but these two values keeps it on this computer.
+    local dashboard_bind=127.0.0.1
+    case "${KARAKOS_DASHBOARD_BIND:-}" in
+        0.0.0.0|127.0.0.1) dashboard_bind="$KARAKOS_DASHBOARD_BIND" ;;
+    esac
+
     # Create .env file
     log "Generating configuration files..."
 
@@ -545,7 +555,7 @@ WORKSPACE_ROOT=/workspace
 
 # Network
 DASHBOARD_PORT=3000
-DASHBOARD_BIND=127.0.0.1
+DASHBOARD_BIND=$dashboard_bind
 AGENT_SERVER_PORT=18791
 TZ=UTC
 
@@ -752,6 +762,12 @@ for _a in "$@"; do
     if [ "$_a" = "--native" ]; then NATIVE=1; else _args+=("$_a"); fi
 done
 set -- ${_args[@]+"${_args[@]}"}
+
+# A Mac's own python3 lacks the libraries that setup needs, and nothing here may
+# depend on Homebrew for them: use the environment that is already prepared.
+if [ "$NATIVE" = 1 ] && [ "$(uname -s)" = "Darwin" ] && [ -x "${SCRIPT_DIR}/.venv/bin/python3" ]; then
+    export PATH="${SCRIPT_DIR}/.venv/bin:${PATH}"
+fi
 
 # Handle --answers FILE / --answers=FILE (KARAKOS_ANSWERS is the env spelling)
 case "${1:-}" in

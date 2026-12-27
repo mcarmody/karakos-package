@@ -56,6 +56,11 @@ def main(argv=None) -> int:
     if argv:
         print(__doc__, file=sys.stderr)
         return 0 if argv[0] in ("-h", "--help") else 2
+    # A launchd job has no "only while not set up" condition of its own
+    # (vm/karakos-setup.service has ConditionPathExists).
+    if (os.environ.get("KARAKOS_SETUP_ONCE") == "1"
+            and (paths.workspace_path() / "config" / ".env").exists()):
+        return 0
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     # aiohttp's own messages can quote a request line, which holds the start token.

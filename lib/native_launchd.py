@@ -32,6 +32,9 @@ def render(home: str, python: str = "python3", path: str | None = None,
     eff_home = userhome if userhome is not None else (os.environ.get("HOME") or str(Path.home()))
     launcher = str(Path(resolved) / "lib" / "native_launch.py")
     log_dir = Path(resolved) / "logs" / "native"
+    # Set by an install that gives its agents a Claude folder of their own. An
+    # upgrade writes these plists again, so it has to be carried along.
+    claude_dir = os.environ.get("CLAUDE_CONFIG_DIR")
 
     plists: dict[str, bytes] = {}
     for name, (_cmd, wd, stop, _extra) in PROGRAMS.items():
@@ -55,6 +58,8 @@ def render(home: str, python: str = "python3", path: str | None = None,
             "StandardOutPath": log_file,
             "StandardErrorPath": log_file,
         }
+        if claude_dir:
+            data["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] = claude_dir
         plists[f"{label}.plist"] = plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=True)
     return plists
 
