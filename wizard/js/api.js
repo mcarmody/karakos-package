@@ -54,6 +54,7 @@ export async function loadSchema() {
     fields: (sec.fields || []).map((f) => ({
       ...f,
       choices: (f.choices || []).map((c) => (Array.isArray(c) ? { value: c[0], label: c[1] } : c)),
+      sublabels: Object.fromEntries((f.sublabels || []).map((s) => (Array.isArray(s) ? [s[0], s[1]] : [s.value, s.label]))),
       show_if: f.show_if && f.show_if.length ? { key: f.show_if[0], values: [].concat(f.show_if[1]) } : null,
     })),
   }));

@@ -85,6 +85,20 @@ def build_env_groups(answers: dict) -> list[tuple[str, list[tuple[str, str]]]]:
             entries.append((field.env, val))
         if entries:
             groups.append((section.title, entries))
+    # Preserve removed/legacy fields that carry an env mapping when present in answers.
+    legacy_entries: list[tuple[str, str]] = []
+    for field in schema.LEGACY_FIELDS:
+        if not field.env:
+            continue
+        raw = answers.get(field.key, "")
+        if raw is None:
+            continue
+        val = _format_field_value(field, str(raw))
+        if val == "" and field.default == "":
+            continue
+        legacy_entries.append((field.env, val))
+    if legacy_entries:
+        groups.append(("Legacy settings", legacy_entries))
     return groups
 
 

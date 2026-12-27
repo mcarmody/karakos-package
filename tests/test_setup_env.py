@@ -191,7 +191,7 @@ def test_env_writer_replaces_existing_and_appends_groups(tmp_path):
     assert "# Home Assistant\n" in text
     assert "# Alerts\n" in text
     assert "# GitHub\n" in text
-    assert "# Network\n" in text
+    assert "# Legacy settings\n" in text
 
     parsed = parse_systemd_env_file(text)
     assert parsed["HOME_LOCATION"] == "Portland, OR"
@@ -207,9 +207,8 @@ def test_env_writer_replaces_existing_and_appends_groups(tmp_path):
 def test_schema_sections_and_links():
     ids = [s.id for s in schema.SECTIONS]
     assert ids == [
-        "basics", "claude", "discord", "agents", "limits",
-        "mail", "calendar", "home_assistant", "alerts", "github",
-        "memory", "network",
+        "about", "assistant", "claude", "discord", "agents",
+        "mail", "calendar", "home_assistant", "alerts", "github", "limits",
     ]
     data = schema.as_json()
     serialized = json.dumps(data)

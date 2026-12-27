@@ -35,6 +35,16 @@ def plain_error(field: schema.Field, message: str) -> str:
         return "Karakos uses that name itself. Choose another."
     if "must differ" in message:
         return "The monitor needs a different name from your assistant."
+    if "is a duplicate" in message:
+        return "That agent name is already used. Choose another."
+    if "leaves nothing usable" in message:
+        return "Use letters or digits in the agent name."
+    if "needs a job" in message:
+        return "Describe what this agent should do."
+    if "needs a name" in message:
+        return "Give this agent a name."
+    if "at most" in message and "characters" in message:
+        return f"Keep this to {schema.FREE_TEXT_MAX} characters or fewer."
     if "'|'" in message:
         return "The character | cannot be used here."
     if "control character" in message:
@@ -106,7 +116,7 @@ class Store:
 
     def filled(self) -> dict:
         """Saved answers over the schema defaults."""
-        out = {f.key: f.default for f in schema.iter_fields() if f.default}
+        out = {f.key: f.default for f in schema.iter_all_fields() if f.default}
         out.update(self.values)
         return out
 
@@ -127,15 +137,29 @@ class Store:
             if field is None:
                 errors[key] = "Unknown setting."
                 continue
+            if field.type == "chips" and isinstance(value, list):
+                if not all(isinstance(x, str) for x in value):
+                    errors[key] = "Choose from the listed options."
+                    continue
+                value = "\n".join(x.strip() for x in value if x.strip())
+            elif field.type == "agents" and isinstance(value, list):
+                value = json.dumps(value) if value else ""
             if isinstance(value, bool) and field.type == "bool":
                 value = "true" if value else "false"
             if not isinstance(value, str):
                 errors[key] = "This value must be text."
                 continue
             value = value.replace("\r\n", "\n")
-            value = value.strip("\n") if field.type == "multiline" else value.strip()
-            if len(value) > MAX_VALUE:
-                errors[key] = "This is too long."
+            if field.type in ("multiline", "chips"):
+                value = value.strip("\n")
+            else:
+                value = value.strip()
+            max_len = schema.FREE_TEXT_MAX if key in sa.FREE_TEXT_FIELDS else MAX_VALUE
+            if len(value) > max_len:
+                errors[key] = (
+                    f"Keep this to {schema.FREE_TEXT_MAX} characters or fewer."
+                    if key in sa.FREE_TEXT_FIELDS else "This is too long."
+                )
                 continue
             accepted[key] = value
 

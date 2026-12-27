@@ -279,5 +279,17 @@ class Run:
 
     def result(self) -> dict:
         env = env_values(self.env_file)
-        return {"dashboard_url": f"http://127.0.0.1:{env.get('DASHBOARD_PORT') or 3000}",
-                "dashboard_password": env.get("DASHBOARD_PASSWORD", "")}
+        failures: list[str] = []
+        fail_file = self.env_file.with_name("extra-agent-failures.json")
+        if fail_file.exists():
+            try:
+                raw = json.loads(fail_file.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    failures = [str(x) for x in raw]
+            except (OSError, ValueError):
+                pass
+        return {
+            "dashboard_url": f"http://127.0.0.1:{env.get('DASHBOARD_PORT') or 3000}",
+            "dashboard_password": env.get("DASHBOARD_PASSWORD", ""),
+            "extra_agent_failures": failures,
+        }
