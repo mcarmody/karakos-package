@@ -298,6 +298,7 @@ To loosen or tighten the default list, edit `permissions.deny` in `config/claude
 |---|---|
 | [QUICKSTART.md](docs/QUICKSTART.md) | Installing for the first time |
 | [VM.md](docs/VM.md) | Managing the macOS Lima VM or Windows WSL2 machine |
+| [SHARED_FOLDERS.md](docs/SHARED_FOLDERS.md) | What happens when an agent asks for a folder of your computer |
 | [SETTINGS.md](docs/SETTINGS.md) | Every installer setting, generated from `lib/settings_schema.py` |
 | [DISCORD_SETUP.md](docs/DISCORD_SETUP.md) | Creating and inviting the bot |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | You want to know how it actually works |

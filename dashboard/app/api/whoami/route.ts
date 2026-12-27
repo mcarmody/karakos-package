@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated, sessionUser, unauthorizedResponse } from "@/lib/api";
-import { allowedAgents, permissionsFor } from "@/lib/permissions";
+import { allowedAgents, canAccessPath, permissionsFor } from "@/lib/permissions";
+import { hasSharedFolders } from "@/lib/sharedFolders";
 
 export const dynamic = "force-dynamic";
 
@@ -27,5 +28,7 @@ export async function GET(request: NextRequest) {
     agents: allowedAgents(perms),
     unrestricted: perms.pages === "*" && perms.agents === "*",
     home: perms.home,
+    // The "Shared folders" entry: only where folders can be shared, for an account that may open Settings.
+    sharedFolders: canAccessPath(perms, "/settings") && hasSharedFolders(),
   });
 }

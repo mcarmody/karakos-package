@@ -40,6 +40,10 @@ const UNRESTRICTED_ONLY = [
 ];
 const unrestrictedOnly = (path: string) => UNRESTRICTED_ONLY.some((p) => path.startsWith(p));
 
+/** Shared folders follow Settings: an account that may not open it gets 403 and sees no folder name. */
+const WITH_SETTINGS = ["/folders", "/api/folders"];
+const needsSettings = (path: string) => WITH_SETTINGS.some((p) => path === p || path.startsWith(`${p}/`));
+
 /**
  * The two login routes an agent's browser calls without a session. Each checks a
  * loopback caller, the Host and the release bearer token itself
@@ -73,7 +77,8 @@ export function middleware(request: NextRequest) {
     }
     const perms = permissionsFor(sessionUser(session));
     // Confined accounts get a hard 403 on every API outside their allowlist.
-    if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname))) {
+    if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname)) ||
+        (needsSettings(pathname) && !canAccessPath(perms, "/settings"))) {
       return forbidden();
     }
     // Agent-ops routes carry the target agent in the path — enforce the
@@ -98,10 +103,11 @@ export function middleware(request: NextRequest) {
   // Confined accounts land on their home page and cannot navigate off
   // their allowlist.
   const perms = permissionsFor(sessionUser(session));
-  if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname))) {
+  if (!canAccessPath(perms, pathname) || (perms.pages !== "*" && unrestrictedOnly(pathname)) ||
+      (needsSettings(pathname) && !canAccessPath(perms, "/settings"))) {
     // A home inside the unrestricted-only pages would redirect to itself.
     const home = homePathFor(perms);
-    return NextResponse.redirect(publicUrl(request, unrestrictedOnly(home) ? "/login" : home));
+    return NextResponse.redirect(publicUrl(request, unrestrictedOnly(home) || needsSettings(home) ? "/login" : home));
   }
 
   return NextResponse.next();

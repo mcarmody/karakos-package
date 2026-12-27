@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import pkg from "@/package.json";
 import { pageAllowed, type PageAllowlist } from "@/lib/permissions";
-import { NAV_GROUPS, type NavGroup } from "./navGroups";
+import { NAV_GROUPS, itemShown, type NavGroup } from "./navGroups";
+import { useWaitingFolders } from "./useFolderNav";
 
 const TONE_STYLE: Record<NavGroup["tone"], React.CSSProperties> = {
   near: {
@@ -24,6 +25,8 @@ export default function MoreClient() {
   // NavClient/TabShelf read. The shelf already hides this tab when /more is
   // off the allowlist; this filter covers a direct visit to /more.
   const [pages, setPages] = useState<PageAllowlist | null>(null);
+  const [sharedFolders, setSharedFolders] = useState(false);
+  const waiting = useWaitingFolders(sharedFolders);
 
   useEffect(() => {
     let live = true;
@@ -33,6 +36,7 @@ export default function MoreClient() {
         if (!live || !d) return;
         setUser(d.user ?? null);
         setPages(d.pages ?? "*");
+        setSharedFolders(d.sharedFolders === true);
       })
       .catch(() => { if (live) setPages("*"); });
     return () => { live = false; };
@@ -43,7 +47,7 @@ export default function MoreClient() {
   // what this account may reach. Middleware enforces; this is courtesy.
   const groups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => pageAllowed(pages, item.href)),
+    items: group.items.filter((item) => pageAllowed(pages, item.href) && itemShown(item, { sharedFolders })),
   })).filter((group) => group.items.length > 0);
   const confined = pages !== null && pages !== "*" && groups.length === 0;
 
@@ -109,6 +113,9 @@ export default function MoreClient() {
                       }}
                     >
                       <span>{item.label}</span>
+                      {item.needs === "sharedFolders" && waiting > 0 && (
+                        <span style={{ fontSize: 12, fontWeight: 700 }}>{waiting} waiting</span>
+                      )}
                       {item.detail && (
                         <span style={{ fontSize: 12, opacity: 0.55 }}>{item.detail}</span>
                       )}
