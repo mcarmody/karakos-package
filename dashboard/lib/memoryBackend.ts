@@ -188,10 +188,12 @@ export function parseMemoryFilter(
   return { ok: true, query: out.toString(), filter };
 }
 
-async function getJson<T>(path: string, init: RequestInit = {}): Promise<MemoryResult<T>> {
+const requestInit = (): RequestInit => ({ cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+
+async function readJson<T>(request: Promise<Response>): Promise<MemoryResult<T>> {
   let res: Response;
   try {
-    res = await agentFetch(path, { ...init, cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await request;
   } catch {
     return { ok: false, status: 502, error: "agent-server unavailable" };
   }
@@ -204,6 +206,10 @@ async function getJson<T>(path: string, init: RequestInit = {}): Promise<MemoryR
   if (res.ok && body !== null) return { ok: true, body: body as T };
   const errBody = body && typeof body === "object" ? (body as { error?: string; detail?: string }) : undefined;
   return { ok: false, status: res.status, error: errBody?.error ?? `HTTP ${res.status}`, body: errBody };
+}
+
+function getJson<T>(path: string): Promise<MemoryResult<T>> {
+  return readJson<T>(agentFetch(path, requestInit()));
 }
 
 const withQuery = (path: string, query?: string) => (query ? `${path}?${query}` : path);
@@ -269,8 +275,11 @@ export const fetchEntity = (id: number | string) => getJson<EntityDetail>(`/grap
 export const fetchGraphMap = () => getJson<GraphMap>("/graph/map?include_private=1");
 
 export const fetchRecallPreview = (message: string) =>
-  getJson<RecallPreviewResult>("/graph/recall-preview", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, include_private: true }),
-  });
+  readJson<RecallPreviewResult>(
+    agentFetch("/graph/recall-preview", {
+      ...requestInit(),
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, include_private: true }),
+    })
+  );
