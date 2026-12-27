@@ -1,0 +1,170 @@
+name: macOS Native
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "lib/native_launch.py"
+      - "lib/native_launchd.py"
+      - "lib/native_units.py"
+      - "lib/procinfo.py"
+      - "lib/procreap.py"
+      - "lib/build_run.py"
+      - "bin/native-service.sh"
+      - "bin/native-install.sh"
+      - "bin/native-upgrade.sh"
+      - "bin/native-self-upgrade.sh"
+      - "bin/self-reload.sh"
+      - "bin/build-runner.sh"
+      - "install.sh"
+      - "setup.sh"
+      - ".github/workflows/macos-native.yml"
+  workflow_dispatch:
+
+jobs:
+  macos-native:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install stub claude and throwaway config
+        run: |
+          mkdir -p "$RUNNER_TEMP/stub-bin"
+          cat > "$RUNNER_TEMP/stub-bin/claude" <<'EOF'
+          #!/bin/sh
+          echo "claude 0.0.0-stub"
+          EOF
+          chmod +x "$RUNNER_TEMP/stub-bin/claude"
+          echo "$RUNNER_TEMP/stub-bin" >> "$GITHUB_PATH"
+
+          mkdir -p config
+          cat > config/.env <<'EOF'
+          AGENT_SERVER_TOKEN=ci-dummy-agent-token-00000000
+          SESSION_SECRET=ci-dummy-session-secret-0000000000000000
+          DASHBOARD_PASSWORD=ci-dummy-dashboard-password
+          DASHBOARD_PORT=3000
+          DASHBOARD_BIND=127.0.0.1
+          AGENT_SERVER_PORT=18791
+          SYSTEM_NAME=ci-test
+          OWNER_NAME=tester
+          TZ=UTC
+          EOF
+          chmod 600 config/.env
+
+          pip install -q pyyaml
+          python3 lib/registry.py init --workspace "$PWD" \
+            --primary-id main --primary-name Main \
+            --monitor-id monitor --monitor-name Monitor \
+            --monitor-template agents/templates/monitor.md \
+            --primary-model sonnet --monitor-model haiku \
+            --channel general
+
+          mkdir -p agents/main/persona agents/main/inbox agents/main/journal
+          mkdir -p agents/monitor/persona agents/monitor/inbox agents/monitor/journal
+          cp agents/templates/primary.md agents/main/SYSTEM_PROMPT.md
+          cp agents/templates/monitor.md agents/monitor/SYSTEM_PROMPT.md
+          echo '{"server_id":"0","channels":{"general":{"id":"0"},"signals":{"id":"0"}}}' > config/channels.json
+
+      - name: Run native-install.sh
+        run: bash bin/native-install.sh
+
+      - name: Verify loopback services, respawn, restart and uninstall
+        run: |
+          set -euo pipefail
+          DOMAIN="gui/$(id -u)"
+          if ! launchctl print "$DOMAIN" >/dev/null 2>&1; then
+            DOMAIN="user/$(id -u)"
+          fi
+
+          # Relay without a real Discord token may exit; assert only that it is loaded.
+          launchctl print "$DOMAIN/org.karakos.relay" >/dev/null
+
+          # Wait for agent-server and dashboard to answer on loopback.
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18791/health >/dev/null 2>&1 && \
+               curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ | grep -qE '^(200|301|302|307|308)$'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18791/health
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/)
+          echo "dashboard HTTP $code"
+          echo "$code" | grep -qE '^(200|301|302|307|308)$'
+
+          # Kill agent-server and verify launchd starts it again with a new pid.
+          old_pid=$(launchctl print "$DOMAIN/org.karakos.agent-server" | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          echo "agent-server old pid: $old_pid"
+          test -n "$old_pid"
+          kill "$old_pid"
+          new_pid=""
+          for i in $(seq 1 40); do
+            new_pid=$(launchctl print "$DOMAIN/org.karakos.agent-server" | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | head -n 1 || true)
+            if [ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "agent-server new pid: $new_pid"
+          test -n "$new_pid" && test "$new_pid" != "$old_pid"
+
+          # Restart and verify agent-server responds again.
+          bash bin/native-service.sh restart
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18791/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18791/health
+
+          # Uninstall and verify no org.karakos job and no plist remain.
+          bash bin/native-service.sh uninstall
+          if launchctl list | grep -q 'org\.karakos\.'; then
+            echo "ERROR: org.karakos job still loaded after uninstall" >&2
+            launchctl list | grep 'org\.karakos\.' >&2
+            exit 1
+          fi
+          remaining=$(find "$HOME/Library/LaunchAgents" -maxdepth 1 -name 'org.karakos.*.plist' 2>/dev/null || true)
+          if [ -n "$remaining" ]; then
+            echo "ERROR: plist remains after uninstall: $remaining" >&2
+            exit 1
+          fi
+
+      - name: Check logs hold no .env values
+        if: failure()
+        id: check_logs
+        run: |
+          if [ ! -d logs/native ]; then
+            echo "clean=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          while IFS='=' read -r k v; do
+            case "$k" in ''|\#*) continue ;; esac
+            if [ -n "$v" ] && grep -Fq -- "$v" logs/native/*.log 2>/dev/null; then
+              echo "WARNING: log contains value for $k; refusing to upload logs/native/" >&2
+              echo "clean=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < config/.env
+          echo "clean=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload native logs on failure
+        if: failure() && steps.check_logs.outputs.clean == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-logs
+          path: logs/native/

@@ -150,10 +150,32 @@ set -m
 (
     while [[ ! -e "$DIR/go" ]]; do sleep 0.05; done
     cd "$WORK" || exit 97
-    exec timeout "$T" claude -p "$PROMPT" \
-        --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
-        --allowedTools "$TOOLS" --output-format stream-json --verbose \
-        --dangerously-skip-permissions --max-budget-usd "$COST"
+    if command -v timeout >/dev/null 2>&1; then
+        exec timeout "$T" claude -p "$PROMPT" \
+            --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
+            --allowedTools "$TOOLS" --output-format stream-json --verbose \
+            --dangerously-skip-permissions --max-budget-usd "$COST"
+    else
+        exec python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+cmd = sys.argv[2:]
+p = subprocess.Popen(cmd)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        p.terminate()
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    sys.exit(124)
+' "$T" claude -p "$PROMPT" \
+            --model "$MODEL" --max-turns 200 --system-prompt "$SYSTEM" \
+            --allowedTools "$TOOLS" --output-format stream-json --verbose \
+            --dangerously-skip-permissions --max-budget-usd "$COST"
+    fi
 ) </dev/null >"$DIR/stream.jsonl" 2>"$DIR/claude.err" &
 CPID=$!
 MYPG=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')

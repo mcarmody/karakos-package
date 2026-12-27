@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Native install on macOS 13+ (Apple silicon and Intel) with launchd: `lib/native_launch.py`, `lib/native_launchd.py`, `bin/native-service.sh`, updated `bin/native-install.sh`, `bin/native-upgrade.sh`, `bin/native-self-upgrade.sh`, `bin/self-reload.sh`, `install.sh --native`, `setup.sh --native`, and `.github/workflows/macos-native.yml`.
+
 - **Default changed:** agents may edit their own settings and programs (`config/`, `bin/relay.py`, `bin/agent-server.py`, `bin/scheduler.py`, `bin/entrypoint.sh`, `Dockerfile`), and each edit is logged. Only secrets, logins and the rules that guard them stay blocked. The guard also refuses to delete, move or overwrite those through their folder. To keep the old limits, restore the previous `config/protected-paths.json`
 - Dashboard on native, macOS and Windows installs: chat replies, History and Costs now read the database where the agent server writes it (`data/memory/agent-server.db`). They looked in `~/.karakos/data`, which only a manual setting corrected. Costs also shows the limits you set (`COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT`)
 - Agents may read a protected file with `sed`; only editing in place (`-i`) is refused

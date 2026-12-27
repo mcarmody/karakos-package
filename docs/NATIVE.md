@@ -102,3 +102,34 @@ bin/native-bootstrap.sh
 ```
 
 The copy runs as root inside a throwaway container and the files are then `chown`ed to the user who ran the script, so the host uid does not have to match the image's. The script refuses to run while the container is up or when `data/`, `logs/` or `inbox/` already hold files; `--move-aside` renames such a directory to `<dir>.pre-native.<time>` first (a stale `data/build-queue.db` from an earlier host run is the usual case). It never deletes the volumes (`config_karakos-data`, `config_karakos-logs`, `config_karakos-inbox` for the default project): keep them, and the stopped container, for a day on native before removing them. To roll back, start the container again.
+
+## Local install on a Mac
+
+macOS 13 or newer (Apple silicon or Intel) can run Karakos directly under launchd, without a VM or Docker. It installs for the current account only, creates no account, uses no `sudo`, and writes plists only under `~/Library/LaunchAgents`.
+
+Prerequisites: Python 3.11 or 3.12, `git`, `node` and `npm`, and the Claude CLI (`claude`) on `PATH`. If any is missing, `install.sh --native` and `setup.sh --native` name the missing item and stop without installing anything.
+
+### Install, status, stop, uninstall
+
+```bash
+bash install.sh --native          # clone, run setup wizard, install and start launchd jobs
+bin/native-service.sh status      # print state and pid for each org.karakos.* job
+bin/native-service.sh stop        # unload all jobs and wait for them to exit
+bin/native-service.sh restart     # stop then start
+bin/native-service.sh uninstall   # stop jobs and remove only this checkout's plists
+```
+
+Logs go to `logs/native/<program>.log`. `lib/native_launchd.py` writes one plist per program (`org.karakos.<program>.plist`, mode `0600`) that runs `lib/native_launch.py` to load `config/agent-ids.filtered` and `config/.env` at start, so no value from `config/.env` is placed in the plist. `uninstall` leaves `data/`, `config/` and the checkout in place and prints their paths.
+
+### What to know
+
+- **Account reach.** The agent runs as your macOS account and can reach whatever that account can reach (files, apps, credentials).
+- **Sleep.** A Mac that sleeps stops answering until it wakes.
+- **Sign-in required.** The services start when this account signs in. After a restart, nothing runs until this account signs in.
+
+### Installing under another account
+
+To isolate Karakos from your daily account, create a separate standard user with the system's own tools, sign in as that user, and run the installer from that session:
+
+- **macOS:** Create the account in System Settings (Users & Groups) or with `sysadminctl`. Sign in to that account (fast user switching or a fresh login), install Python 3.11 or 3.12, git, node and the Claude CLI for it, and run `bash install.sh --native` inside that account. That account must stay signed in for the launchd services to run.
+- **Linux:** Create the account with `useradd` or `adduser`, switch to or sign in as that account, run `bash install.sh --native` there, and enable lingering with `sudo loginctl enable-linger <user>` so its systemd user units keep running after logout.

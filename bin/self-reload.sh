@@ -30,10 +30,29 @@ if [[ ! "$AGENT" =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 export AGENT_SERVER_TOKEN
+export AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-18791}"
 unit="karakos-self-reload-$(date +%s)"
-systemd-run --user --on-active=15s --unit="$unit" \
-    --setenv=AGENT_SERVER_TOKEN \
-    --setenv=AGENT_SERVER_PORT="${AGENT_SERVER_PORT:-18791}" \
-    /bin/bash -c "curl -fsS -X POST -H \"Authorization: Bearer \$AGENT_SERVER_TOKEN\" http://127.0.0.1:\${AGENT_SERVER_PORT:-18791}/agents/$AGENT/reload" \
-    >/dev/null
+if [[ "$(uname -s)" == Darwin* ]]; then
+    WS="${KARAKOS_HOME:-${WORKSPACE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}"
+    mkdir -p "$WS/logs/native"
+    python3 - "$AGENT" "$WS/logs/native/${unit}.log" <<'PYEOF'
+import os, subprocess, sys
+agent, log_path = sys.argv[1], sys.argv[2]
+with open(log_path, "ab") as log_f:
+    subprocess.Popen(
+        ["/bin/bash", "-c",
+         'sleep 15 && exec curl -fsS -X POST -H "Authorization: Bearer $AGENT_SERVER_TOKEN" '
+         '"http://127.0.0.1:${AGENT_SERVER_PORT:-18791}/agents/$1/reload"',
+         "_", agent],
+        stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f,
+        env=dict(os.environ), start_new_session=True, close_fds=True,
+    )
+PYEOF
+else
+    systemd-run --user --on-active=15s --unit="$unit" \
+        --setenv=AGENT_SERVER_TOKEN \
+        --setenv=AGENT_SERVER_PORT="$AGENT_SERVER_PORT" \
+        /bin/bash -c "curl -fsS -X POST -H \"Authorization: Bearer \$AGENT_SERVER_TOKEN\" http://127.0.0.1:\${AGENT_SERVER_PORT:-18791}/agents/$AGENT/reload" \
+        >/dev/null
+fi
 echo "$unit"

@@ -1,0 +1,32 @@
+[Unit]
+Description=Karakos agent-server
+After=network-online.target
+Wants=network-online.target
+PartOf=karakos.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/karakos
+Environment=HOME=/home/example
+# EnvironmentFile= wins over Environment=, so ExecStart sets the root through env(1) too.
+Environment=WORKSPACE_ROOT=/opt/karakos
+Environment=KARAKOS_HOME=/opt/karakos
+Environment="PATH=/opt/karakos/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-/opt/karakos/config/agent-ids.filtered
+EnvironmentFile=-/opt/karakos/config/.env
+ExecStartPre=-/opt/karakos/.venv/bin/python /opt/karakos/lib/env_ids.py --src /opt/karakos/config/agent-ids.conf --out /opt/karakos/config/agent-ids.filtered --env /opt/karakos/config/.env
+ExecStart=/usr/bin/env WORKSPACE_ROOT=/opt/karakos KARAKOS_HOME=/opt/karakos /opt/karakos/.venv/bin/python /opt/karakos/bin/agent-server.py
+# Restart=always, not on-failure: a clean return from main() is exit 0 and must
+# still restart, as supervisord's autorestart=true does. The backoff (systemd
+# 254+) keeps a hard-down dependency at boot from becoming a tight loop without
+# ever parking the unit in `failed`.
+Restart=always
+RestartSec=2
+RestartSteps=8
+RestartMaxDelaySec=300
+KillSignal=SIGTERM
+TimeoutStopSec=45
+SyslogIdentifier=karakos-agent-server
+
+[Install]
+WantedBy=karakos.target

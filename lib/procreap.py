@@ -46,7 +46,9 @@ def snapshot_tree(root_pid):
         root_pid = int(root_pid)
     except (TypeError, ValueError):
         return snap
-    if root_pid <= 1 or _comm(root_pid) in INIT_COMMS or root_pid in _ancestors():
+    if root_pid <= 1 or not procinfo.PROC.is_dir():
+        return snap
+    if _comm(root_pid) in INIT_COMMS or root_pid in _ancestors():
         return snap
     try:
         for p in [int(root_pid)] + procinfo.walk_tree(root_pid):
@@ -59,6 +61,8 @@ def snapshot_tree(root_pid):
 
 
 def _same(pid, st):
+    if st is None:
+        return False
     return procinfo.starttime(pid) == st and procinfo.proc_state(pid) not in (None, "Z")
 
 
