@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- An answer that an agent writes both before and after a tool call goes out once, text on the two sides of a tool call is separated by a blank line, and a subagent's own text is no longer part of the answer. This applies to Discord, the dashboard and `hive_call`
 - A Discord mention reaches the agent with its name, `<@123…> (@Name)`, in the message, the lines before it, a quoted message and an edit; it was the bare id
 - Log times carry their UTC offset (`2026-12-28 00:46:24,123 -0800`), so they can be compared with Discord and queue times. New `lib/logfmt.py`. A script of your own that reads the time at the start of a line in `logs/` must accept the offset
 - A refused read of the website login store says which argument matched, and that a search can be pointed at a folder inside `data/` or `config/` instead

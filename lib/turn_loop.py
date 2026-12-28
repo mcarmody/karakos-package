@@ -575,6 +575,8 @@ async def read_events(
             state.log.warning(f"turn card unavailable for {shard}: {type(e).__name__}")
 
     final_text = ""
+    said: set = set()        # text blocks already in final_text, stripped
+    text_break = False       # a tool ran, or a user line came in, since the last block
     metadata = {}
     last_posted_chunk = ""
     rejected_rl_info = None  # last rate_limit_event with status=rejected this turn
@@ -628,6 +630,7 @@ async def read_events(
             # count. A control_response answers an interrupt request.
             if event_type == "user" and event.get("isReplay"):
                 awaiting_start = False
+                text_break = True
                 await _on_replay(state, shard, batch, event, msg_ids)
                 await state.hooks.fire("on_event", shard, event)
                 continue
@@ -703,9 +706,20 @@ async def read_events(
                     elif btype == "text":
                         text = block.get("text", "")
                         if text:
-                            final_text += text
-                            state.response_buffers[shard] = final_text
-                            got_text = True
+                            # The answer is what the agent itself wrote: a
+                            # subagent's text is not part of it, and a block it
+                            # repeats after a tool call goes in once.
+                            if (event.get("parent_tool_use_id") is None
+                                    and text.strip() not in said):
+                                if final_text and text_break:
+                                    final_text = final_text.rstrip() + "\n\n" + text.lstrip()
+                                else:
+                                    final_text += text
+                                text_break = False
+                                if text.strip():
+                                    said.add(text.strip())
+                                state.response_buffers[shard] = final_text
+                                got_text = True
                             in_empty_think_burst = False
                             if stream_to_channel and channel_id != "0":
                                 # TODO: Implement chunked streaming
@@ -720,6 +734,7 @@ async def read_events(
                                 event_seq += 1
                                 await state.write_turn_event(msg_ids, event_seq, "interstitial", stripped)
                     elif btype == "tool_use":
+                        text_break = True
                         tool_name = block.get("name", "unknown")
                         state.log.info(f"{shard} called tool: {tool_name}")
                         in_empty_think_burst = False
