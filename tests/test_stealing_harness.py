@@ -190,8 +190,11 @@ def test_waiting_rows_stolen_together_in_order(harness):
         async with h:
             await start_busy(h)
             await asyncio.sleep(0.1)
-            await h.send("a", "X2", channel_id="2")
-            await h.send("a", "X3", channel_id="2")
+            # Both rows are queued before the one wake. Two sends could age X2 past
+            # the steal floor before X3 arrived, splitting them into two batches.
+            await asyncio.to_thread(insert, h, "a", "X2", channel_id="2")
+            await asyncio.to_thread(insert, h, "a", "X3", channel_id="2")
+            wake(h, "a", "2")
             await h.wait_idle("a-2", timeout=6)
             await h.wait_idle("a", timeout=8)
 
