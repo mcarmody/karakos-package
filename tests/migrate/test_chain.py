@@ -519,3 +519,16 @@ def test_host_side_keeps_interpolated_defaults_whole():
     assert _host_side("${DASHBOARD_PORT:-3000}:${DASHBOARD_PORT:-3000}") == "${DASHBOARD_PORT:-3000}"
     assert _host_side("127.0.0.1:${AGENT_SERVER_PORT:-18791}:${AGENT_SERVER_PORT:-18791}") == "127.0.0.1:${AGENT_SERVER_PORT:-18791}"
     assert _host_side("8080:3000") == "8080"
+
+
+def test_read_old_ignores_other_services_ports(tmp_path):
+    from lib.migrate import compose
+    (tmp_path / "docker-compose.yml").write_text(
+        'services:\n'
+        '  karakos:\n'
+        '    ports:\n'
+        '      - "${DASHBOARD_PORT:-3000}:${DASHBOARD_PORT:-3000}"\n'
+        '  steel:\n'
+        '    ports:\n'
+        '      - "127.0.0.1:${STEEL_PORT:-3300}:3000"\n')
+    assert compose.read_old(tmp_path)["ports"]["dashboard"] == "${DASHBOARD_PORT:-3000}"

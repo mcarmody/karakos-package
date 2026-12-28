@@ -70,7 +70,8 @@ def read_old(config_dir) -> dict:
         name = m.group(1).strip("\"'") if m else None
     ports = {}
     svc = (doc.get("services") or {}) if isinstance(doc, dict) else {}
-    for s in svc.values():
+    # Only the karakos service: the browser service's "...:3000" is not the dashboard.
+    for s in ([svc["karakos"]] if "karakos" in svc else svc.values()):
         for p in (s or {}).get("ports") or []:
             host = _host_side(str(p))
             if "AGENT_SERVER_PORT" in str(p) or "18791" in str(p):
