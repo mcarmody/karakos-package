@@ -14,6 +14,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A Discord mention reaches the agent with its name, `<@123…> (@Name)`, in the message, the lines before it, a quoted message and an edit; it was the bare id
+- Log times carry their UTC offset (`2026-12-28 00:46:24,123 -0800`), so they can be compared with Discord and queue times. New `lib/logfmt.py`. A script of your own that reads the time at the start of a line in `logs/` must accept the offset
+- A refused read of the website login store says which argument matched, and that a search can be pointed at a folder inside `data/` or `config/` instead
 - Native install on macOS: an account that is not signed in at the screen (SSH only) is told so at the start, in place of `Bootstrap failed: 5: Input/output error` at the end. When `python3` is a version that does not fit, the installer takes `python3.12` or `python3.11` from `PATH`, and otherwise says how to get one
 - macOS virtual machine: a folder request can be answered from a phone or another computer, with a passkey. **Answer from another device…** in the menu takes your `https://` address (Tailscale Serve or a proxy of your own), checks it and adds devices with a code to scan; the waiting card in Discord then has the link **Answer with passkey** (`docs/APPROVE_ELSEWHERE.md`)
 - Dashboard on a new installation: messages typed in `#general` reach the agent that `agents.yaml` gives the channel to (they were refused with "Forbidden"), Costs and its conversations load again, and the dashboard, `bin/kara` and `bin/cost-report.sh` follow `AGENT_SERVER_PORT`. A channel without an agent can be read, and says so

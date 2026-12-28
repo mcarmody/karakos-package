@@ -46,7 +46,8 @@ sandbox. A command that builds the file name at run time (`"log""ins-key"`, `bas
 whole workspace through a verb other than rg/grep/egrep/fgrep/ag/ack.
 
 The deny is logged to logs/blocked-logins-read.jsonl as {ts, rule, tool, agent_id, agent_type}:
-never the command text and never a path.
+never the command text and never a path. The refusal itself names the argument that matched, so a
+search that was refused for its folder can be narrowed.
 
 Tests: tests/test_block_logins_read.py.
 """
@@ -71,6 +72,8 @@ REASON = (
     "Use the Logins screen in the dashboard, or ask the person who owns the login. "
     "The dashboard reads these files; a session never does."
 )
+
+TEXT_CAP = 200  # characters of the caller's own argument quoted back in a refusal
 
 P_NAMES = ("logins.db", "logins-key", "logins-release-token")
 SAFE_VERBS = {"ls", "stat", "test", "[", "[[", "getfacl", "namei"}
@@ -359,6 +362,12 @@ def shell_dash_c_payload(seg):
 # --- the checks ---
 
 
+def clip(text: str) -> str:
+    """The caller's own argument on one line, short enough to quote."""
+    text = " ".join(text.split())
+    return text if len(text) <= TEXT_CAP else text[:TEXT_CAP] + "..."
+
+
 def first_word(seg: str) -> str:
     toks = strip_wrappers(seg).split()
     return toks[0].rsplit("/", 1)[-1] if toks else ""
@@ -393,7 +402,7 @@ def glob_hits(pat_raw: str, cwd: str, g: Guarded):
 
 
 def check_command(cmd: str, cwd: str, depth: int = 0):
-    """Return the rule name that denies cmd (or anything it executes), else None."""
+    """Return (rule name, what matched) when cmd (or anything it executes) is denied, else None."""
     if depth > MAX_DEPTH or not cmd.strip():
         return None
     g = Guarded()
@@ -403,11 +412,14 @@ def check_command(cmd: str, cwd: str, depth: int = 0):
     text = expand_home(cmd)
 
     # R2: a protected directory and a protected name in the same text (quotes and heredoc bodies included).
-    if _DIR_TEXT.search(text) and any(n in text for n in P_NAMES) and not all_safe:
-        return "R2"
+    named = next((n for n in P_NAMES if n in text), None)
+    where = _DIR_TEXT.search(text)
+    if where and named and not all_safe:
+        return "R2", f"the command text holds both `{where.group(0).strip()}` and `{named}`"
     # R3: the absolute realpath of a protected file in the text.
-    if not all_safe and any(f in text for f in g.files):
-        return "R3"
+    full = None if all_safe else next((f for f in sorted(g.files) if f in text), None)
+    if full:
+        return "R3", f"the command text holds `{full}`"
 
     for seg, verb in zip(segments, firsts):
         # R1: tokens that resolve to a protected file or directory.
@@ -432,11 +444,12 @@ def check_command(cmd: str, cwd: str, depth: int = 0):
                     file_hit = is_protected_file(rp, g)
                     dir_hit = rp in g.dirs
                     if rp in g.parents and verb in SEARCH_VERBS:
-                        return "R1"
+                        return "R1", (f"the argument `{clip(c)}` is a folder that holds these files; "
+                                      "search a folder or file inside it instead")
                 if file_hit and (redirected or verb not in SAFE_VERBS):
-                    return "R1"
+                    return "R1", f"the argument `{clip(c)}` is one of these files"
                 if dir_hit and (redirected or verb not in DIR_VERBS):
-                    return "R1"
+                    return "R1", f"the argument `{clip(c)}` is the folder that holds the keys"
         # R4: whatever the segment executes.
         for sub in extract_substitutions(seg):
             hit = check_command(sub, cwd, depth + 1)
@@ -457,6 +470,7 @@ def check_command(cmd: str, cwd: str, depth: int = 0):
 
 
 def decide(hook_input: dict):
+    """(rule, what matched) for a denied call, else None."""
     tool = hook_input.get("tool_name")
     tin = hook_input.get("tool_input") or {}
     cwd = str(hook_input.get("cwd") or "")
@@ -467,7 +481,7 @@ def decide(hook_input: dict):
     if field:
         raw = tin.get(field)
         if isinstance(raw, str) and raw and path_denied(raw, cwd, tool):
-            return "path"
+            return "path", f"`{field}` is `{clip(raw)}`"
     return None
 
 
@@ -479,10 +493,11 @@ def main() -> int:
     if not isinstance(hook_input, dict):
         return 0
     try:
-        rule = decide(hook_input)
+        hit = decide(hook_input)
     except Exception:
         return 0  # fail open on anything unexpected; this guard must never wedge a session
-    if rule:
+    if hit:
+        rule, what = hit
         try:
             log = LOG or Path(workspace()) / "logs" / LOG_NAME
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -500,7 +515,7 @@ def main() -> int:
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": REASON,
+                "permissionDecisionReason": f"{REASON} What matched: {what}.",
             }
         }))
     return 0

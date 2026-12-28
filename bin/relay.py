@@ -18,6 +18,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib")))
 from paths import workspace_root  # noqa: E402
+from logfmt import OffsetFormatter  # noqa: E402
 import re
 import subprocess
 import sys
@@ -189,6 +190,27 @@ def safe_attachment_name(filename: str, index: int) -> str:
     return f"{index}-{cleaned}"
 
 
+def name_mentions(text: str, message) -> str:
+    """`<@123>` as `<@123> (@Name)`, for the text an agent reads.
+
+    Discord sends a mention as an id only. The token stays, so the agent can use it
+    to mention that person; a mention whose name the message does not carry is left
+    as it is."""
+    names = {}
+    for kind, attr in (("", "mentions"), ("&", "role_mentions")):
+        for m in getattr(message, attr, None) or []:
+            name = getattr(m, "display_name", None) or getattr(m, "name", None)
+            if name:
+                names[(kind, str(getattr(m, "id", "")))] = identity.label(name, None)
+
+    def named(match):
+        token = match.group(0)
+        name = names.get(("&" if token[2] == "&" else "", token.strip("<@!&>")))
+        return f"{token} (@{name})" if name else token
+
+    return _MENTION_RE.sub(named, text or "")
+
+
 REPLY_CONTEXT_MAX_CHARS = 1000
 
 
@@ -211,7 +233,7 @@ def format_reply_context(target, max_chars: int = REPLY_CONTEXT_MAX_CHARS) -> st
     if target is None or author is None:
         return "[In reply to a message that is no longer available]"
     name = getattr(author, "display_name", None) or getattr(author, "name", None) or "unknown"
-    text = (getattr(target, "content", None) or "").strip()
+    text = name_mentions(getattr(target, "content", None), target).strip()
     if not text:
         atts = getattr(target, "attachments", None) or []
         text = ("[attachments: " + ", ".join(a.filename for a in atts) + "]") if atts else "[no text content]"
@@ -595,11 +617,11 @@ handler = RotatingFileHandler(
     maxBytes=10 * 1024 * 1024,
     backupCount=7
 )
-handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+handler.setFormatter(OffsetFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
 log.addHandler(handler)
 
 console = logging.StreamHandler()
-console.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+console.setFormatter(OffsetFormatter("%(asctime)s [%(levelname)s] %(message)s"))
 log.addHandler(console)
 
 # Global state
@@ -1124,7 +1146,7 @@ class DiscordAdapter(discord.Client):
         # keep answering in, and that is only knowable from our own traffic.
         if message.author == self.user:
             self.channel_context.note(message.channel.id, message.id, message.author.display_name,
-                                      message.content, author_id=message.author.id)
+                                      name_mentions(message.content, message), author_id=message.author.id)
             self.reply_gate.note_agent_post(message.channel.id)
             own_name, _ = self.resolve_channel(message.channel)
             own_cfg = (channels_config.get("channels", {}).get(own_name) or {}) if own_name else {}
@@ -1168,7 +1190,7 @@ class DiscordAdapter(discord.Client):
         if webhook_id and chat_mirror.is_own_webhook(webhook_id, self.webhook_store.own_ids()):
             self.channel_context.note(
                 message.channel.id, message.id, message.author.display_name,
-                message.content, author_id=message.author.id)
+                name_mentions(message.content, message), author_id=message.author.id)
             self.guest_budget.reset(message.channel.id)   # a person spoke
             return
 
@@ -1209,14 +1231,14 @@ class DiscordAdapter(discord.Client):
             # registered agent's post is shown even when untagged (the answer to a
             # question) and is how an agent's own post resets the window.
             self.channel_context.note(
-                message.channel.id, message.id, message.author.display_name, message.content,
+                message.channel.id, message.id, message.author.display_name, name_mentions(message.content, message),
                 author_id=message.author.id,
                 visible=allowed or message.author.id in discord_id_to_agent)
             if not allowed:
                 return
         else:
             self.channel_context.note(
-                message.channel.id, message.id, message.author.display_name, message.content,
+                message.channel.id, message.id, message.author.display_name, name_mentions(message.content, message),
                 author_id=message.author.id)
             # A human spoke: the bot-to-bot budget refills.
             self.guest_budget.reset(message.channel.id)
@@ -2307,7 +2329,7 @@ class DiscordAdapter(discord.Client):
             if getattr(msg.author, "bot", False):
                 return
             author_id = msg.author.id
-            content = msg.content or content
+            content = name_mentions(msg.content, msg) or content
             try:
                 block = await self.resolve_reply_context(msg)
             except Exception:
@@ -2441,7 +2463,7 @@ class DiscordAdapter(discord.Client):
 
         attachments = await self.download_attachments(message)
 
-        content = message.content
+        content = name_mentions(message.content, message)
         try:
             reply_block = await self.resolve_reply_context(message)
         except Exception as e:

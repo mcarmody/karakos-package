@@ -16,6 +16,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib")))
 from paths import workspace_root  # noqa: E402
+from logfmt import OffsetFormatter  # noqa: E402
 import re
 import sqlite3
 import sys
@@ -35,10 +36,9 @@ MESSAGE_RETENTION_DAYS = int(os.environ.get("MESSAGE_RETENTION_DAYS", "90"))
 TOOL_AUDIT_RETENTION_DAYS = int(os.environ.get("TOOL_AUDIT_RETENTION_DAYS", "30"))
 SUMMARY_RETENTION_COUNT = 30
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] purge-data: %(message)s",
-)
+_console = logging.StreamHandler()
+_console.setFormatter(OffsetFormatter("%(asctime)s [%(levelname)s] purge-data: %(message)s"))
+logging.basicConfig(level=logging.INFO, handlers=[_console])
 log = logging.getLogger(__name__)
 
 

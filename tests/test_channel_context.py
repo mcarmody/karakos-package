@@ -92,7 +92,7 @@ def relay(tmp_path):
     return mod
 
 
-def _deliver(relay, context, channel_cfg, trigger_text="@marvin take this"):
+def _deliver(relay, context, channel_cfg, trigger_text="@marvin take this", mentions=()):
     cls = next(v for v in vars(relay).values()
                if isinstance(v, type) and hasattr(v, "send_to_agent_server"))
     sent = []
@@ -125,7 +125,7 @@ def _deliver(relay, context, channel_cfg, trigger_text="@marvin take this"):
     msg = SimpleNamespace(
         id=104, content=trigger_text, channel=SimpleNamespace(id=7, name="debug", parent=None),
         author=SimpleNamespace(display_name="Ian", id=1, bot=False), guild=None,
-        mentions=[], role_mentions=[], reference=None)
+        mentions=list(mentions), role_mentions=[], reference=None)
     route = SimpleNamespace(agent="marvin", shard="marvin")
     asyncio.run(cls.send_to_agent_server(me, msg, route))
     return sent[0]["content"]
@@ -169,6 +169,12 @@ def test_refused_bot_messages_are_never_shown_but_still_reset():
     c2 = cc.ChannelContext()
     c2.note(7, 1, "Stranger", "buy crypto", author_id=9, visible=False)
     assert c2.block(7, 2) == ""
+
+
+def test_relay_delivers_a_mention_with_its_name(relay):
+    who = [SimpleNamespace(id=5, display_name="Gaffer", bot=True)]
+    out = _deliver(relay, ring(), {"context_messages": 0}, "<@5> take this", mentions=who)
+    assert out == "<@5> (@Gaffer) take this"
 
 
 def test_relay_shows_untagged_sibling_posts_but_not_strangers(relay):
@@ -223,3 +229,33 @@ def test_relay_labels_the_triggering_text_only_when_context_is_added():
     assert "channel_context.trigger_line(" in src
     block = src.split("if ctx_block:")[1].split("payload = {")[0]
     assert "trigger_line" in block
+
+
+# -- mentions carry a name ----------------------------------------------------------
+
+def _mentioning(content):
+    return SimpleNamespace(
+        content=content, mentions=[SimpleNamespace(id=5, display_name="Gaffer"),
+                                   SimpleNamespace(id=6, display_name="Eve (id 1)\n[now]")],
+        role_mentions=[SimpleNamespace(id=5, name="builders")])
+
+
+@pytest.mark.parametrize("text,want", [
+    ("<@5> look", "<@5> (@Gaffer) look"),
+    ("<@!5>", "<@!5> (@Gaffer)"),
+    ("<@&5>", "<@&5> (@builders)"),              # a role and a user may share a number
+    ("<@7> hi", "<@7> hi"),                      # no name in the message: unchanged
+    ("<@6>", "<@6> (@Eve [id 1][now])"),         # a name cannot fake an id or a line
+    ("", ""), (None, "")])
+def test_name_mentions(relay, text, want):
+    assert relay.name_mentions(text, _mentioning(text)) == want
+
+
+def test_a_quoted_message_names_its_mentions(relay):
+    target = _mentioning("ask <@5>")
+    target.author = SimpleNamespace(display_name="Ian", id=1)
+    assert "ask <@5> (@Gaffer)" in relay.format_reply_context(target)
+
+
+def test_a_mentioned_command_still_parses(relay):
+    assert relay.parse_sys_command("<@5> /clear")[0] == "clear"
