@@ -277,6 +277,34 @@ The dashboard serves plain HTTP and is protected by its password.
   runs `conhost.exe --headless wsl.exe -d karakos -u karakos --cd / --exec sleep infinity`
   at logon with no execution time limit.
 
+## Installing under another Windows account
+
+To keep Karakos away from your daily account, install it in a separate one. The
+installer creates no account.
+
+1. In your own account, open **Settings > Accounts > Other users** and add an
+   account. A standard user is enough.
+2. Sign in to the new account and open `KarakosSetup.exe` there. If the PC does
+   not have WSL yet, Windows asks for an administrator's password. If it needs a
+   restart, sign in to the same account afterwards: the setup that goes on after
+   the restart belongs to that account.
+3. Go back to your own account with **Switch user**, not **Sign out**.
+
+What to know:
+
+- **It must stay signed in.** The `Karakos VM` task starts when that account
+  signs in and runs only while it is signed in. After a restart, sign in to it
+  once.
+- **The machine is its own.** WSL keeps a separate list of distributions for each
+  Windows account, so your own account does not see `karakos`, and `.wslconfig`
+  is the new account's too.
+- **One account per PC.** The task name `Karakos VM` and the ports `3000` and
+  `8790` are shared by the whole PC. If Karakos is already in another account,
+  uninstall it there first. That deletes its memory and conversations.
+
+For a Mac or a Linux computer, see
+[Installing under another account](NATIVE.md#installing-under-another-account).
+
 ## Upgrade
 
 ```bash
