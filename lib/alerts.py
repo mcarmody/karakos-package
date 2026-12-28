@@ -91,7 +91,7 @@ def _log_failure(workspace, msg: str) -> None:
         p = Path(workspace) / "logs" / "health-alerts.log"
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "a") as f:
-            f.write(f"{datetime.now().isoformat()} [ERROR] {msg}\n")
+            f.write(f"{datetime.now().astimezone().isoformat()} [ERROR] {msg}\n")
     except OSError:
         pass
 

@@ -13,6 +13,7 @@ import os
 import sys as _sys
 _sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib")))
 from paths import workspace_root  # noqa: E402
+from logfmt import OffsetFormatter  # noqa: E402
 import json
 import time
 import logging
@@ -45,12 +46,12 @@ handler = RotatingFileHandler(
     maxBytes=10 * 1024 * 1024,
     backupCount=7
 )
-handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+handler.setFormatter(OffsetFormatter("%(asctime)s [%(levelname)s] %(message)s"))
 log.addHandler(handler)
 
 # Also log to console
 console = logging.StreamHandler()
-console.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+console.setFormatter(OffsetFormatter("%(asctime)s [%(levelname)s] %(message)s"))
 log.addHandler(console)
 
 def write_health_timestamp():

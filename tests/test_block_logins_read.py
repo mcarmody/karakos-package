@@ -305,3 +305,25 @@ class TestWorkspace:
         assert len(groups) == 1
         assert set(groups[0]["matcher"].split("|")) == {
             "Bash", "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob"}
+
+
+class TestRefusalNamesWhatMatched:
+    @pytest.mark.parametrize("command,part", [
+        ("rg x ~/kp/data", "the argument `~/kp/data` is a folder that holds these files; search a folder"),
+        ("cat notes.txt ~/kp/config/secrets/logins-*", "the argument `~/kp/config/secrets/logins-*` is one of"),
+        ("tar czf x.tgz ~/kp/config/secrets", "the argument `~/kp/config/secrets` is the folder"),
+        ("bash -c 'rg x ~/kp/data'", "the argument `~/kp/data` is a folder"),
+        ("python3 -c \"open('config/secrets/logins-key')\"", "holds both `config/secrets` and `logins-key`"),
+    ])
+    def test_bash(self, env, command, part):
+        reason = bash(env, command)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert reason.startswith(env["hook"].REASON) and part in reason
+
+    def test_path_tool(self, env):
+        out = run(env, {"path": "~/kp/data"}, tool_name="Grep")
+        assert "`path` is `~/kp/data`" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def test_a_long_argument_is_cut_and_never_logged(self, env):
+        out = bash(env, "cat ~/kp/config/secrets/" + "../secrets/" * 60 + "logins-key")
+        assert len(out["hookSpecificOutput"]["permissionDecisionReason"]) < len(env["hook"].REASON) + 350
+        assert "secrets" not in env["hook"].LOG.read_text()

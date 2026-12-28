@@ -172,6 +172,7 @@ link to the right page.
 
 A guard (`system/hooks/block-logins-read.py`) refuses an agent's attempt to read
 the database, the key or the release token with a file tool or a shell command.
+The refusal names the argument that matched.
 It is a guard, not a wall: agents run as the same system user as the dashboard,
 and a command that builds a file name while it runs gets past it. The encryption
 protects a copy of the database that travels without its key, not the machine.
