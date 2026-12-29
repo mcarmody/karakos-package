@@ -310,6 +310,9 @@ assert m["episodes"] == 5 and m["facts"] == 3, m
 assert os.path.exists("data/memory/memory.db.migrated"), "memory.db.migrated missing"
 PY
 if [ -n "$OLD_COOKIE" ]; then
+  # The health check covers the agent server only; the dashboard may still be starting.
+  dashboard_up() { curl -s -o /dev/null "http://127.0.0.1:$DASH_PORT/"; }
+  smoke_wait "new dashboard answering" 60 dashboard_up
   assert_eq "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: karakos_session=$OLD_COOKIE" "http://127.0.0.1:$DASH_PORT/agents")" 200 "old session cookie on the new dashboard"
 fi
 assert_eq "$(sha256sum config/hooks/custom-smoke.sh | cut -d' ' -f1)" "$HOOK_SUM" "custom hook preserved"
