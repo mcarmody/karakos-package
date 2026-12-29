@@ -37,7 +37,7 @@ agents/{name}/
 └── journal/            # Agent-written logs
 ```
 
-Edit `persona/voice.md` to customize how the agent communicates. It outranks `agents/HOUSE_STYLE.md` on register. For a voice that survives a long session, also fill `voice_reminder.md` and `voice_exemplars.md` next to it: the recall hook appends them to every human turn (see "Recall re-injection"). This file is loaded fresh on each session start — no restart needed.
+Edit `persona/voice.md` to customize how the agent communicates. It outranks `agents/HOUSE_STYLE.md` on register. For a voice that survives a long session, also fill `voice_reminder.md` and `voice_exemplars.md` next to it: the recall hook appends them to every human turn (see "Recall re-injection"). `persona/voice.md` is loaded fresh on each session start — no restart needed.
 
 ### Example voice.md
 
@@ -569,6 +569,8 @@ running agent, from `KARAKOS_AGENT`), the hook appends its text under
 picked at random each turn. Persona text in the system prompt fades over a
 long session; a reminder beside the turn does not. Absent files mean no
 reminder, and automated traffic skips it like recall.
+Set `KARAKOS_VOICE_EXEMPLARS` in the agent's registry `env:` entry
+(`config/agents.yaml`). The hook does not inherit it from `config/.env`.
 
 ### Tool permissions (`permissions.allow` / `permissions.deny`)
 
