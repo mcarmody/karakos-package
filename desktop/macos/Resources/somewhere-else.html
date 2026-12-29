@@ -39,12 +39,18 @@ logging the other one out stops Karakos. After a restart, sign in to it again.</
 
 <h2>Another account on a Windows PC</h2>
 <ol>
-  <li>Open Settings, then Accounts, and add the user.</li>
+  <li>Open Settings, then Accounts, then Other users, and add an account. A standard user is enough.</li>
   <li>Sign in to that account.</li>
-  <li>Open <code>KarakosSetup.exe</code> there.</li>
+  <li>Open <code>KarakosSetup.exe</code> there. If the PC does not have WSL yet, Windows asks for an
+    administrator's password. If it then asks for a restart, sign in to this same account
+    afterwards, and setup goes on.</li>
 </ol>
+<p>That account must stay signed in for Karakos to run. Use Switch user to go back to your own;
+signing the other one out stops Karakos. After a restart, sign in to it again.</p>
 <p>The Linux system that Karakos runs in on Windows (WSL) belongs to each account, so the new account
-gets its own.</p>
+gets its own. Install Karakos in one account of the PC only: two would want the same start-up task and
+the same ports. If your own account has it already, uninstall it there first. That deletes its
+memory and conversations.</p>
 
 <h2>A Linux user</h2>
 <p>Do steps 1 to 4 from an account with <code>sudo</code>. The new account cannot do them itself.</p>
