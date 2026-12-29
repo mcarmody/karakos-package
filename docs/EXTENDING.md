@@ -568,7 +568,10 @@ running agent, from `KARAKOS_AGENT`), the hook appends its text under
 `---`, and `KARAKOS_VOICE_EXEMPLARS` (default 2, `0` disables) entries are
 picked at random each turn. Persona text in the system prompt fades over a
 long session; a reminder beside the turn does not. Absent files mean no
-reminder, and automated traffic skips it like recall.
+reminder, and automated traffic skips it like recall. The reminder is cut at
+1500 characters and each exemplar at 600, at a line break. The loader is
+`lib/voice_reminder.py`; its `talker` variant reads `voice_talker.md` and falls
+back to `voice_reminder.md` (the hook uses the plain reminder).
 Set `KARAKOS_VOICE_EXEMPLARS` in the agent's registry `env:` entry
 (`config/agents.yaml`). The hook does not inherit it from `config/.env`.
 
