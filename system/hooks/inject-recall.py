@@ -75,11 +75,10 @@ from __future__ import annotations
 import json
 import math
 import os
-import random
-import re
 import sys as _sys
 _sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../lib")))
 from paths import workspace_root  # noqa: E402
+import voice_reminder  # noqa: E402
 import signal
 import subprocess
 import sys
@@ -197,40 +196,6 @@ def load_graph_recall(prompt_text: str) -> str:
             signal.signal(signal.SIGALRM, old)
 
 
-def _int_opt(name: str, default: int) -> int:
-    try:
-        return max(0, int(os.environ.get(name, default)))
-    except ValueError:
-        return default
-
-
-def load_voice_reminder() -> str:
-    """The agent's voice reminder plus a few random exemplars. Any failure,
-    a missing agent id or a missing file returns "" (never an error)."""
-    agent = os.environ.get("KARAKOS_AGENT", "").strip()
-    if not agent or "/" in agent or agent.startswith("."):
-        return ""
-    try:
-        base = WORKSPACE_ROOT / "agents" / agent
-        reminder = (base / "voice_reminder.md").read_text().strip()
-        if not reminder:
-            return ""
-        parts = [reminder]
-        count = _int_opt("KARAKOS_VOICE_EXEMPLARS", 2)
-        try:
-            raw = (base / "voice_exemplars.md").read_text()
-        except OSError:
-            raw = ""
-        entries = [e.strip() for e in re.split(r"(?m)^---[ \t]*$", raw) if e.strip()]
-        if entries and count:
-            picked = random.sample(entries, min(count, len(entries)))
-            parts.append("Exemplars of the register (take the rhythm, not the words):\n\n"
-                         + "\n\n".join(picked))
-        return "\n\n".join(parts)
-    except OSError:
-        return ""
-
-
 def main() -> int:
     try:
         hook_input = json.load(sys.stdin) if not sys.stdin.isatty() else {}
@@ -245,7 +210,7 @@ def main() -> int:
         return 0
 
     recall = load_recall(prompt_text) if HAS_OVERRIDE else load_graph_recall(prompt_text)
-    voice = load_voice_reminder()
+    voice = voice_reminder.load(os.environ.get("KARAKOS_AGENT", ""), root=WORKSPACE_ROOT)
     blocks = []
     if recall:
         blocks.append(f"[ACTIVE RECALL]\n\n{recall}")

@@ -14,6 +14,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Voice reminder: the text is cut at 1500 characters and each exemplar at 600, at a line break. The loader moved to `lib/voice_reminder.py`, which also has a `talker` variant (`voice_talker.md`, else `voice_reminder.md`)
 - Docs: `KARAKOS_VOICE_EXEMPLARS` reaches the voice reminder hook only through the agent's registry `env:` entry
 - An answer that an agent writes both before and after a tool call goes out once, text on the two sides of a tool call is separated by a blank line, and a subagent's own text is no longer part of the answer. This applies to Discord, the dashboard and `hive_call`
 - A Discord mention reaches the agent with its name, `<@123…> (@Name)`, in the message, the lines before it, a quoted message and an edit; it was the bare id
