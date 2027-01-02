@@ -38,6 +38,15 @@
 WORKSPACE="$KARAKOS_HOME"
 DATE=$(TZ=America/Los_Angeles date +"%Y-%m-%d")
 
+# bin/claude hands the session the household sign-in token. A dispatcher that a
+# system service starts has no workspace bin in its PATH, so a bare `claude` was
+# the real binary with the stored login, which expires: every run then ended in
+# "Failed to authenticate" (Argus, 2026-12-27 08:20 PT). A claude found anywhere
+# else (a test stub, a wrapper) is left alone.
+case "$(command -v claude 2>/dev/null || true)" in
+    ""|/usr/bin/claude|/usr/local/bin/claude|/bin/claude) export PATH="$WORKSPACE/bin:$PATH" ;;
+esac
+
 # Source environment
 # Parsed by core/bin/lib/env.py, never `source`d: values are literal there, and a sourced value
 # holding a `$` followed by a digit aborts a caller running `set -u` with an

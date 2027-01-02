@@ -86,6 +86,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
@@ -207,6 +208,8 @@ describe("map states", () => {
   });
 
   it("one entity open, and reading one of its facts", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
     await mount();
     await click($(".mnem-names button"));
     expect($(".mnem-panel h2").textContent).toBe("Rowan");

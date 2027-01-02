@@ -179,6 +179,44 @@ def guessed_time_refusal(summary=None, note=None):
     return None
 
 
+# A note that opens "Checked 2026-12-26 08:45 PT" and is written at 08:40 states a
+# time that has not happened: the writer typed when it expected to finish. NIENNA
+# flagged this on 12-23 and 12-26, and 27 of the 752 board notes written 12-15 to
+# 12-27 opened that way. Only a stamp that opens a sentence counts, so a plan ("next
+# check after about 12:30 PT", "fires at 10:00 PT") is never refused.
+_STAMP_RE = re.compile(
+    r"(?:^|[.;\n]\s*)"
+    r"(?:(?:re-?)?(?:checked|verified|closed|cancelled|found|probed|opened|measured|read|done|"
+    r"heartbeat|correction|live check|finished(?: and verified)?)\b[,:]?\s*)?"
+    r"(?:(?:(?P<y>\d{4})-)?(?P<mo>\d{2})-(?P<d>\d{2}),?\s+)?"
+    r"(?:at\s+)?(?:about\s+)?~?(?P<h>\d{1,2}):(?P<mi>\d{2}) ?(?:PT|PST|PDT)\b",
+    re.IGNORECASE)
+_STAMP_GRACE_MIN = 1
+
+
+def future_time_refusal(summary=None, note=None, now=None):
+    """The refusal text when a note is stamped later than the clock, else None."""
+    import datetime
+    from zoneinfo import ZoneInfo
+    now = now or datetime.datetime.now(ZoneInfo("America/Los_Angeles"))
+    for text in (summary, note):
+        for m in _STAMP_RE.finditer(text or ""):
+            if m["mo"] and (int(m["mo"]), int(m["d"])) != (now.month, now.day):
+                continue
+            if m["y"] and int(m["y"]) != now.year:
+                continue
+            ahead = int(m["h"]) * 60 + int(m["mi"]) - (now.hour * 60 + now.minute)
+            # An undated evening time in a note written after midnight is last night's.
+            if ahead <= _STAMP_GRACE_MIN or (not m["mo"] and ahead > 180):
+                continue
+            return (
+                f"Refused: the note is stamped '{m.group(0).strip(' .;')}', but it is "
+                f"{now:%H:%M} PT now. Write the time that the check ran, from its own output, "
+                f"or leave the time out. Nothing was written."
+            )
+    return None
+
+
 def update_text_refusal(status, summary=None, note=None):
     """Every update refusal that needs only the status and note text, else None.
 
@@ -192,6 +230,7 @@ def update_text_refusal(status, summary=None, note=None):
             or unfinished_done_refusal(status, summary, note)
             or unconfirmed_done_refusal(status, summary, note)
             or guessed_time_refusal(summary, note)
+            or future_time_refusal(summary, note)
             or None)
 
 
@@ -209,6 +248,32 @@ def _blocked_age_days(task_id):
         return (datetime.date.today() - seen).days
     except Exception:
         return None
+
+
+_CLOSED = ("done", "cancelled")
+_ISO_DATE_RE = re.compile(r"(?<![\d-])20\d\d-\d\d-\d\d(?![\d-])")
+
+
+def _date_tags(task, today=None):
+    """'  [last date in notes 2026-10-12] [next date in notes 2027-01-05]' for an open row, else ''.
+
+    A row stores no due or edited date, so these are read from its title and items. Without them
+    `list` gave nothing to tell a row untouched for two weeks from one touched today.
+    """
+    import datetime
+    if (task.get("status") or "").strip().lower() in _CLOSED:
+        return ""
+    today = today or datetime.date.today()
+    past, ahead = [], []
+    for text in [task.get("title")] + [i.get("text") for i in task.get("items") or []]:
+        for found in _ISO_DATE_RE.findall(text or ""):
+            try:
+                day = datetime.date.fromisoformat(found)
+            except ValueError:
+                continue
+            (ahead if day > today else past).append(day)
+    return "".join([f"  [last date in notes {max(past)}]" if past else "  [no past date in notes]",
+                    f" [next date in notes {min(ahead)}]" if ahead else ""])
 
 
 def _is_blocked(task):
@@ -249,7 +314,7 @@ def tool_taskboard(action, title=None, assigned=None, status=None, priority=None
                     else "  [blocked, UNVERIFIED]"
                 )
                 any_blocked = True
-            lines.append(row)
+            lines.append(row + _date_tags(t))
         out = "\n".join(lines)
         if any_blocked:
             out += _BLOCKED_BANNER
@@ -302,7 +367,7 @@ def tool_taskboard(action, title=None, assigned=None, status=None, priority=None
         refusal = unconfirmed_done_refusal(status, summary, note)
         if refusal:
             return refusal
-        refusal = guessed_time_refusal(summary, note)
+        refusal = guessed_time_refusal(summary, note) or future_time_refusal(summary, note)
         if refusal:
             return refusal
         item_lines = None

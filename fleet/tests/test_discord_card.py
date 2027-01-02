@@ -103,3 +103,59 @@ def test_append_build_sections_never_mutates_the_input():
     out = dc.append_build_sections(card, ["x"])
     assert repr(card) == before and card["components"] is components and len(components) == 1
     assert out is not card and out["components"] is not components
+
+
+def test_append_build_sections_renders_button_section_for_dict_with_url():
+    card = dc.container([dc.text("### Steps")], 1)
+    entry = {"line": "✅ Fix card `karakos` · *2m 10s*",
+             "url": "https://github.com/mcarmody/karakos/pull/42", "label": "PR #42"}
+    out = dc.append_build_sections(card, [entry])
+    assert out["components"][-2] == {"type": 14, "divider": True, "spacing": 1}
+    assert out["components"][-1] == {
+        "type": 9,
+        "components": [{"type": 10, "content": "✅ Fix card `karakos` · *2m 10s*"}],
+        "accessory": {"type": 2, "style": 5, "label": "PR #42",
+                      "url": "https://github.com/mcarmody/karakos/pull/42"},
+    }
+    assert "✅ Fix card `karakos` · *2m 10s*" in dc.card_text(out)
+
+
+def test_append_build_sections_groups_consecutive_plain_lines_around_sections():
+    card = dc.container([dc.text("### Steps")], 1)
+    btn = {"line": "✅ Two", "url": "https://github.com/a/b/pull/2", "label": "PR #2"}
+    no_url = {"line": "🕓 Four", "url": "", "label": "PR #4"}
+    out = dc.append_build_sections(card, ["⏳ One", btn, "⛔ Three", no_url])
+    tail = out["components"][1:]
+    assert tail == [
+        {"type": 14, "divider": True, "spacing": 1},
+        {"type": 10, "content": "⏳ One"},
+        {"type": 9, "components": [{"type": 10, "content": "✅ Two"}],
+         "accessory": {"type": 2, "style": 5, "label": "PR #2", "url": "https://github.com/a/b/pull/2"}},
+        {"type": 10, "content": "⛔ Three\n🕓 Four"},
+    ]
+
+
+def test_append_build_sections_falls_back_to_link_text_past_40_components():
+    # Container (1) + 12 sections with thumbnail accessories (12 * 3 = 36) = 37 components.
+    # Adding divider (1) -> 38. A section (3) would be 41 > 40, so it falls back to text (39).
+    children = [dc.header("### H", None, "https://cdn.example/a.png") for _ in range(12)]
+    card = dc.container(children, 1)
+    assert dc._count_components(card) == 37
+    btn = {"line": "✅ Big", "url": "https://github.com/a/b/pull/9", "label": "PR #9"}
+    out = dc.append_build_sections(card, [btn])
+    assert out["components"][-1] == {"type": 10, "content": "✅ Big [PR #9](https://github.com/a/b/pull/9)"}
+    assert dc._count_components(out) == 39
+
+
+def test_append_build_sections_allows_section_that_hits_40_exactly():
+    # Container (1) + 11 sections (33) + 2 text displays (2) = 36. Divider (1) -> 37.
+    # First section (3) -> 40 (allowed). Second button (3) -> 43 (falls back to text).
+    children = [dc.header("### H", None, "https://cdn.example/a.png") for _ in range(11)]
+    children += [dc.text("a"), dc.text("b")]
+    card = dc.container(children, 1)
+    assert dc._count_components(card) == 36
+    b1 = {"line": "✅ One", "url": "https://github.com/a/b/pull/1", "label": "PR #1"}
+    b2 = {"line": "✅ Two", "url": "https://github.com/a/b/pull/2", "label": "PR #2"}
+    out = dc.append_build_sections(card, [b1, b2])
+    assert out["components"][-2]["type"] == 9
+    assert out["components"][-1] == {"type": 10, "content": "✅ Two [PR #2](https://github.com/a/b/pull/2)"}

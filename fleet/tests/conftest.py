@@ -29,3 +29,10 @@ def _lembas_log_isolated(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _trips_place_lookup_off(monkeypatch):
     monkeypatch.setenv("TRIPS_PLACE_LOOKUP", "off")
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_session_key(monkeypatch):
+    """Clear KARAKOS_SHARD: a build_queue add under it reads that session's checklist card and, with
+    none, lists the test's row in state/checklist-orphans/."""
+    monkeypatch.delenv("KARAKOS_SHARD", raising=False)

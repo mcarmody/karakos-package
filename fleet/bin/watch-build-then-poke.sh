@@ -4,17 +4,20 @@
 # hand-off (review/merge/deploy, and any promised notification).
 #
 # Usage: watch-build-then-poke.sh <queue-id> [note-for-amos]
+#    or: watch-build-then-poke.sh <queue-id> [--reply-channel <id>] [--agent <shard>] [note]
 # Run detached so it survives supervisor restarts, and only after the add
 # returned an id:
 #   systemd-run --user --unit="watch-build-${QID#build-}" \
+#       --setenv=WATCH_BUILD_REPLY_CHANNEL=<channel id> \
 #       "$HOME/.karakos/workspace/bin/watch-build-then-poke.sh" "$QID" "$NOTE"
+# (leave the --setenv line out from the primary session; see skills/watch-work)
 #
 # Outcomes (each pokes Amos exactly once):
 #   exit 0  row reached a non-pending/in-flight status (review/merged/failed/…)
 #   exit 1  row stayed pending/in-flight for MAX_POLLS polls AFTER it appeared
 #   exit 2  row never appeared in the queue within the not-found grace
 #   exit 3  the queue could not be read for UNREACHABLE_POLLS polls in a row
-#   exit 64 bad queue id
+#   exit 64 bad or empty queue id (pokes if there is a note)
 #
 # History: watchers once ran for hours on empty reads and timed out,
 # although every row had existed all along and reached
@@ -35,14 +38,22 @@
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/hosts.sh"
 
-QID="${1:?usage: watch-build-then-poke.sh <queue-id> [note]}"
+QID="${1-}"
 NOTE="${2:-}"
-# The id is spliced into SQL, and on the remote path into a shell string, so
-# only the characters build ids actually use (build-<epoch>-<hex>) get through.
-if ! [[ "$QID" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    echo "watch-build-then-poke: refusing queue id '$QID' (want [A-Za-z0-9_-]+)" >&2
-    exit 64
+# "--reply-channel <id>" after the build id was once taken as the note, so the
+# finish wake went to the wrong session (2026-12-30). Accept both flags. Any
+# other word stays in the note: this runs detached, so refusing would lose the wake.
+if [[ "$NOTE" == --* ]]; then
+    shift; NOTE=""
+    while [ $# -gt 0 ]; do
+        case "$1:${2:+value}" in
+            --reply-channel:value) WATCH_BUILD_REPLY_CHANNEL="$2"; shift 2 ;;
+            --agent:value) WATCH_BUILD_AGENT="$2"; shift 2 ;;
+            *) NOTE="${NOTE:+$NOTE }$1"; shift ;;
+        esac
+    done
 fi
+[ -n "$QID$NOTE" ] || { echo "usage: watch-build-then-poke.sh <queue-id> [note]" >&2; exit 64; }
 
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DB="$WS/data/build_queue.db"
@@ -82,7 +93,32 @@ q() {
     fi
 }
 
-poke() { "$POKE" --source build-queue "$1 $NOTE"; }
+# WATCH_BUILD_REPLY_CHANNEL: a channel id or name. Set it when a per-channel
+# session (#mythos-engine and the like) queued the build: the poke then goes
+# to that session and its reply posts there. Unset, the poke goes to the
+# primary session, silently.
+REPLY_CHANNEL="${WATCH_BUILD_REPLY_CHANNEL:-}"
+# WATCH_BUILD_AGENT: the shard that queued the build (default amos). A reply
+# channel alone does not choose the shard: on 2026-12-28 a wake meant for
+# amos-shared went to amos, and both reviewed the same PR.
+AGENT_NAME="${WATCH_BUILD_AGENT:-amos}"
+poke() {
+    if [ -n "$REPLY_CHANNEL" ]; then
+        "$POKE" --agent "$AGENT_NAME" --source build-queue --reply-channel "$REPLY_CHANNEL" "$1 $NOTE"
+    else
+        "$POKE" --agent "$AGENT_NAME" --source build-queue "$1 $NOTE"
+    fi
+}
+# The id is spliced into SQL, and on the remote path into a shell string, so
+# only the characters build ids actually use (build-<epoch>-<hex>) get through.
+# A bad or empty id still pokes: the watcher runs detached, so exiting quietly
+# loses the note (2026-12-28: a LING-L6A watcher was armed with "").
+if ! [[ "$QID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "watch-build-then-poke: refusing queue id '$QID' (want [A-Za-z0-9_-]+)" >&2
+    [ -z "$NOTE" ] || poke "Build watcher was armed with a bad queue id, so nothing is being watched. Find the build and arm it again."
+    exit 64
+fi
+
 mins() { echo $(( $1 * INTERVAL / 60 )); }
 
 seen=0 polls=0 notfound=0 fails=0 status=""

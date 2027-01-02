@@ -17,6 +17,8 @@
 #                            counted once per dispatch id and minus this caller's AMOS_DISPATCH_ID
 #                            (set by the dispatch runners; unset when not a dispatch). An unreadable audit log
 #                            counts as 0 with a stderr note; a build_queue read failure counts as busy.
+#                            If the unit's ActiveEnterTimestamp is strictly newer than when this wait
+#                            began, it already restarted and this waiter skips the restart (exit 0).
 #                            (was relay-restart-when-idle; gate logic in lib/open_dispatches.py)
 #                            [--timeout SECS, default open_dispatches.gate_timeout_s() = STALE_HOURS*3600+300]
 #                            [--interval SECS=60]; timeout -> exit 2
@@ -433,10 +435,17 @@ print(len(open_dispatches.gate_keys(rows, self_id=os.environ.get("AMOS_DISPATCH_
 PY
   }
   export AMOS_WORKSPACE="$WORKSPACE"
+  waiter_start=$(date +%s)
   deadline=$(( $(date +%s) + TIMEOUT ))
   while :; do
     n="$(inflight_count)" || n="build-queue-unreadable"
     if [ "$n" = "0" ]; then
+      last_start_raw=$("${PLAIN_CTL[@]}" show -p ActiveEnterTimestamp --value "$UNIT" 2>/dev/null || true)
+      if [ -n "$last_start_raw" ] && last_start=$(date -d "$last_start_raw" +%s 2>/dev/null) \
+          && [[ "$last_start" =~ ^[0-9]+$ ]] && [ "$last_start" -gt "$waiter_start" ]; then
+        log "$UNIT already restarted since this wait began — skipping"
+        exit 0
+      fi
       log "build queue idle — restarting $UNIT"
       old=""; [ "$VERIFY" = 1 ] && old=$("${PLAIN_CTL[@]}" show -p MainPID --value "$UNIT" 2>/dev/null)
       if "${SYSCTL[@]}" restart "$UNIT"; then rc=0; else rc=$?; fi

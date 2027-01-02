@@ -11,7 +11,9 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 
 "$VENV/bin/pip" install --upgrade pip
-"$VENV/bin/pip" install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+# This index has no upload times, so a current pip with uploaded-prior-to set
+# (the 7-day release limit) refuses it. The versions here are pinned and old.
+PIP_CONFIG_FILE=/dev/null "$VENV/bin/pip" install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu121
 "$VENV/bin/pip" install "transformers>=4.45,<5" "diffusers>=0.31,<1" "accelerate>=1.0" scipy soundfile
 "$VENV/bin/python" -c "import torch; assert torch.cuda.is_available(), 'CUDA not visible'; print(torch.cuda.get_device_name(0))"
 

@@ -110,14 +110,7 @@ def _smallest(rows: list[dict]) -> dict:
 
 
 def _agy_argv() -> list[str]:
-    agy = os.environ.get("AGY_BIN") or str(Path.home() / ".local" / "bin" / "agy")
-    if os.access(agy, os.X_OK):
-        return [agy, "-p", "/usage"]
-    # The Pi has no agy; the desktop's household account does (agent_alias in config/hosts.json).
-    import hosts as _hosts
-    alias = _hosts.host("desktop").get("agent_alias") or "desktop-wsl"
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias,
-            ".local/bin/agy", "-p", "/usage"]
+    return agy_models.usage_argv()
 
 
 def _norm(name: str) -> str:
