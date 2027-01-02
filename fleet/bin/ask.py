@@ -1019,7 +1019,8 @@ def post(spec):
     else:
         status, data = discord("POST", f"/channels/{cid}/messages", body)
     if status != 200 or "id" not in data:
-        raise AskError(f"Discord refused the post ({status})")
+        detail = (data.get("error") or data.get("message") or "") if isinstance(data, dict) else ""
+        raise AskError(f"Discord refused the post ({status})" + (f": {str(detail)[:200]}" if detail else ""))
     ask["message_id"] = data["id"]
     if _has_reactions(ask):
         for i in _reactable(ask):

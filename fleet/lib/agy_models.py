@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import re
+import socket
 import sys
 import tempfile
 from typing import Optional
@@ -255,6 +256,25 @@ def write_override(agent: str, model_id: Optional[str], path: Optional[pathlib.P
 
 # `agy -p /usage` rows look like: "Gemini Models<TAB>Weekly Limit Remaining<TAB>100%<TAB>2026-11-14T00:03:06Z"
 _USAGE_ROW_RE = re.compile(r"^(?P<name>.+?)\t(?P<window>.+?)\t(?P<pct>\d+(?:\.\d+)?)%\t(?P<reset>\S+)\s*$")
+
+
+def usage_argv() -> list[str]:
+    """argv for `agy -p /usage`. AGY_BIN wins. On the Pi, or where agy is not installed, the
+    desktop's agent account runs it: the reading is per subscription, and starting agy on the Pi
+    loads six MCP servers from its SD card, which stalls the whole machine (2026-12-29)."""
+    import hosts as _hosts
+    try:
+        on_pi = socket.gethostname() == _hosts.hostname("pi")
+    except KeyError:
+        on_pi = False
+    env_bin = os.environ.get("AGY_BIN")
+    agy = env_bin or str(pathlib.Path.home() / ".local" / "bin" / "agy")
+    if os.access(agy, os.X_OK) and (env_bin or not on_pi):
+        return [agy, "-p", "/usage"]
+    desktop = _hosts.host("desktop")
+    alias = desktop.get("agent_alias") or desktop.get("ssh_alias") or "desktop"
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias,
+            ".local/bin/agy", "-p", "/usage"]
 
 
 def parse_usage(text: str) -> list[dict]:

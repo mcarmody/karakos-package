@@ -521,6 +521,9 @@ def main() -> int:
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         sid_short = session_id[:8] if session_id else uuid.uuid4().hex[:8]
         queue_file = QUEUE_DIR / f"{ts}_{sid_short}_{uuid.uuid4().hex[:6]}.json"
+        # A Gemini session is not in the karakos-host files the worker looks in; its env names the shard.
+        if os.environ.get("KARAKOS_SHARD"):
+            payload["host_key"] = os.environ["KARAKOS_SHARD"]
         payload["queued_at"] = datetime.now(timezone.utc).isoformat()
         queue_file.write_text(json.dumps(payload))
 

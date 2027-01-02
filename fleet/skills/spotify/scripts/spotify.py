@@ -13,12 +13,14 @@ Setup:
 """
 
 import argparse
+import fcntl
 import hashlib
 import http.server
 import json
 import os
 import secrets
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -90,10 +92,16 @@ def load_tokens():
 
 
 def save_tokens(tokens):
+    """Write the file whole, then swap it in: a reader never sees half of it."""
     tokens["saved_at"] = time.time()
-    with open(TOKENS_FILE, "w") as f:
-        json.dump(tokens, f, indent=2)
-    os.chmod(TOKENS_FILE, 0o600)
+    fd, tmp = tempfile.mkstemp(dir=TOKENS_FILE.parent, prefix=".tokens-")  # mode 600
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(tokens, f, indent=2)
+        os.replace(tmp, TOKENS_FILE)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def refresh_access_token(tokens):
@@ -126,15 +134,25 @@ def refresh_access_token(tokens):
         return None
 
 
+def _expiring(tokens):
+    return time.time() >= tokens.get("expires_at", 0) - 60
+
+
 def get_valid_token():
     """Return a valid access token, refreshing if needed."""
     tokens = load_tokens()
     if not tokens:
         return None
 
-    # Refresh if expiring within 60 seconds
-    if time.time() >= tokens.get("expires_at", 0) - 60:
-        tokens = refresh_access_token(tokens)
+    # Refresh if expiring within 60 seconds. Spotify may replace the refresh token when it is
+    # used, so two programs must not use the same one at once: the second waits, then reads
+    # what the first saved.
+    if _expiring(tokens):
+        with open(TOKENS_FILE.with_name(".tokens.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            tokens = load_tokens()
+            if tokens and _expiring(tokens):
+                tokens = refresh_access_token(tokens)
         if not tokens:
             return None
 

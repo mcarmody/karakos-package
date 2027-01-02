@@ -29,4 +29,4 @@ Typography is the structural skeleton of an interface. Before drawing a card bor
 
 - **Tabular alignment (`font-variant-numeric: tabular-nums`):** mandatory on every temperature, wattage, price, timer, clock, and table column so digits never jitter during live updates.
 - **Culinary fractions & units:** set `diagonal-fractions` or Unicode vulgar fractions (`1½`, `¾`) with a fixed-width quantity column (`min-width: 7.5ch; white-space: nowrap`) so `1½ tbsp` never splits across lines or blurs into `1 1/2`.
-- **Two-system pairing:** reserve warm serif (`Georgia` / `Iowan`) for page titles, room headings, and dish titles in the home app; use clean system sans or `SF Pro` for body/controls, and monospaced small-caps (`SF Mono` / `StageKey`) for hardware instrumentation.
+- **Two-system pairing:** on the web hub use Source Sans 3 for all interface text, with Lora only for the Day page's story lines (merged Lamplight, 2026-12-27); in native apps use `SF Pro` or the system sans for body/controls, and monospaced small-caps (`SF Mono` / `StageKey`) for hardware instrumentation.

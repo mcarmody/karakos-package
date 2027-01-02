@@ -23,6 +23,14 @@ Each oneshot is spooled to `data/oneshot-spool/<unit>.oneshot`, with the
 **computed absolute fire time**, before scheduling — the durable record that
 makes cancellation and reboot-survival possible (see below).
 
+## When the command fails
+
+A command that exits non-zero is reported once. The leg that armed it gets a
+silent poke, and `#signals` gets a line only if that poke cannot be sent. The
+entry moves to `data/oneshot-spool/failed/` with its error output beside it, and
+it never runs again by itself. A command that may fail harmlessly must end in
+`|| true`, or it raises a report.
+
 ## The weekly usage limit (LEMBAS)
 
 `poke-amos.sh` checks its `--source` against `config/lembas.yaml`. Above 80%
